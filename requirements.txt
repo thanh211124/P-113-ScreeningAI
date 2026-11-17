@@ -13,10 +13,20 @@ langchain-openai>=1.6.0        # GPT series
 langchain-anthropic>=1.7.0     # Claude series
 # langchain-google-genai>=4.4.0 # Gemini series (uncomment nếu dùng)
 
-# Database (uncomment as needed)
-# sqlalchemy>=2.0.0
-# alembic>=1.14.0
-# psycopg2-binary>=2.9.0
+# Database (PostgreSQL + async SQLAlchemy + Alembic)
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30.0
+alembic>=1.14.0
+
+# Auth (JWT + Password hashing + Google OAuth)
+pyjwt>=2.10.0
+bcrypt>=4.2.0
+google-auth>=2.36.0
+python-multipart>=0.0.18
+
+# Storage (MinIO / S3) & PDF Parsing
+boto3>=1.35.0
+pymupdf>=1.25.0
 
 # Vector Store (uncomment as needed)
 # chromadb>=0.5.0

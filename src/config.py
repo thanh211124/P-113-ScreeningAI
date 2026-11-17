@@ -23,19 +23,42 @@ class Settings(BaseSettings):
     # LLM — cascade router: mỗi task type một model (bài học cost-management:
     # không đốt model mạnh cho việc classify). Judge PHẢI khác model generator
     # để tránh self-preference bias (bài học team 002 — eval judge riêng).
+    llm_provider: Literal["openai", "anthropic", "google"] = "openai"
     openai_api_key: str = ""
+    openai_base_url: str = ""  # Optional: e.g. https://openrouter.ai/api/v1
     model_name: str = "gpt-4o"  # legacy alias cho model_generate
-    model_classify: str = "gpt-4o-mini"  # cheap: classify / route / quyết định tool
-    model_generate: str = "gpt-4o"  # strong: sinh câu trả lời cuối
+    model_classify: str = "gpt-4o-mini"  # cheap: classify / route / extraction
+    model_generate: str = "gpt-4o"  # strong: sinh câu trả lời / câu hỏi phỏng vấn
     model_judge: str = "gpt-4o-mini"  # judge: khác model_generate mặc định
-    llm_temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    llm_temperature: float = Field(default=0.2, ge=0.0, le=2.0)
 
     # Agent loop — escape hatch chống loop vô hạn (bài học team 011:
     # luôn phải có một đường tới END dù LLM cứ đòi gọi tool mãi)
     agent_max_iterations: int = Field(default=8, ge=1, le=50)
 
-    # Database
-    database_url: str = "sqlite:///./data/app.db"
+    # Database (PostgreSQL)
+    database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/p113"
+
+    # Auth (Email/Password + Google OAuth)
+    jwt_secret: str = "change-me-in-env"
+    jwt_expire_minutes: int = Field(default=15, ge=1)
+    refresh_token_expire_days: int = Field(default=7, ge=1)
+    refresh_cookie_name: str = "p113_refresh_token"
+    refresh_cookie_secure: bool = False
+    refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
+    google_client_id: str = ""
+
+    # MinIO / S3 Object Storage
+    storage_endpoint: str = "http://localhost:9000"
+    storage_access_key: str = ""
+    storage_secret_key: str = ""
+    storage_bucket: str = "p113-documents"
+    storage_region: str = "us-east-1"
+
+    # Batch CV & JD Limits
+    max_cv_file_size_mb: int = Field(default=10, ge=1, le=50)
+    max_cv_batch_size: int = Field(default=100, ge=1, le=200)
+    cv_parse_concurrency: int = Field(default=5, ge=1, le=20)
 
     # Vector Store
     chroma_persist_dir: str = "./data/chroma"
