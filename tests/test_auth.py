@@ -29,6 +29,12 @@ def test_bcrypt_compatibility_with_spring_security():
     assert verify_password(plain, py_hash) is True
     assert verify_password("wrong_password", py_hash) is False
 
+    # 3. Reject insecure fallback hashes (e.g. SHA-256 or MD5)
+    import hashlib
+    sha256_hash = hashlib.sha256(plain.encode("utf-8")).hexdigest()
+    assert verify_password(plain, sha256_hash) is False
+    assert verify_password(plain, "plain_unhashed_string") is False
+
 
 def test_jwt_payload_structure_matches_java():
     """Verify that JWT claims match Java JwtServiceImpl claims (sub, userId, role, exp)."""
