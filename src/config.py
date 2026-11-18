@@ -40,10 +40,11 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/p113"
 
     # Auth (Email/Password + Google OAuth)
-    jwt_secret: str = "change-me-in-env"
-    jwt_expire_minutes: int = Field(default=15, ge=1)
+    jwt_secret: str = "eventhub-dev-only-secret-key-2026-doi-truoc-khi-deploy"
+    jwt_expire_minutes: int = Field(default=150, ge=1)
     refresh_token_expire_days: int = Field(default=7, ge=1)
-    refresh_cookie_name: str = "p113_refresh_token"
+    refresh_cookie_name: str = "refresh_token"
+    refresh_cookie_path: str = "/api/auth"
     refresh_cookie_secure: bool = False
     refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     google_client_id: str = ""
