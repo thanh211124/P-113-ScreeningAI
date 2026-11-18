@@ -54,6 +54,30 @@ export function formatDurationSeconds(totalSeconds: number): string {
 }
 
 /**
+ * Định dạng số tiền: "30.000.000 ₫", "1.000 US$"
+ */
+export function formatMoney(amount: number | null | undefined, currency = 'VND'): string {
+  if (amount === null || amount === undefined || isNaN(amount)) return '—'
+  try {
+    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency, maximumFractionDigits: 0 }).format(amount)
+  } catch {
+    return `${new Intl.NumberFormat('vi-VN').format(amount)} ${currency}`
+  }
+}
+
+/**
+ * Định dạng khoảng giá trị: "30.000.000 ₫ – 45.000.000 ₫", "Từ 3", "—"
+ */
+export function formatRange(min: number | null | undefined, max: number | null | undefined, fmt: (n: number) => string): string {
+  const hasMin = min !== null && min !== undefined
+  const hasMax = max !== null && max !== undefined
+  if (hasMin && hasMax) return min === max ? fmt(min) : `${fmt(min)} – ${fmt(max)}`
+  if (hasMin) return `Từ ${fmt(min)}`
+  if (hasMax) return `Đến ${fmt(max)}`
+  return '—'
+}
+
+/**
  * Định dạng kích thước file: B, KB, MB
  */
 export function formatFileSize(bytes: number): string {

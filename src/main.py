@@ -4,6 +4,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.auth import router as auth_router
+from src.api.campaigns import register_campaign_error_handlers
+from src.api.campaigns import router as campaigns_router
 from src.api.routes import router
 from src.config import get_settings
 
@@ -35,6 +37,10 @@ app.add_middleware(
 app.include_router(auth_router, prefix="/api/auth")
 app.include_router(auth_router, prefix="/api/v1/auth")
 app.include_router(router, prefix="/api/v1")
+# UC-02: frontend gọi qua baseURL "/api" (giống auth) nên mount cả 2 prefix.
+app.include_router(campaigns_router, prefix="/api")
+app.include_router(campaigns_router, prefix="/api/v1")
+register_campaign_error_handlers(app)
 
 
 @app.get("/health")
