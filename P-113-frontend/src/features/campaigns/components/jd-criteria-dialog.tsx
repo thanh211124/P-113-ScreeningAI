@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Controller, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { SlidersHorizontal } from 'lucide-react'
@@ -19,9 +19,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { EMPLOYMENT_TYPE_LABELS, JOB_LEVEL_LABELS } from '@/features/campaigns/campaign-labels'
+import { certificatesToLines, parseCertificateLines } from '@/features/campaigns/criteria-format'
 import { getErrorMessage } from '@/api/api-error'
 import { useUpdateCampaign } from '@/hooks/use-campaigns'
-import { jdCriteriaSchema, parseMoney, parseYears, type JDCriteriaInput } from '@/lib/validation'
+import { jdCriteriaSchema, parseYears, type JDCriteriaInput } from '@/lib/validation'
 import type { CampaignDetail, EmploymentType, JobLevel } from '@/types/api'
 
 interface JDCriteriaDialogProps {
@@ -34,33 +35,43 @@ const toLines = (text: string) => text.split('\n').map((l) => l.trim()).filter(B
 
 function toFormValues(c: CampaignDetail): JDCriteriaInput {
   const j = c.job
+  const domainLines = (mandatory: boolean) =>
+    j.domainKnowledge
+      .filter((d) => d.isMandatory === mandatory)
+      .map((d) => d.name)
+      .join('\n')
   return {
     title: j.title,
     department: j.department,
     level: j.level,
     employmentType: j.employmentType,
-    location: j.location ?? '',
-    educationLevel: j.educationLevel ?? '',
+    summary: j.summary ?? '',
     experienceYearsMin: numText(j.experienceYearsMin),
     experienceYearsMax: numText(j.experienceYearsMax),
-    minSalary: numText(j.minSalary),
-    maxSalary: numText(j.maxSalary),
-    currency: j.currency,
-    requirements: j.requirements.join('\n'),
-    responsibilities: j.responsibilities.join('\n'),
-    niceToHave: j.niceToHave.join('\n'),
-    benefits: j.benefits.join('\n'),
+    experienceField: j.experienceField ?? '',
+    projectRequirements: j.projectRequirements.join('\n'),
+    educationLevel: j.educationLevel ?? '',
+    majors: j.majors.join('\n'),
+    minGpa: numText(j.minGpa),
+    gpaScale: j.gpaScale === 10 ? '10' : j.gpaScale === 100 ? '100' : '4',
+    mandatoryCertificates: certificatesToLines(j.certificates, true),
+    preferredCertificates: certificatesToLines(j.certificates, false),
+    domain: j.domain ?? '',
+    mandatoryDomain: domainLines(true),
+    preferredDomain: domainLines(false),
   }
 }
 
-const SECTIONS: { name: 'requirements' | 'responsibilities' | 'niceToHave' | 'benefits'; label: string }[] = [
-  { name: 'requirements', label: 'Yêu cầu' },
-  { name: 'responsibilities', label: 'Mô tả công việc' },
-  { name: 'niceToHave', label: 'Ưu tiên' },
-  { name: 'benefits', label: 'Quyền lợi' },
-]
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-4 rounded-lg border p-4">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2">{children}</div>
+    </section>
+  )
+}
 
-/** Recruiter rà soát và sửa toàn bộ tiêu chí do parser bóc tách (HITL). Kỹ năng sửa ở SkillEditor. */
+/** Recruiter rà soát và sửa tiêu chí chấm Vòng 1 do AI/parser bóc tách (HITL). Kỹ năng sửa ở SkillEditor. */
 export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialogProps) {
   const [open, setOpen] = useState(false)
   const update = useUpdateCampaign(campaign.id)
@@ -78,17 +89,24 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
           department: v.department,
           level: v.level,
           employmentType: v.employmentType,
-          location: v.location || null,
-          educationLevel: v.educationLevel || null,
+          summary: v.summary || null,
           experienceYearsMin: v.experienceYearsMin === '' ? 0 : parseYears(v.experienceYearsMin),
           experienceYearsMax: v.experienceYearsMax === '' ? null : parseYears(v.experienceYearsMax),
-          minSalary: v.minSalary === '' ? null : parseMoney(v.minSalary),
-          maxSalary: v.maxSalary === '' ? null : parseMoney(v.maxSalary),
-          currency: v.currency.toUpperCase(),
-          requirements: toLines(v.requirements),
-          responsibilities: toLines(v.responsibilities),
-          niceToHave: toLines(v.niceToHave),
-          benefits: toLines(v.benefits),
+          experienceField: v.experienceField || null,
+          projectRequirements: toLines(v.projectRequirements),
+          educationLevel: v.educationLevel || null,
+          majors: toLines(v.majors),
+          minGpa: v.minGpa === '' ? null : parseYears(v.minGpa),
+          gpaScale: v.minGpa === '' ? null : Number(v.gpaScale),
+          certificates: [
+            ...parseCertificateLines(v.mandatoryCertificates, true),
+            ...parseCertificateLines(v.preferredCertificates, false),
+          ],
+          domain: v.domain || null,
+          domainKnowledge: [
+            ...toLines(v.mandatoryDomain).map((name) => ({ name, isMandatory: true })),
+            ...toLines(v.preferredDomain).map((name) => ({ name, isMandatory: false })),
+          ],
         },
       },
       {
@@ -119,14 +137,15 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
         <form onSubmit={onSubmit} noValidate className="space-y-5">
           <DialogHeader>
-            <DialogTitle>Chỉnh sửa tiêu chí đã bóc tách</DialogTitle>
+            <DialogTitle>Chỉnh sửa tiêu chí chấm Vòng 1</DialogTitle>
             <DialogDescription>
-              Sửa lại kết quả hệ thống tự đọc từ JD. Chức danh cũng là tên đợt tuyển dụng.
+              Sửa lại kết quả AI bóc tách từ JD. Chức danh cũng là tên đợt tuyển dụng. Kỹ năng (nhóm 1) sửa bằng nút
+              "Chỉnh kỹ năng" trên trang.
             </DialogDescription>
           </DialogHeader>
 
-          <FieldGroup>
-            <div className="grid gap-4 sm:grid-cols-2">
+          <FieldGroup className="gap-4">
+            <Section title="Thông tin vị trí">
               <Field data-invalid={Boolean(errors.title)}>
                 <FieldLabel htmlFor="jd-title">Chức danh *</FieldLabel>
                 <Input id="jd-title" aria-invalid={Boolean(errors.title)} disabled={busy} {...form.register('title')} />
@@ -142,7 +161,6 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
                 />
                 <FieldError errors={[errors.department]} />
               </Field>
-
               <Field>
                 <FieldLabel htmlFor="jd-level">Cấp bậc</FieldLabel>
                 <Controller
@@ -189,21 +207,18 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
                   )}
                 />
               </Field>
-
-              <Field data-invalid={Boolean(errors.location)}>
-                <FieldLabel htmlFor="jd-location">Địa điểm</FieldLabel>
-                <Input id="jd-location" disabled={busy} {...form.register('location')} />
-                <FieldError errors={[errors.location]} />
+              <Field data-invalid={Boolean(errors.summary)} className="sm:col-span-2">
+                <FieldLabel htmlFor="jd-summary">Tóm tắt vị trí</FieldLabel>
+                <Textarea id="jd-summary" rows={2} disabled={busy} {...form.register('summary')} />
+                <FieldError errors={[errors.summary]} />
               </Field>
-              <Field data-invalid={Boolean(errors.educationLevel)}>
-                <FieldLabel htmlFor="jd-education">Học vấn</FieldLabel>
-                <Input id="jd-education" placeholder="VD: Đại học" disabled={busy} {...form.register('educationLevel')} />
-                <FieldError errors={[errors.educationLevel]} />
-              </Field>
+            </Section>
 
+            <Section title="2. Kinh nghiệm & Dự án">
               <Field data-invalid={Boolean(errors.experienceYearsMin)}>
                 <FieldLabel htmlFor="jd-exp-min">Kinh nghiệm tối thiểu (năm)</FieldLabel>
                 <Input id="jd-exp-min" inputMode="decimal" placeholder="0" disabled={busy} {...form.register('experienceYearsMin')} />
+                <FieldDescription>0.5 = 6 tháng.</FieldDescription>
                 <FieldError errors={[errors.experienceYearsMin]} />
               </Field>
               <Field data-invalid={Boolean(errors.experienceYearsMax)}>
@@ -217,35 +232,84 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
                 />
                 <FieldError errors={[errors.experienceYearsMax]} />
               </Field>
-            </div>
+              <Field data-invalid={Boolean(errors.experienceField)}>
+                <FieldLabel htmlFor="jd-exp-field">Lĩnh vực kinh nghiệm</FieldLabel>
+                <Input id="jd-exp-field" placeholder="VD: Backend" disabled={busy} {...form.register('experienceField')} />
+                <FieldError errors={[errors.experienceField]} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="jd-projects">Yêu cầu dự án</FieldLabel>
+                <Textarea id="jd-projects" rows={2} disabled={busy} {...form.register('projectRequirements')} />
+                <FieldDescription>Mỗi dòng là 1 yêu cầu.</FieldDescription>
+              </Field>
+            </Section>
 
-            <div className="grid gap-4 sm:grid-cols-[1fr_1fr_8rem]">
-              <Field data-invalid={Boolean(errors.minSalary)}>
-                <FieldLabel htmlFor="jd-salary-min">Lương tối thiểu</FieldLabel>
-                <Input id="jd-salary-min" inputMode="numeric" placeholder="VD: 15000000" disabled={busy} {...form.register('minSalary')} />
-                <FieldError errors={[errors.minSalary]} />
+            <Section title="3. Học vấn & Chứng chỉ">
+              <Field data-invalid={Boolean(errors.educationLevel)}>
+                <FieldLabel htmlFor="jd-education">Trình độ tối thiểu</FieldLabel>
+                <Input id="jd-education" placeholder="VD: Đại học" disabled={busy} {...form.register('educationLevel')} />
+                <FieldError errors={[errors.educationLevel]} />
               </Field>
-              <Field data-invalid={Boolean(errors.maxSalary)}>
-                <FieldLabel htmlFor="jd-salary-max">Lương tối đa</FieldLabel>
-                <Input id="jd-salary-max" inputMode="numeric" placeholder="VD: 25000000" disabled={busy} {...form.register('maxSalary')} />
-                <FieldError errors={[errors.maxSalary]} />
-              </Field>
-              <Field data-invalid={Boolean(errors.currency)}>
-                <FieldLabel htmlFor="jd-currency">Tiền tệ</FieldLabel>
-                <Input id="jd-currency" disabled={busy} {...form.register('currency')} />
-                <FieldError errors={[errors.currency]} />
-              </Field>
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              {SECTIONS.map((s) => (
-                <Field key={s.name}>
-                  <FieldLabel htmlFor={`jd-${s.name}`}>{s.label}</FieldLabel>
-                  <Textarea id={`jd-${s.name}`} rows={5} disabled={busy} {...form.register(s.name)} />
-                  <FieldDescription>Mỗi dòng là 1 mục.</FieldDescription>
+              <div className="grid grid-cols-2 gap-3">
+                <Field data-invalid={Boolean(errors.minGpa)}>
+                  <FieldLabel htmlFor="jd-gpa">GPA tối thiểu</FieldLabel>
+                  <Input id="jd-gpa" inputMode="decimal" placeholder="VD: 3.0" disabled={busy} {...form.register('minGpa')} />
+                  <FieldError errors={[errors.minGpa]} />
                 </Field>
-              ))}
-            </div>
+                <Field>
+                  <FieldLabel htmlFor="jd-gpa-scale">Thang điểm</FieldLabel>
+                  <Controller
+                    control={form.control}
+                    name="gpaScale"
+                    render={({ field }) => (
+                      <Select value={field.value} onValueChange={field.onChange} disabled={busy}>
+                        <SelectTrigger id="jd-gpa-scale" className="w-full">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="4">Thang 4</SelectItem>
+                          <SelectItem value="10">Thang 10</SelectItem>
+                          <SelectItem value="100">Thang 100</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                </Field>
+              </div>
+              <Field className="sm:col-span-2">
+                <FieldLabel htmlFor="jd-majors">Chuyên ngành</FieldLabel>
+                <Textarea id="jd-majors" rows={2} disabled={busy} {...form.register('majors')} />
+                <FieldDescription>Mỗi dòng 1 ngành. Để trống = không giới hạn ngành.</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="jd-certs-required">Chứng chỉ bắt buộc</FieldLabel>
+                <Textarea id="jd-certs-required" rows={3} disabled={busy} {...form.register('mandatoryCertificates')} />
+                <FieldDescription>Mỗi dòng 1 chứng chỉ, số cuối dòng là điểm tối thiểu. VD: IELTS 6.5</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="jd-certs-preferred">Chứng chỉ ưu tiên</FieldLabel>
+                <Textarea id="jd-certs-preferred" rows={3} disabled={busy} {...form.register('preferredCertificates')} />
+                <FieldDescription>VD: AWS Solutions Architect, JLPT N2</FieldDescription>
+              </Field>
+            </Section>
+
+            <Section title="4. Lĩnh vực / Domain">
+              <Field data-invalid={Boolean(errors.domain)} className="sm:col-span-2">
+                <FieldLabel htmlFor="jd-domain">Lĩnh vực</FieldLabel>
+                <Input id="jd-domain" placeholder="VD: Fintech - Thanh toán, Game mobile" disabled={busy} {...form.register('domain')} />
+                <FieldError errors={[errors.domain]} />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="jd-domain-required">Nghiệp vụ bắt buộc</FieldLabel>
+                <Textarea id="jd-domain-required" rows={3} disabled={busy} {...form.register('mandatoryDomain')} />
+                <FieldDescription>Mỗi dòng 1 nghiệp vụ. VD: Nghiệp vụ thanh toán điện tử</FieldDescription>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="jd-domain-preferred">Nghiệp vụ ưu tiên</FieldLabel>
+                <Textarea id="jd-domain-preferred" rows={3} disabled={busy} {...form.register('preferredDomain')} />
+                <FieldDescription>VD: Phát triển game mobile</FieldDescription>
+              </Field>
+            </Section>
           </FieldGroup>
 
           <DialogFooter>

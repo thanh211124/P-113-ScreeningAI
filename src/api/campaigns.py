@@ -52,7 +52,8 @@ from src.models.job import JDSkill, JobDescription, JobLevel, JobStatus, Standar
 from src.models.screening import Screening
 from src.models.user import User, UserRole
 from src.security import require_role
-from src.services.jd_parser import JDParseError, ParsedJD, detect_source_type, extract_text, parse_jd_text
+from src.services.jd_ai_parser import parse_jd
+from src.services.jd_parser import JDParseError, ParsedJD, detect_source_type, extract_text
 from src.services.scoring_modes import SCORING_MODES, apply_scoring_mode
 
 router = APIRouter(prefix="/campaigns", tags=["Recruitment Campaigns (UC-02)"])
@@ -293,6 +294,18 @@ def _to_job_out(job: JobDescription) -> JobDescriptionOut:
         nice_to_have=criteria_list(criteria, "nice_to_have"),
         benefits=criteria_list(criteria, "benefits"),
         warnings=criteria_list(criteria, "warnings"),
+        experience_field=criteria.get("experience_field"),
+        project_requirements=criteria_list(criteria, "project_requirements"),
+        majors=criteria_list(criteria, "majors"),
+        min_gpa=criteria.get("min_gpa"),
+        gpa_scale=criteria.get("gpa_scale"),
+        certificates=[c for c in criteria.get("certificates") or [] if isinstance(c, dict) and c.get("name")],
+        domain_knowledge=[d for d in criteria.get("domain_knowledge") or [] if isinstance(d, dict) and d.get("name")],
+        summary=criteria.get("summary"),
+        domain=criteria.get("domain"),
+        skill_evidence=criteria.get("skill_evidence") or {},
+        parser=criteria.get("parser"),
+        ai_model=criteria.get("ai_model"),
         edited_by_recruiter=bool(criteria.get("edited_by_recruiter", False)),
     )
 
@@ -378,7 +391,7 @@ async def preview_jd(
     """Đọc thử JD và trả về tiêu chí bóc tách — không ghi DB."""
     text, source_type, filename = await _read_jd_input(jd_file, jd_text)
     vocab, _ = await _load_skill_index(db)
-    parsed = parse_jd_text(text, known_skills=vocab)
+    parsed = await parse_jd(text, known_skills=vocab)
     return JDPreviewResponse(
         source_type=source_type,
         filename=filename,
@@ -405,7 +418,7 @@ async def create_campaign(
     _validate_dates(start_date, end_date)
     text, source_type, filename = await _read_jd_input(jd_file, jd_text)
     vocab, skill_ids = await _load_skill_index(db)
-    parsed = parse_jd_text(text, known_skills=vocab)
+    parsed = await parse_jd(text, known_skills=vocab)
 
     job = JobDescription(
         code=_new_code(),
@@ -553,6 +566,41 @@ async def update_campaign(
         for attr in ("location", "education_level"):
             if attr in jd_fields:
                 setattr(job, attr, _clean(getattr(jd, attr)))
+        for key in ("summary", "domain", "experience_field"):
+            if key in jd_fields:
+                criteria[key] = _clean(getattr(jd, key))
+        for key in ("min_gpa", "gpa_scale"):
+            if key in jd_fields:
+                criteria[key] = getattr(jd, key)
+        if criteria.get("min_gpa") is not None and criteria.get("gpa_scale") is None:
+            criteria["gpa_scale"] = 4.0 if criteria["min_gpa"] <= 4 else 10.0
+        for key in ("project_requirements", "majors"):
+            if key in jd_fields and getattr(jd, key) is not None:
+                criteria[key] = _clean_lines(getattr(jd, key))
+        if "certificates" in jd_fields and jd.certificates is not None:
+            old = {str(c.get("name", "")).casefold(): c for c in criteria.get("certificates") or [] if isinstance(c, dict)}
+            criteria["certificates"] = [
+                {
+                    "name": c.name.strip(),
+                    "min_score": c.min_score,
+                    "is_mandatory": c.is_mandatory,
+                    # giữ câu căn cứ cũ nếu recruiter chỉ sửa điểm / loại
+                    "evidence": (old.get(c.name.strip().casefold()) or {}).get("evidence"),
+                }
+                for c in jd.certificates
+                if c.name.strip()
+            ]
+        if "domain_knowledge" in jd_fields and jd.domain_knowledge is not None:
+            old_dk = {str(d.get("name", "")).casefold(): d for d in criteria.get("domain_knowledge") or [] if isinstance(d, dict)}
+            criteria["domain_knowledge"] = [
+                {
+                    "name": d.name.strip(),
+                    "is_mandatory": d.is_mandatory,
+                    "evidence": (old_dk.get(d.name.strip().casefold()) or {}).get("evidence"),
+                }
+                for d in jd.domain_knowledge
+                if d.name.strip()
+            ]
         for attr in ("experience_years_max", "min_salary", "max_salary"):
             if attr in jd_fields:
                 setattr(job, attr, getattr(jd, attr))
@@ -607,7 +655,7 @@ async def replace_campaign_jd(
 
     text, source_type, filename = await _read_jd_input(jd_file, jd_text)
     vocab, skill_ids = await _load_skill_index(db)
-    parsed = parse_jd_text(text, known_skills=vocab)
+    parsed = await parse_jd(text, known_skills=vocab)
     _apply_parsed(job, parsed, text, _scoring_mode(job), department=None, fallback_department=job.department)
     _set_meta(job, jd_source_type=source_type.value, jd_source_filename=filename)
     await _sync_jd_skills(db, job.id, job.parsed_criteria, skill_ids)

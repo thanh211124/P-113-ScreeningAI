@@ -13,14 +13,16 @@ interface SkillEditorProps {
   campaignId: string
   mandatory: string[]
   preferred: string[]
+  /** Câu căn cứ AI trích từ JD — hiện khi rê chuột lên kỹ năng. */
+  evidence?: Record<string, string>
   disabled?: boolean
 }
 
 type Group = 'mandatory' | 'preferred'
 
 const GROUP_TITLES: Record<Group, string> = {
-  mandatory: 'Kỹ năng bắt buộc',
-  preferred: 'Kỹ năng ưu tiên',
+  mandatory: 'Bắt buộc (must-have)',
+  preferred: 'Ưu tiên (nice-to-have)',
 }
 
 function addSkill(list: string[], raw: string): string[] {
@@ -33,7 +35,7 @@ function addSkill(list: string[], raw: string): string[] {
 }
 
 /** Recruiter rà soát và chỉnh kỹ năng do parser bóc tách (HITL) trước khi mở đợt. */
-export default function SkillEditor({ campaignId, mandatory, preferred, disabled }: SkillEditorProps) {
+export default function SkillEditor({ campaignId, mandatory, preferred, evidence, disabled }: SkillEditorProps) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState<Record<Group, string[]>>({ mandatory, preferred })
   const [inputs, setInputs] = useState<Record<Group, string>>({ mandatory: '', preferred: '' })
@@ -71,18 +73,18 @@ export default function SkillEditor({ campaignId, mandatory, preferred, disabled
 
   if (!editing) {
     return (
-      <div className="space-y-3">
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <h4 className="text-sm font-semibold">{GROUP_TITLES.mandatory}</h4>
-            <SkillBadges skills={mandatory} variant="default" />
+      <div className="space-y-4">
+        <div className="grid gap-x-8 gap-y-4 md:grid-cols-2">
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-xs text-muted-foreground">{GROUP_TITLES.mandatory}</p>
+            <SkillBadges skills={mandatory} variant="default" evidence={evidence} />
           </div>
-          <div className="space-y-1.5">
-            <h4 className="text-sm font-semibold">{GROUP_TITLES.preferred}</h4>
-            <SkillBadges skills={preferred} variant="outline" />
+          <div className="min-w-0 space-y-1.5">
+            <p className="text-xs text-muted-foreground">{GROUP_TITLES.preferred}</p>
+            <SkillBadges skills={preferred} variant="outline" evidence={evidence} />
           </div>
         </div>
-        <Button variant="ghost" size="sm" onClick={startEditing} disabled={disabled}>
+        <Button variant="outline" size="sm" onClick={startEditing} disabled={disabled}>
           <Pencil /> Chỉnh kỹ năng
         </Button>
       </div>
@@ -90,11 +92,11 @@ export default function SkillEditor({ campaignId, mandatory, preferred, disabled
   }
 
   return (
-    <div className="space-y-3 rounded-lg border p-4">
-      <div className="grid gap-4 md:grid-cols-2">
+    <div className="space-y-4">
+      <div className="grid gap-x-8 gap-y-4 md:grid-cols-2">
         {(['mandatory', 'preferred'] as Group[]).map((group) => (
-          <div key={group} className="space-y-2">
-            <h4 className="text-sm font-semibold">{GROUP_TITLES[group]}</h4>
+          <div key={group} className="min-w-0 space-y-2">
+            <p className="text-xs text-muted-foreground">{GROUP_TITLES[group]}</p>
             <div className="flex min-h-7 flex-wrap gap-1.5">
               {draft[group].map((skill) => (
                 <Badge key={skill} variant={group === 'mandatory' ? 'default' : 'outline'} className="gap-1 pr-1">

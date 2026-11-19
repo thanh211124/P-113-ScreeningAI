@@ -1,9 +1,11 @@
 import type { ReactNode } from 'react'
-import { TriangleAlert } from 'lucide-react'
+import { Award, Briefcase, Compass, GraduationCap, Sparkles, TriangleAlert, Wrench } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import SkillBadges from '@/features/campaigns/components/skill-badges'
 import { EMPLOYMENT_TYPE_LABELS, JOB_LEVEL_LABELS } from '@/features/campaigns/campaign-labels'
-import { formatMoney, formatRange } from '@/lib/format'
+import { formatCertificate, formatGpa, formatYears } from '@/features/campaigns/criteria-format'
+import { formatRange } from '@/lib/format'
 import type { ParsedJD } from '@/types/api'
 
 interface JDCriteriaViewProps {
@@ -12,33 +14,72 @@ interface JDCriteriaViewProps {
   skillsSlot?: ReactNode
 }
 
-function Item({ label, value }: { label: string; value: ReactNode }) {
+/** Một ô thông tin: nhãn nhỏ phía trên, giá trị phía dưới. */
+function Item({ label, children }: { label: ReactNode; children: ReactNode }) {
   return (
-    <div className="space-y-0.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="text-sm font-medium break-words">{value || '—'}</dd>
+    <div className="min-w-0 space-y-1.5">
+      <dt className="flex items-center gap-1.5 text-xs text-muted-foreground [&_svg]:size-3.5">{label}</dt>
+      <dd className="text-sm font-medium break-words">{children || '—'}</dd>
     </div>
   )
 }
 
-function SectionList({ title, items }: { title: string; items: string[] }) {
-  if (items.length === 0) return null
+/** Khung nhóm tiêu chí — mọi nhóm dùng chung lưới 2 cột để các cột thẳng hàng. */
+function Group({ icon, title, children }: { icon: ReactNode; title: string; children: ReactNode }) {
   return (
-    <div className="space-y-1.5">
-      <h4 className="text-sm font-semibold">{title}</h4>
-      <ul className="ml-4 list-disc space-y-1 text-sm text-muted-foreground">
-        {items.map((line, i) => (
-          <li key={i}>{line}</li>
-        ))}
-      </ul>
-    </div>
+    <section className="space-y-4 rounded-lg border p-4">
+      <h3 className="flex items-center gap-2 text-sm font-semibold [&_svg]:size-4 [&_svg]:text-muted-foreground">
+        {icon}
+        {title}
+      </h3>
+      {children}
+    </section>
+  )
+}
+
+function Grid({ children }: { children: ReactNode }) {
+  return <dl className="grid gap-x-8 gap-y-4 md:grid-cols-2">{children}</dl>
+}
+
+/** Danh sách {name, isMandatory, evidence} → badge kèm câu căn cứ khi rê chuột. */
+function NamedBadges({
+  items,
+  variant,
+}: {
+  items: { label: string; evidence: string | null }[]
+  variant: 'default' | 'outline'
+}) {
+  return (
+    <SkillBadges
+      skills={items.map((x) => x.label)}
+      variant={variant}
+      evidence={Object.fromEntries(items.map((x) => [x.label, x.evidence ?? '']))}
+    />
   )
 }
 
 export default function JDCriteriaView({ criteria: c, skillsSlot }: JDCriteriaViewProps) {
-  const years = (n: number) => `${n} năm`
+  const byAI = c.parser?.startsWith('llm') ?? false
+  const certs = (mandatory: boolean) =>
+    c.certificates
+      .filter((x) => x.isMandatory === mandatory)
+      .map((x) => ({ label: formatCertificate(x), evidence: x.evidence }))
+  const domainItems = (mandatory: boolean) =>
+    c.domainKnowledge.filter((x) => x.isMandatory === mandatory).map((x) => ({ label: x.name, evidence: x.evidence }))
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        {byAI ? (
+          <Badge variant="secondary">
+            <Sparkles /> AI phân tích{c.aiModel ? ` · ${c.aiModel}` : ''}
+          </Badge>
+        ) : (
+          <Badge variant="outline">Bóc tách theo quy tắc</Badge>
+        )}
+      </div>
+      {c.summary && <p className="text-sm text-muted-foreground">{c.summary}</p>}
+
       {c.warnings.length > 0 && (
         <Alert>
           <TriangleAlert className="size-4" />
@@ -53,39 +94,81 @@ export default function JDCriteriaView({ criteria: c, skillsSlot }: JDCriteriaVi
         </Alert>
       )}
 
-      <dl className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Item label="Chức danh" value={c.title} />
-        <Item label="Cấp bậc" value={c.level ? JOB_LEVEL_LABELS[c.level] : null} />
-        <Item label="Hình thức" value={EMPLOYMENT_TYPE_LABELS[c.employmentType]} />
-        <Item label="Địa điểm" value={c.location} />
-        <Item label="Kinh nghiệm" value={formatRange(c.experienceYearsMin, c.experienceYearsMax, years)} />
-        <Item label="Học vấn" value={c.educationLevel} />
-        <Item
-          label="Mức lương"
-          value={formatRange(c.minSalary, c.maxSalary, (n) => formatMoney(n, c.currency))}
-        />
-        <Item label="Phòng ban" value={c.department} />
+      <dl className="grid grid-cols-2 gap-x-8 gap-y-4 md:grid-cols-4">
+        <Item label="Chức danh">{c.title}</Item>
+        <Item label="Cấp bậc">{c.level ? JOB_LEVEL_LABELS[c.level] : null}</Item>
+        <Item label="Hình thức">{EMPLOYMENT_TYPE_LABELS[c.employmentType]}</Item>
+        <Item label="Phòng ban">{c.department}</Item>
       </dl>
 
-      {skillsSlot ?? (
-        <div className="grid gap-4 md:grid-cols-2">
-          <div className="space-y-1.5">
-            <h4 className="text-sm font-semibold">Kỹ năng bắt buộc</h4>
-            <SkillBadges skills={c.mandatorySkills} variant="default" />
-          </div>
-          <div className="space-y-1.5">
-            <h4 className="text-sm font-semibold">Kỹ năng ưu tiên</h4>
-            <SkillBadges skills={c.preferredSkills} variant="outline" />
-          </div>
-        </div>
-      )}
+      <Group icon={<Wrench />} title="1. Kỹ năng">
+        {skillsSlot ?? (
+          <Grid>
+            <Item label="Bắt buộc (must-have)">
+              <SkillBadges skills={c.mandatorySkills} variant="default" evidence={c.skillEvidence} />
+            </Item>
+            <Item label="Ưu tiên (nice-to-have)">
+              <SkillBadges skills={c.preferredSkills} variant="outline" evidence={c.skillEvidence} />
+            </Item>
+          </Grid>
+        )}
+      </Group>
 
-      <div className="grid gap-4 md:grid-cols-2">
-        <SectionList title="Yêu cầu" items={c.requirements} />
-        <SectionList title="Mô tả công việc" items={c.responsibilities} />
-        <SectionList title="Ưu tiên" items={c.niceToHave} />
-        <SectionList title="Quyền lợi" items={c.benefits} />
-      </div>
+      <Group icon={<Briefcase />} title="2. Kinh nghiệm & Dự án">
+        <Grid>
+          <Item label="Kinh nghiệm tối thiểu">{formatRange(c.experienceYearsMin, c.experienceYearsMax, formatYears)}</Item>
+          <Item label="Lĩnh vực kinh nghiệm">{c.experienceField}</Item>
+          {c.projectRequirements.length > 0 && (
+            <div className="md:col-span-2">
+              <Item label="Yêu cầu dự án">
+                <ul className="ml-4 list-disc space-y-1 font-normal text-muted-foreground">
+                  {c.projectRequirements.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              </Item>
+            </div>
+          )}
+        </Grid>
+      </Group>
+
+      <Group icon={<GraduationCap />} title="3. Học vấn & Chứng chỉ">
+        <Grid>
+          <Item label="Trình độ tối thiểu">{c.educationLevel}</Item>
+          <Item label="GPA tối thiểu">{formatGpa(c.minGpa, c.gpaScale)}</Item>
+          <div className="md:col-span-2">
+            <Item label="Chuyên ngành">
+              {c.majors.length > 0 ? <SkillBadges skills={c.majors} variant="outline" /> : null}
+            </Item>
+          </div>
+          <Item
+            label={
+              <>
+                <Award /> Chứng chỉ bắt buộc
+              </>
+            }
+          >
+            <NamedBadges items={certs(true)} variant="default" />
+          </Item>
+          <Item label="Chứng chỉ ưu tiên">
+            <NamedBadges items={certs(false)} variant="outline" />
+          </Item>
+        </Grid>
+      </Group>
+
+      <Group icon={<Compass />} title="4. Lĩnh vực / Domain">
+        <Grid>
+          <div className="md:col-span-2">
+            <Item label="Lĩnh vực">{c.domain}</Item>
+          </div>
+          <Item label="Nghiệp vụ bắt buộc">
+            <NamedBadges items={domainItems(true)} variant="default" />
+          </Item>
+          <Item label="Nghiệp vụ ưu tiên">
+            <NamedBadges items={domainItems(false)} variant="outline" />
+          </Item>
+        </Grid>
+      </Group>
     </div>
   )
 }

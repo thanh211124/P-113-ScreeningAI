@@ -28,6 +28,30 @@ class ScoringModeInfo(CamelModel):
     focus: list[str]
 
 
+class CertificateOut(CamelModel):
+    name: str
+    min_score: float | None = None
+    is_mandatory: bool = True
+    evidence: str | None = None
+
+
+class CertificateIn(CamelModel):
+    name: str = Field(min_length=1, max_length=100)
+    min_score: float | None = Field(default=None, ge=0, le=1000)
+    is_mandatory: bool = True
+
+
+class DomainKnowledgeOut(CamelModel):
+    name: str
+    is_mandatory: bool = True
+    evidence: str | None = None
+
+
+class DomainKnowledgeIn(CamelModel):
+    name: str = Field(min_length=1, max_length=150)
+    is_mandatory: bool = True
+
+
 class ParsedJDOut(CamelModel):
     """Kết quả parser — dùng cho preview trước khi tạo đợt."""
 
@@ -49,6 +73,20 @@ class ParsedJDOut(CamelModel):
     nice_to_have: list[str] = Field(default_factory=list)
     benefits: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # Nhóm "Kinh nghiệm & Dự án" + "Học vấn & Chứng chỉ" (tiêu chí chấm Vòng 1)
+    experience_field: str | None = None
+    project_requirements: list[str] = Field(default_factory=list)
+    majors: list[str] = Field(default_factory=list)
+    min_gpa: float | None = None
+    gpa_scale: float | None = None
+    certificates: list[CertificateOut] = Field(default_factory=list)
+    domain_knowledge: list[DomainKnowledgeOut] = Field(default_factory=list)
+    # Do AI bóc tách (parser = "llm_hybrid_v*"); rule-based thì để trống.
+    summary: str | None = None
+    domain: str | None = None
+    skill_evidence: dict[str, str] = Field(default_factory=dict)
+    parser: str | None = None
+    ai_model: str | None = None
 
 
 class JDPreviewResponse(CamelModel):
@@ -83,6 +121,20 @@ class JobDescriptionOut(CamelModel):
     nice_to_have: list[str] = Field(default_factory=list)
     benefits: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # Nhóm "Kinh nghiệm & Dự án" + "Học vấn & Chứng chỉ" (tiêu chí chấm Vòng 1)
+    experience_field: str | None = None
+    project_requirements: list[str] = Field(default_factory=list)
+    majors: list[str] = Field(default_factory=list)
+    min_gpa: float | None = None
+    gpa_scale: float | None = None
+    certificates: list[CertificateOut] = Field(default_factory=list)
+    domain_knowledge: list[DomainKnowledgeOut] = Field(default_factory=list)
+    # Do AI bóc tách (parser = "llm_hybrid_v*"); rule-based thì để trống.
+    summary: str | None = None
+    domain: str | None = None
+    skill_evidence: dict[str, str] = Field(default_factory=dict)
+    parser: str | None = None
+    ai_model: str | None = None
     edited_by_recruiter: bool = False
 
 
@@ -129,6 +181,15 @@ class JDCriteriaUpdate(CamelModel):
     experience_years_min: float | None = Field(default=None, ge=0, le=40)
     experience_years_max: float | None = Field(default=None, ge=0, le=40)
     education_level: str | None = Field(default=None, max_length=100)
+    summary: str | None = Field(default=None, max_length=1000)
+    domain: str | None = Field(default=None, max_length=100)
+    experience_field: str | None = Field(default=None, max_length=100)
+    project_requirements: list[str] | None = Field(default=None, max_length=20)
+    majors: list[str] | None = Field(default=None, max_length=20)
+    min_gpa: float | None = Field(default=None, gt=0, le=100)
+    gpa_scale: float | None = Field(default=None, gt=0, le=100)
+    certificates: list[CertificateIn] | None = Field(default=None, max_length=20)
+    domain_knowledge: list[DomainKnowledgeIn] | None = Field(default=None, max_length=20)
     min_salary: float | None = Field(default=None, ge=0)
     max_salary: float | None = Field(default=None, ge=0)
     currency: str | None = Field(default=None, min_length=3, max_length=10)
@@ -150,6 +211,8 @@ class JDCriteriaUpdate(CamelModel):
             raise ValueError("experienceYearsMax phải >= experienceYearsMin")
         if self.min_salary is not None and self.max_salary is not None and self.max_salary < self.min_salary:
             raise ValueError("maxSalary phải >= minSalary")
+        if self.min_gpa is not None and self.gpa_scale is not None and self.min_gpa > self.gpa_scale:
+            raise ValueError("minGpa phải <= gpaScale")
         return self
 
 

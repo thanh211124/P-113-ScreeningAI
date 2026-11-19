@@ -236,6 +236,7 @@ export default function CampaignDetailPage() {
                     campaignId={campaign.id}
                     mandatory={campaign.job.mandatorySkills}
                     preferred={campaign.job.preferredSkills}
+                    evidence={campaign.job.skillEvidence}
                     disabled={scoringLocked}
                   />
                 }

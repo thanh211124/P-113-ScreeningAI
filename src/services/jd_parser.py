@@ -1,6 +1,9 @@
 """JD parser — đọc JD (PDF / DOCX / Text) và trích tiêu chí sàng lọc. UC-02.
 
-Vì sao rule-based, không gọi LLM:
+Đây là tầng rule-based (baseline). Tầng AI hiểu ngữ cảnh nằm ở `src/services/jd_ai_parser.py`:
+nó chạy parser này trước, rồi dùng LLM để bổ sung/sửa, và lùi về kết quả ở đây khi không có AI.
+
+Vì sao baseline rule-based:
 - Template phải chạy được khi chưa có OPENAI_API_KEY (mock-first).
 - Số năm kinh nghiệm, khoảng lương là dữ kiện số — nguyên tắc dự án "No LLM arithmetic":
   bóc bằng regex xác định, kiểm thử được, không hallucinate.
@@ -25,6 +28,7 @@ from xml.etree import ElementTree
 from src.models.campaign import JDSourceType
 from src.models.job import EmploymentType, JobLevel
 
+RULE_BASED_PARSER = "rule_based_v1"
 MIN_JD_TEXT_LENGTH = 50
 MAX_JD_TEXT_LENGTH = 100_000
 # Chặn zip bomb: document.xml của 1 JD thực tế chỉ vài trăm KB.
@@ -273,6 +277,30 @@ _NO_EXP = re.compile(
     re.I,
 )
 
+# "6 tháng kinh nghiệm", "1 năm 6 tháng" — quy đổi tháng → năm bằng code.
+_EXP_YEAR_MONTH = re.compile(rf"({_NUM})\s*(?:năm|years?)\s*(?:và\s*|and\s*)?({_NUM})\s*(?:tháng|months?)", re.I)
+_EXP_MONTHS = re.compile(rf"({_NUM})\s*(\+)?\s*(?:tháng|months?)", re.I)
+
+# GPA: "GPA từ 3.2/4", "GPA >= 7.0", "điểm trung bình tích luỹ tối thiểu 2.8 / 4.0"
+_GPA = re.compile(
+    r"(?:gpa|cpa|điểm trung bình(?: tích lu[ỹy])?|điểm tốt nghiệp)\s*"
+    r"(?:\(?[^\d\n]{0,25}?\)?)\s*(\d+(?:[.,]\d+)?)\s*(?:/\s*(\d+(?:[.,]\d+)?))?",
+    re.I,
+)
+
+# Chứng chỉ phổ biến có điểm/bậc; chứng chỉ khác (AWS, PMP, CPA...) do AI bóc.
+_CERT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("IELTS", re.compile(r"\bIELTS\b[^\d\n]{0,15}(\d(?:[.,]\d)?)?", re.I)),
+    ("TOEIC", re.compile(r"\bTOEIC\b[^\d\n]{0,15}(\d{3})?", re.I)),
+    ("TOEFL", re.compile(r"\bTOEFL\b(?:\s*iBT)?[^\d\n]{0,15}(\d{2,3})?", re.I)),
+    ("JLPT", re.compile(r"\b(?:JLPT\s*)?(N[1-5])\b|\bJLPT\b", re.I)),
+]
+_PREFERENCE_HINT = re.compile(r"điểm cộng|ưu tiên|lợi thế|nice[- ]to[- ]have|preferred|\bplus\b", re.I)
+# "có chứng chỉ AWS Cloud Practitioner là điểm cộng" → "AWS Cloud Practitioner" (tên bắt đầu bằng chữ hoa/số).
+_CERT_GENERIC = re.compile(
+    r"(?:chứng chỉ|certificate|certification)\s+(?:quốc tế\s+)?([A-Z0-9][\w+#./-]*(?:\s+[A-Z0-9][\w+#./-]*){0,5})"
+)
+
 _SALARY_CONTEXT = re.compile(r"lương|salary|thu nhập|compensation|income", re.I)
 _SALARY_NEGOTIABLE = re.compile(r"thỏa thuận|thoả thuận|cạnh tranh|negotiable|competitive", re.I)
 _MONEY = re.compile(
@@ -324,8 +352,25 @@ class ParsedJD:
     responsibilities: list[str] = field(default_factory=list)
     requirements: list[str] = field(default_factory=list)
     nice_to_have: list[str] = field(default_factory=list)
-    benefits: list[str] = field(default_factory=list)
+    benefits: list[str] = field(default_factory=list)  # Vòng 2 — không chấm điểm Vòng 1
+    # --- Nhóm "Kinh nghiệm & Dự án" ---
+    experience_field: str | None = None  # vd "Backend", "Kế toán tổng hợp"
+    project_requirements: list[str] = field(default_factory=list)
+    # --- Nhóm "Học vấn & Chứng chỉ" ---
+    majors: list[str] = field(default_factory=list)
+    min_gpa: float | None = None
+    gpa_scale: float | None = None
+    # {"name", "min_score", "is_mandatory", "evidence"}
+    certificates: list[dict[str, Any]] = field(default_factory=list)
+    # --- Nhóm "Lĩnh vực / Domain" (chỉ AI bóc) — {"name", "is_mandatory", "evidence"} ---
+    domain_knowledge: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    # Chỉ có khi AI (LLM) bóc tách — xem src/services/jd_ai_parser.py
+    summary: str | None = None
+    domain: str | None = None
+    skill_evidence: dict[str, str] = field(default_factory=dict)
+    parser: str = RULE_BASED_PARSER
+    ai_model: str | None = None
 
     def to_criteria(self) -> dict[str, Any]:
         """Dạng lưu vào JobDescription.parsed_criteria (JSONB) — giữ key cũ của seed data."""
@@ -333,7 +378,6 @@ class ParsedJD:
         data["level"] = self.level.value if self.level else None
         data["employment_type"] = self.employment_type.value
         data["min_years_experience"] = self.experience_years_min or 0.0
-        data["parser"] = "rule_based_v1"
         return data
 
 
@@ -371,16 +415,93 @@ def parse_jd_text(text: str, known_skills: Iterable[tuple[str, Iterable[str]]] |
     result.level = _parse_level(result.title or "", text, result.experience_years_min)
     result.employment_type = _parse_employment(text)
     _parse_skills(text, sections, result, known_skills)
-
-    if not result.title:
-        result.warnings.append("Không xác định được chức danh — sẽ dùng tên đợt tuyển dụng.")
-    if result.experience_years_min is None:
-        result.warnings.append("Không tìm thấy yêu cầu số năm kinh nghiệm.")
-    if not result.mandatory_skills and not result.preferred_skills:
-        result.warnings.append("Không nhận diện được kỹ năng nào trong từ điển kỹ năng chuẩn.")
-    if not result.requirements:
-        result.warnings.append("Không tìm thấy mục 'Yêu cầu' — nên kiểm tra lại cấu trúc JD.")
+    benefit_lines = set(sections.get("benefits", []))
+    core_lines = [line for line in lines if _strip_bullet(line) not in benefit_lines]
+    result.min_gpa, result.gpa_scale = parse_gpa_text("\n".join(core_lines))
+    result.certificates = _parse_certificates(core_lines, set(sections.get("nice_to_have", [])))
+    result.warnings = collect_warnings(result)
     return result
+
+
+def collect_warnings(result: ParsedJD) -> list[str]:
+    """Cảnh báo cho recruiter rà soát (HITL) — dùng chung cho rule-based và AI."""
+    warnings: list[str] = []
+    if not result.title:
+        warnings.append("Không xác định được chức danh — sẽ dùng tên đợt tuyển dụng.")
+    if result.experience_years_min is None:
+        warnings.append("Không tìm thấy yêu cầu số năm kinh nghiệm.")
+    if not result.mandatory_skills and not result.preferred_skills:
+        warnings.append("Không nhận diện được kỹ năng nào trong JD.")
+    if not result.requirements:
+        warnings.append("Không tìm thấy mục 'Yêu cầu' — nên kiểm tra lại cấu trúc JD.")
+    return warnings
+
+
+def parse_experience_text(text: str) -> tuple[float | None, float | None]:
+    """Số năm kinh nghiệm (min, max) từ 1 đoạn văn — regex xác định, dùng lại cho câu AI trích dẫn."""
+    tmp = ParsedJD()
+    lines = [line for line in normalize_text(text).split("\n") if line.strip()]
+    # Câu do AI chọn đã đúng ngữ cảnh kinh nghiệm → không bắt buộc có chữ "kinh nghiệm"
+    # (vd "ít nhất 3 năm làm kế toán tổng hợp").
+    _parse_experience(text, lines, tmp, require_context=False)
+    return tmp.experience_years_min, tmp.experience_years_max
+
+
+def parse_gpa_text(text: str) -> tuple[float | None, float | None]:
+    """GPA tối thiểu + thang điểm (4 hoặc 10). Thang không ghi → suy từ giá trị (≤ 4 → thang 4)."""
+    for match in _GPA.finditer(normalize_text(text)):
+        value = _to_number(match.group(1))
+        scale = _to_number(match.group(2)) if match.group(2) else (4.0 if value <= 4 else 10.0)
+        if scale in (4.0, 10.0, 100.0) and 0 < value <= scale:
+            return value, scale
+    return None, None
+
+
+def parse_certificate_line(line: str, *, is_mandatory: bool = True, evidence: str | None = None) -> dict[str, Any] | None:
+    """ "IELTS 6.5" → {"name": "IELTS", "min_score": 6.5, ...}; "AWS Solutions Architect" → min_score None."""
+    clean = _strip_bullet(line).strip()
+    if not clean:
+        return None
+    match = re.match(r"^(.*?)[\s:：≥>=]*(?:từ|tối thiểu)?\s*(\d+(?:[.,]\d+)?)\s*\+?\s*(?:trở lên|điểm)?$", clean, re.I)
+    name, score = (match.group(1).strip(" -:"), _to_number(match.group(2))) if match else (clean, None)
+    if not name:  # dòng chỉ có số
+        return None
+    return {"name": name[:100], "min_score": score, "is_mandatory": is_mandatory, "evidence": evidence}
+
+
+def _parse_certificates(lines: list[str], nice_lines: set[str]) -> list[dict[str, Any]]:
+    found: dict[str, dict[str, Any]] = {}
+    for line in lines:
+        clean = _strip_bullet(line)
+        mandatory = clean not in nice_lines and not _PREFERENCE_HINT.search(clean)
+        for match in _CERT_GENERIC.finditer(clean):
+            label = re.split(r"\s+(?:là|được|hoặc|or|is)\b", match.group(1))[0].strip(" .,;")
+            if len(label) >= 2 and label.casefold() not in {k.casefold() for k in found}:
+                found[label] = {"name": label[:100], "min_score": None, "is_mandatory": mandatory, "evidence": clean[:300]}
+        for name, pattern in _CERT_PATTERNS:
+            match = pattern.search(clean)
+            if not match:
+                continue
+            label, score = name, None
+            if name == "JLPT":
+                label = f"JLPT {match.group(1).upper()}" if match.group(1) else "JLPT"
+            elif match.group(1):
+                score = _to_number(match.group(1))
+            # Mẫu chuẩn (có điểm) thắng mẫu chung "chứng chỉ X" nếu trùng tên.
+            existing = next((k for k in found if k.casefold().startswith(label.casefold())), None)
+            if existing and found[existing]["min_score"] is None and score is not None:
+                del found[existing]
+                existing = None
+            if existing is None:
+                found[label] = {"name": label, "min_score": score, "is_mandatory": mandatory, "evidence": clean[:300]}
+    return list(found.values())
+
+
+def parse_salary_text(text: str) -> tuple[float | None, float | None, str]:
+    """Khoảng lương (min, max, tiền tệ) từ 1 đoạn văn — quy đổi "triệu"/"k" bằng code, không để LLM tính."""
+    tmp = ParsedJD()
+    _parse_salary([line for line in normalize_text(text).split("\n") if line.strip()], tmp)
+    return tmp.min_salary, tmp.max_salary, tmp.currency
 
 
 def _strip_bullet(line: str) -> str:
@@ -432,9 +553,15 @@ def _to_number(raw: str) -> float:
     return float(raw.replace(",", "."))
 
 
-def _parse_experience(text: str, lines: list[str], result: ParsedJD) -> None:
-    candidates = [line for line in lines if _EXP_CONTEXT.search(line)]
+def _parse_experience(text: str, lines: list[str], result: ParsedJD, *, require_context: bool = True) -> None:
+    candidates = [line for line in lines if not require_context or _EXP_CONTEXT.search(line)]
     for line in candidates:
+        match = _EXP_YEAR_MONTH.search(line)
+        if match:
+            years = round(_to_number(match.group(1)) + _to_number(match.group(2)) / 12, 2)
+            if 0 <= years <= 40:
+                result.experience_years_min = years
+                return
         match = _EXP_RANGE.search(line)
         if match:
             low, high = _to_number(match.group(1)), _to_number(match.group(2))
@@ -446,6 +573,13 @@ def _parse_experience(text: str, lines: list[str], result: ParsedJD) -> None:
             years = _to_number(match.group(1))
             if 0 <= years <= 40:
                 result.experience_years_min = years
+                return
+        match = _EXP_MONTHS.search(line)
+        # "lương tháng 13" không phải kinh nghiệm: chỉ nhận "N tháng" khi đứng trước chữ tháng.
+        if match and not _SALARY_CONTEXT.search(line):
+            months = _to_number(match.group(1))
+            if 0 < months <= 120:
+                result.experience_years_min = round(months / 12, 2)
                 return
     if _NO_EXP.search(text):
         result.experience_years_min = 0.0
@@ -470,7 +604,8 @@ def _parse_salary(lines: list[str], result: ParsedJD) -> None:
                 currency = "USD"
             amounts.append(value)
         # Đơn vị "triệu" thường chỉ ghi ở số cuối: "15 - 20 triệu".
-        if len(amounts) >= 2 and amounts[0] < 1_000 <= amounts[-1] and amounts[-1] >= 1_000_000:
+        # So với số THỨ HAI (không phải số cuối): "15 - 25 triệu, lương tháng 13" có số 13 ở cuối.
+        if len(amounts) >= 2 and amounts[0] < 1_000 and amounts[1] >= 1_000_000:
             amounts[0] *= 1_000_000
         amounts = [a for a in amounts if a >= 100]  # loại số lẻ như "13" trong "lương tháng 13"
         if amounts:

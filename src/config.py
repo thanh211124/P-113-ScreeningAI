@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     cv_parse_concurrency: int = Field(default=5, ge=1, le=20)
     max_jd_file_size_mb: int = Field(default=10, ge=1, le=50)
 
+    # JD parser (UC-02): "auto" = rule-based + AI (LLM) khi có OPENAI_API_KEY, tự lùi về
+    # rule-based nếu thiếu key / lỗi mạng; "rule_based" = tắt AI (test, chạy offline).
+    jd_parser_mode: Literal["auto", "rule_based"] = "auto"
+    jd_llm_timeout_seconds: float = Field(default=60.0, ge=5, le=300)
+    # Cắt bớt JD quá dài trước khi gửi LLM — kiểm soát chi phí token.
+    jd_llm_max_chars: int = Field(default=24_000, ge=2_000, le=100_000)
+
     # Vector Store
     chroma_persist_dir: str = "./data/chroma"
 

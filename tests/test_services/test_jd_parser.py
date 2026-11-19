@@ -243,3 +243,54 @@ class TestScoringModes:
         original = {"a": 1}
         apply_scoring_mode(original, ScoringMode.EXPERIENCED)
         assert original == {"a": 1}
+
+
+class TestRound1CriteriaRules:
+    """Nhóm Kinh nghiệm (tháng) + Học vấn & Chứng chỉ ở tầng rule-based (fallback khi không có AI)."""
+
+    JD = """Thực tập sinh Backend
+Yêu cầu:
+- Sinh viên năm cuối ngành CNTT, GPA từ 3.0/4
+- Có ít nhất 6 tháng kinh nghiệm Python
+- IELTS 6.5 hoặc TOEIC 750
+Ưu tiên:
+- Có chứng chỉ JLPT N3
+Quyền lợi:
+- Lương tháng 13, hỗ trợ thi IELTS
+"""
+
+    def test_experience_months_gpa_certificates(self):
+        parsed = parse_jd_text(self.JD)
+        assert parsed.experience_years_min == 0.5
+        assert (parsed.min_gpa, parsed.gpa_scale) == (3.0, 4.0)
+        certs = {c["name"]: c for c in parsed.certificates}
+        assert certs["IELTS"]["min_score"] == 6.5
+        assert certs["TOEIC"]["min_score"] == 750
+        assert certs["JLPT N3"]["is_mandatory"] is False
+
+    def test_benefit_lines_not_treated_as_requirements(self):
+        jd = self.JD.replace("- IELTS 6.5 hoặc TOEIC 750\n", "")
+        names = [c["name"] for c in parse_jd_text(jd).certificates]
+        assert "IELTS" not in names  # chỉ xuất hiện trong "hỗ trợ thi IELTS"
+
+    def test_year_and_month_combined(self):
+        from src.services.jd_parser import parse_experience_text
+
+        assert parse_experience_text("1 năm 6 tháng kinh nghiệm backend") == (1.5, None)
+
+    def test_gpa_scale_inferred(self):
+        from src.services.jd_parser import parse_gpa_text
+
+        assert parse_gpa_text("điểm trung bình tích luỹ tối thiểu 7.0") == (7.0, 10.0)
+        assert parse_gpa_text("GPA >= 2.8") == (2.8, 4.0)
+
+    def test_certificate_line_for_recruiter_edit(self):
+        from src.services.jd_parser import parse_certificate_line
+
+        assert parse_certificate_line("TOEIC 700 trở lên")["min_score"] == 700
+        assert parse_certificate_line("AWS Solutions Architect")["min_score"] is None
+
+    def test_salary_range_with_13th_month_bonus(self):
+        from src.services.jd_parser import parse_salary_text
+
+        assert parse_salary_text("Lương 15 - 25 triệu, thưởng dự án, lương tháng 13") == (15_000_000, 25_000_000, "VND")

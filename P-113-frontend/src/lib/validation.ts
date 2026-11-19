@@ -79,31 +79,38 @@ const optionalNumber = (parse: (v: string) => number, max: number, message: stri
     .trim()
     .refine((v) => v === '' || (Number.isFinite(parse(v)) && parse(v) >= 0 && parse(v) <= max), message)
 
+/** Tiêu chí chấm Vòng 1 (4 nhóm). Lương/quyền lợi thuộc Vòng 2 — không sửa ở đây. */
 export const jdCriteriaSchema = z
   .object({
     title: z.string().trim().min(1, 'Chức danh là bắt buộc').max(255, 'Chức danh tối đa 255 ký tự'),
     department: z.string().trim().min(1, 'Phòng ban là bắt buộc').max(100, 'Phòng ban tối đa 100 ký tự'),
     level: z.enum(['intern', 'junior', 'mid', 'senior', 'lead', 'manager']),
     employmentType: z.enum(['full_time', 'part_time', 'contract', 'remote']),
-    location: z.string().trim().max(100, 'Địa điểm tối đa 100 ký tự'),
-    educationLevel: z.string().trim().max(100, 'Học vấn tối đa 100 ký tự'),
+    summary: z.string().trim().max(1000, 'Tóm tắt tối đa 1000 ký tự'),
+    // 2. Kinh nghiệm & Dự án
     experienceYearsMin: optionalNumber(parseYears, 40, 'Số năm từ 0 đến 40'),
     experienceYearsMax: optionalNumber(parseYears, 40, 'Số năm từ 0 đến 40'),
-    minSalary: optionalNumber(parseMoney, 1e13, 'Mức lương không hợp lệ'),
-    maxSalary: optionalNumber(parseMoney, 1e13, 'Mức lương không hợp lệ'),
-    currency: z.string().trim().min(3, 'Tiền tệ 3–10 ký tự').max(10, 'Tiền tệ 3–10 ký tự'),
-    requirements: z.string(),
-    responsibilities: z.string(),
-    niceToHave: z.string(),
-    benefits: z.string(),
+    experienceField: z.string().trim().max(100, 'Lĩnh vực kinh nghiệm tối đa 100 ký tự'),
+    projectRequirements: z.string(),
+    // 3. Học vấn & Chứng chỉ
+    educationLevel: z.string().trim().max(100, 'Học vấn tối đa 100 ký tự'),
+    majors: z.string(),
+    minGpa: optionalNumber(parseYears, 100, 'GPA không hợp lệ'),
+    gpaScale: z.enum(['4', '10', '100']),
+    mandatoryCertificates: z.string(),
+    preferredCertificates: z.string(),
+    // 4. Lĩnh vực / Domain
+    domain: z.string().trim().max(100, 'Lĩnh vực tối đa 100 ký tự'),
+    mandatoryDomain: z.string(),
+    preferredDomain: z.string(),
   })
   .refine(
     (d) => d.experienceYearsMin === '' || d.experienceYearsMax === '' || parseYears(d.experienceYearsMax) >= parseYears(d.experienceYearsMin),
     { message: 'Tối đa phải ≥ tối thiểu', path: ['experienceYearsMax'] },
   )
-  .refine((d) => d.minSalary === '' || d.maxSalary === '' || parseMoney(d.maxSalary) >= parseMoney(d.minSalary), {
-    message: 'Lương tối đa phải ≥ lương tối thiểu',
-    path: ['maxSalary'],
+  .refine((d) => d.minGpa === '' || parseYears(d.minGpa) <= Number(d.gpaScale), {
+    message: 'GPA phải ≤ thang điểm',
+    path: ['minGpa'],
   })
 
 export type JDCriteriaInput = z.infer<typeof jdCriteriaSchema>

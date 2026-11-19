@@ -41,6 +41,19 @@ export interface ScoringModeInfo {
   focus: string[]
 }
 
+export interface Certificate {
+  name: string
+  minScore: number | null
+  isMandatory: boolean
+  evidence: string | null
+}
+
+export interface DomainKnowledge {
+  name: string
+  isMandatory: boolean
+  evidence: string | null
+}
+
 export interface ParsedJD {
   title: string | null
   department: string | null
@@ -60,6 +73,21 @@ export interface ParsedJD {
   niceToHave: string[]
   benefits: string[]
   warnings: string[]
+  // Nhóm "Kinh nghiệm & Dự án" và "Học vấn & Chứng chỉ" — tiêu chí chấm Vòng 1
+  experienceField: string | null
+  projectRequirements: string[]
+  majors: string[]
+  minGpa: number | null
+  gpaScale: number | null
+  certificates: Certificate[]
+  domainKnowledge: DomainKnowledge[]
+  /** Chỉ có khi AI bóc tách (parser = 'llm_hybrid_v*'). */
+  summary: string | null
+  domain: string | null
+  /** Tên kỹ năng → câu trích nguyên văn trong JD làm căn cứ. */
+  skillEvidence: Record<string, string>
+  parser: string | null
+  aiModel: string | null
 }
 
 export interface JDPreview {
@@ -145,6 +173,15 @@ export interface JDCriteriaUpdate {
   experienceYearsMin?: number
   experienceYearsMax?: number | null
   educationLevel?: string | null
+  summary?: string | null
+  domain?: string | null
+  experienceField?: string | null
+  projectRequirements?: string[]
+  majors?: string[]
+  minGpa?: number | null
+  gpaScale?: number | null
+  certificates?: Omit<Certificate, 'evidence'>[]
+  domainKnowledge?: Omit<DomainKnowledge, 'evidence'>[]
   minSalary?: number | null
   maxSalary?: number | null
   currency?: string
