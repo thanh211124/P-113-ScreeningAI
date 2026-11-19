@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     max_cv_file_size_mb: int = Field(default=10, ge=1, le=50)
     max_cv_batch_size: int = Field(default=100, ge=1, le=200)
     cv_parse_concurrency: int = Field(default=5, ge=1, le=20)
+    max_jd_file_size_mb: int = Field(default=10, ge=1, le=50)
 
     # Vector Store
     chroma_persist_dir: str = "./data/chroma"

@@ -4,6 +4,11 @@
  */
 export const QUERY_KEYS = {
   cvDocuments: ['cvs'] as const,
+  // UC-02 Recruitment campaigns
+  campaigns: ['campaigns'] as const,
+  campaignList: (params?: unknown) => ['campaigns', 'list', params] as const,
+  campaign: (id: string) => ['campaigns', 'detail', id] as const,
+  scoringModes: ['campaigns', 'scoring-modes'] as const,
   profiles: ['profiles'] as const,
   profile: (profileId: number) => ['profiles', profileId] as const,
   jobDescriptions: ['job-descriptions'] as const,

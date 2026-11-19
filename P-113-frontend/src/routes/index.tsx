@@ -8,6 +8,9 @@ import DashboardPage from '@/pages/dashboard-page'
 import LoginPage from '@/pages/login-page'
 import RegisterPage from '@/pages/register-page'
 import SettingsPage from '@/pages/settings-page'
+import CampaignsPage from '@/pages/campaigns-page'
+import CampaignCreatePage from '@/pages/campaign-create-page'
+import CampaignDetailPage from '@/pages/campaign-detail-page'
 import NotFoundPage from '@/pages/not-found-page'
 import { ROUTES } from '@/constants/routes'
 
@@ -38,6 +41,9 @@ export const router = createBrowserRouter([
           { index: true, element: <Navigate to={ROUTES.dashboard} replace /> },
           { path: 'dashboard', element: <DashboardPage /> },
           { path: 'settings', element: <SettingsPage /> },
+          { path: 'campaigns', element: <CampaignsPage /> },
+          { path: 'campaigns/new', element: <CampaignCreatePage /> },
+          { path: 'campaigns/:id', element: <CampaignDetailPage /> },
           { path: '*', element: <NotFoundPage /> },
         ],
       },
