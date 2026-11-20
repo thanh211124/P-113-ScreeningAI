@@ -162,6 +162,17 @@ export async function submitDraftOverride(
   return res.data
 }
 
+/** UC-07 (US-17): DELETE /api/campaigns/{campaignId}/screenings/{screeningId}/override-draft */
+export async function withdrawDraftOverride(
+  campaignId: string,
+  screeningId: string,
+): Promise<ScreeningDetail> {
+  const res = await api.delete<ScreeningDetail>(
+    `/campaigns/${campaignId}/screenings/${screeningId}/override-draft`,
+  )
+  return res.data
+}
+
 /** UC-12 (US-18): POST /api/campaigns/{campaignId}/screenings/{screeningId}/override-decision */
 export async function decideDraftOverride(
   campaignId: string,

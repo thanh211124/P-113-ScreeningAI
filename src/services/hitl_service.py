@@ -649,6 +649,72 @@ async def apply_final_gate_decision(
     return screening
 
 
+def mask_filename(masked_code: str, original_filename: str) -> str:
+    """Ẩn tên file gốc ở tầng API khi Blind Mode bật để không rò rỉ họ tên ứng viên qua network payload."""
+    code = masked_code or "UNKNOWN"
+    fname = original_filename or ""
+    dot = fname.rfind(".")
+    ext = fname[dot:].lower() if dot > 0 and len(fname) - dot <= 8 else ".pdf"
+    return f"CV_{code}{ext}"
+
+
+async def withdraw_draft_override(
+    db: AsyncSession,
+    *,
+    screening: Screening,
+    actor: User,
+    ip_address: str | None = None,
+    user_agent: str | None = None,
+) -> Screening:
+    """UC-07: Recruiter (người gửi) hoặc Checker rút lại đề xuất sửa điểm đang chờ duyệt."""
+    ov = get_draft_override(screening)
+    if not ov or ov.get("status") != "pending":
+        raise HITLError(
+            409,
+            "NO_PENDING_OVERRIDE",
+            "Không có đề xuất sửa điểm nào đang chờ duyệt để rút lại.",
+        )
+
+    requester_id = ov.get("requested_by_id")
+    if not is_checker(actor) and requester_id and str(actor.id) != str(requester_id):
+        raise HITLError(
+            403,
+            "OVERRIDE_WITHDRAW_FORBIDDEN",
+            "Chỉ người đã gửi đề xuất sửa điểm hoặc HR Manager mới có quyền rút lại.",
+        )
+
+    current_status = derive_hitl_status(screening)
+    flags = _safe_dict(screening.flags)
+    flags.pop("draft_override", None)
+    screening.flags = flags
+
+    db.add(
+        HITLReview(
+            screening_id=screening.id,
+            reviewer_id=actor.id,
+            reviewer_role=user_role_str(actor),
+            action=HITLAction.OVERRIDE_SCORE,
+            previous_stage=f"{current_status.value}:override_pending",
+            new_stage=current_status.value,
+            original_score=float(screening.overall_score),
+            adjusted_score=None,
+            feedback_reason="Đã rút lại đề xuất sửa điểm trước khi HR Manager phê duyệt.",
+        )
+    )
+    _add_audit_log(
+        db,
+        user=actor,
+        action="DRAFT_OVERRIDE_WITHDRAWN",
+        screening_id=screening.id,
+        old_values=ov,
+        new_values={"status": "withdrawn"},
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    await db.flush()
+    return screening
+
+
 async def fetch_hitl_history(db: AsyncSession, screening_id: uuid.UUID) -> list[HITLReview]:
     """Lấy toàn bộ lịch sử HITL (Maker & Checker) của một hồ sơ sàng lọc, mới nhất lên đầu."""
     stmt = (

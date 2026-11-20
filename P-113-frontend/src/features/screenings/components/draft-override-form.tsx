@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useForm, useWatch } from 'react-hook-form'
-import { AlertCircle, CheckCircle2, Clock, SlidersHorizontal, XCircle } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Clock, SlidersHorizontal, Undo2, XCircle } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -11,7 +11,7 @@ import { Label } from '@/components/ui/label'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { getErrorMessage } from '@/api/api-error'
-import { useSubmitDraftOverride } from '@/hooks/use-screenings'
+import { useSubmitDraftOverride, useWithdrawDraftOverride } from '@/hooks/use-screenings'
 import { formatDateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { draftOverrideSchema, type DraftOverrideFormInput } from '@/lib/validation'
@@ -43,6 +43,7 @@ function computeWeightedScore(
 
 export default function DraftOverrideForm({ campaignId, detail, disabled = false }: DraftOverrideFormProps) {
   const mutation = useSubmitDraftOverride(campaignId)
+  const withdrawMutation = useWithdrawDraftOverride(campaignId)
   const existing = detail.draftOverride
 
   const {
@@ -250,16 +251,39 @@ export default function DraftOverrideForm({ campaignId, detail, disabled = false
           {errors.reason && <p className="text-xs text-destructive">{errors.reason.message}</p>}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] text-muted-foreground">
             {isFinalized
               ? 'Hồ sơ đã chốt cuối — cần HR Manager trả lại trước khi đề xuất sửa điểm.'
               : 'Điểm chính thức chỉ thay đổi sau khi HR Manager phê duyệt.'}
           </span>
-          <Button type="submit" size="sm" disabled={disabled || isFinalized || mutation.isPending}>
-            {mutation.isPending && <Spinner className="mr-1.5 size-3.5" />}
-            {existing?.status === 'pending' ? 'Cập nhật đề xuất sửa điểm' : 'Gửi yêu cầu sửa điểm'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {existing?.status === 'pending' && !isFinalized && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={disabled || withdrawMutation.isPending || mutation.isPending}
+                onClick={() => {
+                  withdrawMutation.mutate(detail.id, {
+                    onSuccess: () => toast.success(`Đã rút lại đề xuất sửa điểm cho ${detail.maskedCode}.`),
+                    onError: (err) => toast.error(getErrorMessage(err, 'Không thể rút lại đề xuất sửa điểm.')),
+                  })
+                }}
+              >
+                {withdrawMutation.isPending ? (
+                  <Spinner className="mr-1.5 size-3.5" />
+                ) : (
+                  <Undo2 className="mr-1.5 size-3.5" />
+                )}
+                Rút lại đề xuất
+              </Button>
+            )}
+            <Button type="submit" size="sm" disabled={disabled || isFinalized || mutation.isPending}>
+              {mutation.isPending && <Spinner className="mr-1.5 size-3.5" />}
+              {existing?.status === 'pending' ? 'Cập nhật đề xuất sửa điểm' : 'Gửi yêu cầu sửa điểm'}
+            </Button>
+          </div>
         </div>
       </form>
     </div>

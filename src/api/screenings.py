@@ -94,7 +94,9 @@ from src.services.hitl_service import (
     has_pending_override,
     is_checker,
     is_score_overridden,
+    mask_filename,
     record_pii_access_audit,
+    withdraw_draft_override,
 )
 from src.services.screening_service import STRONG_MATCH_THRESHOLD, evaluate_candidate
 from src.services.shortlist_service import auto_shortlist_campaign
@@ -221,7 +223,7 @@ def _to_review_out(r: HITLReview) -> HITLReviewOut:
     )
 
 
-def _to_summary(s: Screening) -> ScreeningSummary:
+def _to_summary(s: Screening, *, blind_mode: bool = False) -> ScreeningSummary:
     flags = safe_dict(s.flags)
     anomalies = flags.get("anomalies") or []
     warning_flags = compute_warning_flags(s)
@@ -235,14 +237,22 @@ def _to_summary(s: Screening) -> ScreeningSummary:
 
     proposal_raw = flags.get("proposal") if isinstance(flags.get("proposal"), dict) else None
     final_raw = flags.get("final_decision") if isinstance(flags.get("final_decision"), dict) else None
+    hitl_status = derive_hitl_status(s)
+    masked_code = s.candidate.masked_code if s.candidate else "UNKNOWN"
+    raw_filename = s.resume.original_filename if s.resume else ""
+    safe_filename = mask_filename(masked_code, raw_filename) if blind_mode else raw_filename
+
+    returned_feedback: str | None = None
+    if hitl_status == HITLStatus.RETURNED_TO_PENDING and final_raw:
+        returned_feedback = final_raw.get("reason")
 
     return ScreeningSummary(
         id=str(s.id),
         job_id=str(s.job_id),
         candidate_id=str(s.candidate_id),
         resume_id=str(s.resume_id),
-        masked_code=s.candidate.masked_code if s.candidate else "UNKNOWN",
-        original_filename=s.resume.original_filename if s.resume else "",
+        masked_code=masked_code,
+        original_filename=safe_filename,
         stage=s.stage,
         rank_position=s.rank_position,
         knockout_passed=s.knockout_passed,
@@ -263,12 +273,13 @@ def _to_summary(s: Screening) -> ScreeningSummary:
         ),
         warning_flags=warning_flags,
         attachment_count=len(s.resume.attachments) if s.resume else 0,
-        hitl_status=derive_hitl_status(s),
+        hitl_status=hitl_status,
         has_pending_override=pending_ov,
         proposed_score=proposed_score,
         is_score_overridden=is_score_overridden(s),
         proposed_by_name=proposal_raw.get("proposed_by_name") if proposal_raw else None,
         final_decided_by_name=final_raw.get("decided_by_name") if final_raw else None,
+        returned_feedback=returned_feedback,
         created_at=s.created_at,
         updated_at=s.updated_at,
     )
@@ -280,7 +291,7 @@ def _to_detail(
     reveal_pii: bool,
     hitl_history: list[HITLReview] | None = None,
 ) -> ScreeningDetail:
-    summary = _to_summary(s)
+    summary = _to_summary(s, blind_mode=not reveal_pii)
     bd = safe_dict(s.score_breakdown)
     fl = safe_dict(s.flags)
     pd = safe_dict(s.resume.parsed_data if s.resume else {})
@@ -775,6 +786,7 @@ SortByField: TypeAlias = Literal[
 FlagFilterField: TypeAlias = Literal[
     "any", "date_overlap", "employment_gap", "salary_exceeded", "knockout_failed", "pending_override"
 ]
+HITLQueueField: TypeAlias = Literal["awaiting_checker", "awaiting_maker", "finalized"]
 
 
 async def _load_campaign_screenings(
@@ -802,10 +814,12 @@ def _filter_and_sort_screenings(
     min_score: float | None = None,
     max_score: float | None = None,
     hitl_status: HITLStatus | None = None,
+    hitl_queue: HITLQueueField | None = None,
     has_anomalies: bool | None = None,
     flag_type: FlagFilterField | None = None,
     has_pending_override_filter: bool | None = None,
     q: str | None = None,
+    blind_mode: bool = True,
     sort_by: SortByField = "rank",
     sort_order: Literal["asc", "desc"] = "asc",
 ) -> list[Screening]:
@@ -823,8 +837,19 @@ def _filter_and_sort_screenings(
             continue
         if max_score is not None and score > max_score:
             continue
-        if hitl_status is not None and derive_hitl_status(s) != hitl_status:
+        hs = derive_hitl_status(s)
+        if hitl_status is not None and hs != hitl_status:
             continue
+        if hitl_queue is not None:
+            if hitl_queue == "awaiting_checker":
+                if hs not in (HITLStatus.PROPOSED_SHORTLIST, HITLStatus.PROPOSED_REJECT) and not has_pending_override(s):
+                    continue
+            elif hitl_queue == "awaiting_maker":
+                if hs not in (HITLStatus.PENDING_REVIEW, HITLStatus.RETURNED_TO_PENDING):
+                    continue
+            elif hitl_queue == "finalized":
+                if hs not in (HITLStatus.FINAL_SHORTLISTED, HITLStatus.FINAL_REJECTED):
+                    continue
         warning_flags = compute_warning_flags(s)
         if has_anomalies is not None:
             has_any_flag = bool(warning_flags)
@@ -840,9 +865,14 @@ def _filter_and_sort_screenings(
             continue
         if needle:
             code = (s.candidate.masked_code if s.candidate else "").lower()
-            fname = (s.resume.original_filename if s.resume else "").lower()
-            if needle not in code and needle not in fname:
-                continue
+            # Khi Blind Mode bật, chỉ tìm trên maskedCode để không thể dò họ tên thật qua tên file gốc
+            if blind_mode:
+                if needle not in code:
+                    continue
+            else:
+                fname = (s.resume.original_filename if s.resume else "").lower()
+                if needle not in code and needle not in fname:
+                    continue
         filtered.append(s)
 
     reverse = sort_order == "desc"
@@ -925,9 +955,11 @@ async def list_screenings(
     min_score: Annotated[float | None, Query(alias="minScore", ge=0.0, le=100.0)] = None,
     max_score: Annotated[float | None, Query(alias="maxScore", ge=0.0, le=100.0)] = None,
     hitl_status: Annotated[HITLStatus | None, Query(alias="hitlStatus")] = None,
+    hitl_queue: Annotated[HITLQueueField | None, Query(alias="hitlQueue")] = None,
     has_anomalies: Annotated[bool | None, Query(alias="hasAnomalies")] = None,
     flag_type: Annotated[FlagFilterField | None, Query(alias="flagType")] = None,
     has_pending_override_param: Annotated[bool | None, Query(alias="hasPendingOverride")] = None,
+    blind_mode: Annotated[bool, Query(alias="blindMode")] = True,
     q: Annotated[str | None, Query(max_length=100)] = None,
     sort_by: Annotated[SortByField, Query(alias="sortBy")] = "rank",
     sort_order: Annotated[Literal["asc", "desc"], Query(alias="sortOrder")] = "asc",
@@ -938,6 +970,7 @@ async def list_screenings(
     job = await _get_campaign(db, target_id, current_user)
     all_rows = await _load_campaign_screenings(db, job.id)
     stats = _compute_kpi_stats(all_rows)
+    effective_blind = True if not is_checker(current_user) else blind_mode
 
     filtered = _filter_and_sort_screenings(
         all_rows,
@@ -947,10 +980,12 @@ async def list_screenings(
         min_score=min_score,
         max_score=max_score,
         hitl_status=hitl_status,
+        hitl_queue=hitl_queue,
         has_anomalies=has_anomalies,
         flag_type=flag_type,
         has_pending_override_filter=has_pending_override_param,
         q=q,
+        blind_mode=effective_blind,
         sort_by=sort_by,
         sort_order=sort_order,
     )
@@ -960,8 +995,9 @@ async def list_screenings(
     page_rows = filtered[start : start + size]
 
     return ScreeningListResponse(
-        items=[_to_summary(row) for row in page_rows],
+        items=[_to_summary(row, blind_mode=effective_blind) for row in page_rows],
         total=total,
+        total_count=len(all_rows),
         page=page,
         size=size,
         **stats,
@@ -982,6 +1018,7 @@ async def export_screenings(
     min_score: Annotated[float | None, Query(alias="minScore", ge=0.0, le=100.0)] = None,
     max_score: Annotated[float | None, Query(alias="maxScore", ge=0.0, le=100.0)] = None,
     hitl_status: Annotated[HITLStatus | None, Query(alias="hitlStatus")] = None,
+    hitl_queue: Annotated[HITLQueueField | None, Query(alias="hitlQueue")] = None,
     has_anomalies: Annotated[bool | None, Query(alias="hasAnomalies")] = None,
     flag_type: Annotated[FlagFilterField | None, Query(alias="flagType")] = None,
     has_pending_override_param: Annotated[bool | None, Query(alias="hasPendingOverride")] = None,
@@ -992,6 +1029,7 @@ async def export_screenings(
     """UC-04 (US-15): Xuất bảng xếp hạng ra Excel (.xlsx) hoặc CSV (UTF-8 BOM), tuân thủ Blind Mode."""
     job = await _get_campaign(db, target_id, current_user)
     all_rows = await _load_campaign_screenings(db, job.id)
+    effective_blind = True if not is_checker(current_user) else blind_mode
     filtered = _filter_and_sort_screenings(
         all_rows,
         verdict=verdict,
@@ -1000,16 +1038,16 @@ async def export_screenings(
         min_score=min_score,
         max_score=max_score,
         hitl_status=hitl_status,
+        hitl_queue=hitl_queue,
         has_anomalies=has_anomalies,
         flag_type=flag_type,
         has_pending_override_filter=has_pending_override_param,
         q=q,
+        blind_mode=effective_blind,
         sort_by=sort_by,
         sort_order=sort_order,
     )
 
-    # Recruiter luôn bị ép Blind Mode khi xuất; chỉ HR Manager/Admin mới được tắt Blind Mode cho hồ sơ đã chốt
-    effective_blind = True if not is_checker(current_user) else blind_mode
     headers, rows = build_export_rows(filtered, blind_mode=effective_blind)
 
     if not effective_blind:
@@ -1377,6 +1415,33 @@ async def submit_draft_override(
         education_score=payload.education_score,
         domain_score=payload.domain_score,
         reason=payload.reason,
+        ip_address=ip,
+        user_agent=ua,
+    )
+    await db.commit()
+    refreshed = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, refreshed.id)
+    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+
+
+@router.delete("/{target_id}/screenings/{screening_id}/override-draft", response_model=ScreeningDetail)
+async def cancel_draft_override(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+) -> ScreeningDetail:
+    """UC-07 (US-17): Rút lại đề xuất sửa điểm đang chờ duyệt (người đề xuất hoặc HR Manager)."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    record = await _get_screening(db, job.id, screening_id)
+    ip, ua = _request_meta(request)
+
+    await withdraw_draft_override(
+        db,
+        screening=record,
+        actor=current_user,
         ip_address=ip,
         user_agent=ua,
     )

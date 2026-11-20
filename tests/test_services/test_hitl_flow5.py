@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.api.screenings import _compute_kpi_stats, _filter_and_sort_screenings, _guess_mime
+from src.api.screenings import _compute_kpi_stats, _filter_and_sort_screenings, _guess_mime, _to_summary
 from src.main import app
 from src.models.hitl import AuditLog, HITLReview
 from src.models.screening import AIVerdict, ScreeningStage
@@ -33,6 +33,8 @@ from src.services.hitl_service import (
     derive_hitl_status,
     has_pending_override,
     is_score_overridden,
+    mask_filename,
+    withdraw_draft_override,
 )
 
 
@@ -458,3 +460,84 @@ def test_export_csv_and_xlsx_respect_blind_mode():
         sheet_xml = zf.read("xl/worksheets/sheet1.xml").decode("utf-8")
         assert "CAND-OPEN" in sheet_xml
         assert "Trần Minh Khoa" not in sheet_xml
+
+
+def test_server_side_blind_mode_masks_filename_and_blocks_pii_search():
+    s = _make_screening(masked_code="CAND-BLIND1", full_name="Nguyen Van BiMat")
+    assert mask_filename("CAND-BLIND1", "Nguyen_Van_BiMat_CV.pdf") == "CV_CAND-BLIND1.pdf"
+
+    blind_summary = _to_summary(s, blind_mode=True)
+    assert blind_summary.original_filename == "CV_CAND-BLIND1.pdf"
+    assert "BiMat" not in blind_summary.original_filename
+
+    open_summary = _to_summary(s, blind_mode=False)
+    assert "BiMat" in open_summary.original_filename
+
+    # Tìm theo tên thật trong filename khi blind_mode=True phải trả rỗng (chống dò PII)
+    assert _filter_and_sort_screenings([s], q="BiMat", blind_mode=True) == []
+    assert [r.masked_code for r in _filter_and_sort_screenings([s], q="BLIND1", blind_mode=True)] == ["CAND-BLIND1"]
+    assert [r.masked_code for r in _filter_and_sort_screenings([s], q="BiMat", blind_mode=False)] == ["CAND-BLIND1"]
+
+
+def test_hitl_queue_filters_awaiting_checker_maker_and_finalized():
+    s_pending = _make_screening(masked_code="CAND-1", flags_extra={"hitl_status": HITLStatus.PENDING_REVIEW.value})
+    s_returned = _make_screening(masked_code="CAND-2", flags_extra={"hitl_status": HITLStatus.RETURNED_TO_PENDING.value})
+    s_prop_sl = _make_screening(masked_code="CAND-3", flags_extra={"hitl_status": HITLStatus.PROPOSED_SHORTLIST.value})
+    s_prop_rj = _make_screening(masked_code="CAND-4", flags_extra={"hitl_status": HITLStatus.PROPOSED_REJECT.value})
+    s_ov_only = _make_screening(
+        masked_code="CAND-5",
+        flags_extra={
+            "hitl_status": HITLStatus.PENDING_REVIEW.value,
+            "draft_override": {"status": "pending", "proposed_scores": {"overall_score": 88.0}},
+        },
+    )
+    s_final = _make_screening(masked_code="CAND-6", flags_extra={"hitl_status": HITLStatus.FINAL_SHORTLISTED.value})
+
+    rows = [s_pending, s_returned, s_prop_sl, s_prop_rj, s_ov_only, s_final]
+    assert {r.masked_code for r in _filter_and_sort_screenings(rows, hitl_queue="awaiting_checker")} == {
+        "CAND-3",
+        "CAND-4",
+        "CAND-5",
+    }
+    assert {r.masked_code for r in _filter_and_sort_screenings(rows, hitl_queue="awaiting_maker")} == {
+        "CAND-1",
+        "CAND-2",
+        "CAND-5",
+    }
+    assert {r.masked_code for r in _filter_and_sort_screenings(rows, hitl_queue="finalized")} == {"CAND-6"}
+
+
+@pytest.mark.asyncio
+async def test_withdraw_draft_override_permissions_and_cleanup():
+    recruiter_owner = _make_user(UserRole.RECRUITER, "Owner Recruiter")
+    recruiter_other = _make_user(UserRole.RECRUITER, "Other Recruiter")
+    screening = _make_screening(overall_score=70.0)
+    db = FakeDB([screening])
+
+    # Chưa có đề xuất -> 409
+    with pytest.raises(HITLError) as exc_info:
+        await withdraw_draft_override(db, screening=screening, actor=recruiter_owner)
+    assert exc_info.value.status_code == 409
+
+    await apply_draft_override(
+        db,
+        screening=screening,
+        actor=recruiter_owner,
+        skill_score=85.0,
+        experience_score=80.0,
+        education_score=75.0,
+        domain_score=75.0,
+        reason="Bổ sung kinh nghiệm dự án thực tế chưa được AI cộng điểm.",
+    )
+    assert has_pending_override(screening) is True
+
+    # Recruiter khác không được rút đề xuất của người khác -> 403
+    with pytest.raises(HITLError) as exc_info:
+        await withdraw_draft_override(db, screening=screening, actor=recruiter_other)
+    assert exc_info.value.status_code == 403
+
+    # Chính người gửi rút thành công
+    await withdraw_draft_override(db, screening=screening, actor=recruiter_owner)
+    assert has_pending_override(screening) is False
+    assert "pending_override" not in compute_warning_flags(screening)
+

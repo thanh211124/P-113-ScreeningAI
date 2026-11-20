@@ -189,6 +189,7 @@ class ScreeningSummary(CamelModel):
     is_score_overridden: bool = False
     proposed_by_name: str | None = None
     final_decided_by_name: str | None = None
+    returned_feedback: str | None = None
 
     created_at: datetime
     updated_at: datetime
@@ -220,6 +221,7 @@ class ScreeningDetail(ScreeningSummary):
 class ScreeningListResponse(CamelModel):
     items: list[ScreeningSummary]
     total: int
+    total_count: int = 0
     page: int
     size: int
     shortlisted_count: int = 0

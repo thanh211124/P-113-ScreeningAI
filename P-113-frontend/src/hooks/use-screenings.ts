@@ -13,6 +13,7 @@ import {
   submitFinalDecision,
   toggleShortlist,
   uploadResumesBatch,
+  withdrawDraftOverride,
   type BatchUploadOptions,
 } from '@/api/screenings'
 import { QUERY_KEYS } from '@/constants/query-keys'
@@ -132,6 +133,17 @@ export function useSubmitDraftOverride(campaignId: string) {
   return useMutation({
     mutationFn: ({ screeningId, input }: { screeningId: string; input: DraftOverrideInput }) =>
       submitDraftOverride(campaignId, screeningId, input),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useWithdrawDraftOverride(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (screeningId: string) => withdrawDraftOverride(campaignId, screeningId),
     onSuccess: (updated) => {
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })

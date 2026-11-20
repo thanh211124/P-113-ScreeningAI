@@ -87,7 +87,7 @@ export default function ScreeningHubPage() {
               onRetry={() => void detailQuery.refetch()}
             />
           ) : (
-            <CampaignScreeningTab campaign={detailQuery.data} />
+            <CampaignScreeningTab key={detailQuery.data.id} campaign={detailQuery.data} />
           )}
         </>
       )}

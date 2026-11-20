@@ -255,6 +255,8 @@ export type ScreeningFlagFilter =
   | 'knockout_failed'
   | 'pending_override'
 
+export type HITLQueueFilter = 'awaiting_checker' | 'awaiting_maker' | 'finalized'
+
 export interface PillarScores {
   skillScore: number
   experienceScore: number
@@ -410,6 +412,7 @@ export interface ScreeningSummary {
   isScoreOverridden: boolean
   proposedByName?: string | null
   finalDecidedByName?: string | null
+  returnedFeedback?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -438,6 +441,7 @@ export interface ScreeningDetail extends ScreeningSummary {
 export interface ScreeningList {
   items: ScreeningSummary[]
   total: number
+  totalCount: number
   page: number
   size: number
   shortlistedCount: number
@@ -461,9 +465,11 @@ export interface ScreeningListParams {
   minScore?: number
   maxScore?: number
   hitlStatus?: HITLStatus
+  hitlQueue?: HITLQueueFilter
   hasAnomalies?: boolean
   flagType?: ScreeningFlagFilter
   hasPendingOverride?: boolean
+  blindMode?: boolean
   sortBy?: ScreeningSortBy
   sortOrder?: 'asc' | 'desc'
   q?: string

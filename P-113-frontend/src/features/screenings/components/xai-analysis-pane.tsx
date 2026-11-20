@@ -3,20 +3,24 @@ import {
   Award,
   Calendar,
   CheckCircle2,
+  Copy,
   Eye,
   Lock,
   Quote,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   UserCheck,
   XCircle,
 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { formatBarColor, formatScoreColor } from '@/features/screenings/screening-labels'
+import { formatDateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { ScreeningDetail } from '@/types/api'
 
@@ -76,9 +80,36 @@ export default function XaiAnalysisPane({
   onRequestRevealPii,
 }: XaiAnalysisPaneProps) {
   const origScores = detail.scoreBreakdown.originalAiScores
+  const w = detail.scoreBreakdown.weightsUsed
+  const wSkill = Math.round((w.skill_weight ?? 0.4) * 100)
+  const wExp = Math.round((w.experience_weight ?? 0.3) * 100)
+  const wEdu = Math.round((w.education_weight ?? 0.15) * 100)
+  const wDom = Math.round((w.domain_weight ?? 0.15) * 100)
+
+  function handleCopyQuote(quote: string) {
+    void navigator.clipboard.writeText(quote).then(() => {
+      toast.success('Đã sao chép câu trích dẫn.')
+    })
+  }
 
   return (
     <div className="space-y-5">
+      {/* Returned Feedback Banner from HR Manager */}
+      {detail.hitlStatus === 'returned_to_pending' && detail.finalDecision && (
+        <Alert className="border-amber-300 bg-amber-50/80 dark:border-amber-900 dark:bg-amber-950/40">
+          <RotateCcw className="size-4 text-amber-700 dark:text-amber-400" />
+          <AlertTitle className="text-sm text-amber-900 dark:text-amber-300">
+            Hồ sơ bị HR Manager trả lại sơ duyệt ({detail.finalDecision.decidedByName ?? 'HR Manager'})
+          </AlertTitle>
+          <AlertDescription className="mt-1 text-xs text-amber-900 dark:text-amber-200">
+            <p>{detail.finalDecision.reason || 'Vui lòng kiểm chứng lại hồ sơ và gửi sơ duyệt lại.'}</p>
+            {detail.finalDecision.decidedAt && (
+              <p className="mt-1 text-[11px] opacity-80">Thời gian: {formatDateTime(detail.finalDecision.decidedAt)}</p>
+            )}
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Stage 1 Hard Knockout Gate */}
       {detail.knockoutPassed ? (
         <Alert className="border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30">
@@ -159,27 +190,34 @@ export default function XaiAnalysisPane({
           <ScoreBar
             label="Trụ cột 1 · Kỹ năng chuyên môn (Skills)"
             score={detail.skillScore}
-            weight={detail.scoreBreakdown.weightsUsed.skill_weight}
+            weight={w.skill_weight}
             originalAiScore={origScores?.skillScore}
           />
           <ScoreBar
             label="Trụ cột 2 · Kinh nghiệm làm việc (Experience)"
             score={detail.experienceScore}
-            weight={detail.scoreBreakdown.weightsUsed.experience_weight}
+            weight={w.experience_weight}
             originalAiScore={origScores?.experienceScore}
           />
           <ScoreBar
             label="Trụ cột 3 · Học vấn & Chứng chỉ (Education)"
             score={detail.educationScore}
-            weight={detail.scoreBreakdown.weightsUsed.education_weight}
+            weight={w.education_weight}
             originalAiScore={origScores?.educationScore}
           />
           <ScoreBar
             label="Độ phù hợp lĩnh vực (Domain)"
             score={detail.domainScore}
-            weight={detail.scoreBreakdown.weightsUsed.domain_weight}
+            weight={w.domain_weight}
             originalAiScore={origScores?.domainScore}
           />
+        </div>
+
+        {/* Công thức minh bạch tính bằng Python (No LLM Arithmetic) */}
+        <div className="rounded-md bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
+          Tổng = {wSkill}%×{detail.skillScore.toFixed(1)} + {wExp}%×{detail.experienceScore.toFixed(1)} + {wEdu}%×
+          {detail.educationScore.toFixed(1)} + {wDom}%×{detail.domainScore.toFixed(1)} ={' '}
+          <strong className="text-foreground">{detail.overallScore.toFixed(1)}</strong>
         </div>
 
         <Separator />
@@ -218,7 +256,7 @@ export default function XaiAnalysisPane({
             <Quote className="size-4 text-primary" /> Bằng chứng trích dẫn từ CV (Evidence Grounding)
           </h3>
           {detail.scoreBreakdown.evidenceQuotes.length > 0 && (
-            <span className="text-[11px] text-muted-foreground">Bấm vào trích dẫn để highlight bên trái</span>
+            <span className="text-[11px] text-muted-foreground">Bấm trích dẫn để highlight bên trái</span>
           )}
         </div>
 
@@ -227,19 +265,36 @@ export default function XaiAnalysisPane({
             {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => {
               const isSelected = activeQuote === quote
               return (
-                <button
+                <div
                   key={idx}
-                  type="button"
-                  onClick={() => onSelectQuote(quote)}
                   className={cn(
-                    'block w-full rounded-md border-l-2 py-2 pl-3 pr-3 text-left text-xs italic transition-colors',
+                    'flex items-start gap-2 rounded-md border-l-2 py-2 pl-3 pr-2 transition-colors',
                     isSelected
-                      ? 'border-primary bg-primary/10 font-medium text-foreground ring-1 ring-primary/40'
-                      : 'border-amber-500/70 bg-amber-50/50 text-foreground hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/40',
+                      ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
+                      : 'border-amber-500/70 bg-amber-50/50 hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/40',
                   )}
                 >
-                  "{quote}"
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectQuote(quote)}
+                    className={cn(
+                      'flex-1 text-left text-xs italic text-foreground',
+                      isSelected && 'font-medium',
+                    )}
+                  >
+                    "{quote}"
+                  </button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                    onClick={() => handleCopyQuote(quote)}
+                    title="Sao chép trích dẫn"
+                  >
+                    <Copy className="size-3" />
+                  </Button>
+                </div>
               )
             })}
           </div>

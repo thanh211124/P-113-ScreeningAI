@@ -8,6 +8,7 @@ import {
   EyeOff,
   FileSpreadsheet,
   FilterX,
+  MoreHorizontal,
   RotateCcw,
   Search,
   Send,
@@ -20,6 +21,7 @@ import {
   XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
@@ -71,6 +73,7 @@ import type {
   AIVerdict,
   CampaignDetail,
   FinalGateDecision,
+  HITLQueueFilter,
   HITLStatus,
   ProposeAction,
   ScreeningFlagFilter,
@@ -99,13 +102,14 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
   const { user } = useAuth()
   const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
 
-  // Blind Mode mặc định BẬT để chống thiên kiến theo UC-04
+  // Blind Mode mặc định BẬT để chống thiên kiến theo UC-04 (đồng bộ cả tầng API)
   const [blindMode, setBlindMode] = useState(true)
 
   // Bộ lọc (US-15)
   const [search, setSearch] = useState('')
   const [verdictFilter, setVerdictFilter] = useState<string>('all')
   const [hitlStatusFilter, setHitlStatusFilter] = useState<string>('all')
+  const [hitlQueueFilter, setHitlQueueFilter] = useState<HITLQueueFilter | undefined>(undefined)
   const [flagFilter, setFlagFilter] = useState<string>('all')
   const [minScoreInput, setMinScoreInput] = useState<string>('')
   const [maxScoreInput, setMaxScoreInput] = useState<string>('')
@@ -127,19 +131,24 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
 
   const debouncedSearch = useDebounce(search, 300)
   const archived = campaign.status === 'archived'
+  const effectiveBlind = canCheck ? blindMode : true
 
   const parsedMin = minScoreInput.trim() === '' ? undefined : Number(minScoreInput)
   const parsedMax = maxScoreInput.trim() === '' ? undefined : Number(maxScoreInput)
-  const validMin = parsedMin !== undefined && Number.isFinite(parsedMin) ? Math.max(0, Math.min(100, parsedMin)) : undefined
-  const validMax = parsedMax !== undefined && Number.isFinite(parsedMax) ? Math.max(0, Math.min(100, parsedMax)) : undefined
+  const validMin =
+    parsedMin !== undefined && Number.isFinite(parsedMin) ? Math.max(0, Math.min(100, parsedMin)) : undefined
+  const validMax =
+    parsedMax !== undefined && Number.isFinite(parsedMax) ? Math.max(0, Math.min(100, parsedMax)) : undefined
 
   const filterParams = {
     q: debouncedSearch.trim() || undefined,
     verdict: verdictFilter === 'all' ? undefined : (verdictFilter as AIVerdict),
     hitlStatus: hitlStatusFilter === 'all' ? undefined : (hitlStatusFilter as HITLStatus),
+    hitlQueue: hitlQueueFilter,
     flagType: flagFilter === 'all' ? undefined : (flagFilter as ScreeningFlagFilter),
     minScore: validMin,
     maxScore: validMax,
+    blindMode: effectiveBlind,
     sortBy,
     sortOrder,
   }
@@ -154,11 +163,13 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
   const data = screeningsQuery.data
   const items = data?.items ?? []
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1
+  const totalUnfiltered = data?.totalCount ?? campaign.screeningCount
 
   const hasActiveFilters = Boolean(
     debouncedSearch.trim() ||
       verdictFilter !== 'all' ||
       hitlStatusFilter !== 'all' ||
+      hitlQueueFilter !== undefined ||
       flagFilter !== 'all' ||
       validMin !== undefined ||
       validMax !== undefined,
@@ -183,6 +194,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
     setSearch('')
     setVerdictFilter('all')
     setHitlStatusFilter('all')
+    setHitlQueueFilter(undefined)
     setFlagFilter('all')
     setMinScoreInput('')
     setMaxScoreInput('')
@@ -191,9 +203,20 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
     setPage(1)
   }
 
+  function applyScorePreset(minVal: string, maxVal: string) {
+    if (minScoreInput === minVal && maxScoreInput === maxVal) {
+      setMinScoreInput('')
+      setMaxScoreInput('')
+    } else {
+      setMinScoreInput(minVal)
+      setMaxScoreInput(maxVal)
+    }
+    setPage(1)
+  }
+
   function handleExport(format: 'xlsx' | 'csv') {
     exportMutation.mutate(
-      { ...filterParams, format, blindMode: canCheck ? blindMode : true },
+      { ...filterParams, format, blindMode: effectiveBlind },
       {
         onSuccess: ({ blob, filename }) => {
           triggerBlobDownload(blob, filename)
@@ -241,8 +264,16 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
       { screeningIds: selectedIds, action: values.action, reason: values.reason || undefined },
       {
         onSuccess: (res) => {
+          const failedDetails = res.results
+            .filter((r) => r.status === 'failed')
+            .slice(0, 2)
+            .map((r) => r.errorMessage)
+            .filter(Boolean)
+            .join(' · ')
           toast.success(
-            `Sơ duyệt hàng loạt xong: ${res.processedCount} thành công${res.failedCount > 0 ? `, ${res.failedCount} bỏ qua` : ''}.`,
+            `Sơ duyệt hàng loạt: ${res.processedCount} thành công${
+              res.failedCount > 0 ? `, ${res.failedCount} bỏ qua (${failedDetails || 'đã chốt cuối'})` : ''
+            }.`,
           )
           setSelectedIds([])
           setProposeModal(null)
@@ -257,9 +288,15 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
       { screeningIds: selectedIds, decision: values.decision, reason: values.reason || undefined },
       {
         onSuccess: (res) => {
+          const failedDetails = res.results
+            .filter((r) => r.status === 'failed')
+            .slice(0, 2)
+            .map((r) => r.errorMessage)
+            .filter(Boolean)
+            .join(' · ')
           toast.success(
-            `Final HITL Gate xong: ${res.processedCount} hồ sơ cập nhật${
-              res.failedCount > 0 ? `, ${res.failedCount} hồ sơ cần xử lý riêng (vd đang chờ duyệt sửa điểm)` : ''
+            `Final HITL Gate: ${res.processedCount} hồ sơ cập nhật${
+              res.failedCount > 0 ? `, ${res.failedCount} bỏ qua (${failedDetails || 'cần duyệt sửa điểm trước'})` : ''
             }.`,
           )
           setSelectedIds([])
@@ -276,48 +313,108 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
   }
 
   const proposedTotal = (data?.proposedShortlistCount ?? 0) + (data?.proposedRejectCount ?? 0)
+  const pendingOverrides = data?.pendingOverrideCount ?? 0
 
   return (
     <div className="space-y-5">
+      {/* HR Manager Checker Queue Callout (UC-12 & UC-13) */}
+      {canCheck && (proposedTotal > 0 || pendingOverrides > 0) && (
+        <Alert className="border-sky-200 bg-sky-50/70 dark:border-sky-900 dark:bg-sky-950/30">
+          <ShieldCheck className="size-4 text-sky-700 dark:text-sky-400" />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <AlertTitle className="text-sm text-sky-900 dark:text-sky-300">
+                Hàng đợi HR Manager cần xử lý
+              </AlertTitle>
+              <AlertDescription className="text-xs text-sky-800 dark:text-sky-300">
+                Hiện có <strong>{proposedTotal} hồ sơ đã sơ duyệt</strong> chờ chốt Final Gate và{' '}
+                <strong>{pendingOverrides} đề xuất sửa điểm</strong> chờ thẩm định.
+              </AlertDescription>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={hitlQueueFilter === 'awaiting_checker' ? 'default' : 'outline'}
+                className="h-8 text-xs"
+                onClick={() => {
+                  setHitlStatusFilter('all')
+                  setFlagFilter('all')
+                  setHitlQueueFilter((prev) => (prev === 'awaiting_checker' ? undefined : 'awaiting_checker'))
+                  setPage(1)
+                }}
+              >
+                Lọc hàng đợi chờ duyệt
+              </Button>
+              {pendingOverrides > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={flagFilter === 'pending_override' ? 'default' : 'outline'}
+                  className="h-8 text-xs"
+                  onClick={() => {
+                    setHitlQueueFilter(undefined)
+                    setFlagFilter((prev) => (prev === 'pending_override' ? 'all' : 'pending_override'))
+                    setPage(1)
+                  }}
+                >
+                  Xem đề xuất sửa điểm ({pendingOverrides})
+                </Button>
+              )}
+            </div>
+          </div>
+        </Alert>
+      )}
+
       {/* KPI & HITL Queue Strip (bấm để lọc nhanh) */}
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <Card
-          className="cursor-pointer transition-colors hover:border-primary/50"
-          onClick={() => {
-            setHitlStatusFilter('all')
-            setFlagFilter('all')
-            setPage(1)
-          }}
+          className={cn(
+            'cursor-pointer transition-colors hover:border-primary/50',
+            !hasActiveFilters && 'border-primary/40',
+          )}
+          onClick={resetAllFilters}
         >
           <CardContent className="p-3.5">
             <div className="text-xs text-muted-foreground">Tổng hồ sơ</div>
-            <div className="mt-1 text-2xl font-bold tabular-nums">{data?.total ?? campaign.screeningCount}</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums">{totalUnfiltered}</div>
           </CardContent>
         </Card>
 
         <Card
           className={cn(
             'cursor-pointer transition-colors hover:border-primary/50',
-            hitlStatusFilter === 'pending_review' && 'border-primary ring-1 ring-primary/30',
+            hitlQueueFilter === 'awaiting_maker' && 'border-primary ring-1 ring-primary/30',
           )}
           onClick={() => {
-            setHitlStatusFilter((prev) => (prev === 'pending_review' ? 'all' : 'pending_review'))
+            setHitlStatusFilter('all')
+            setHitlQueueFilter((prev) => (prev === 'awaiting_maker' ? undefined : 'awaiting_maker'))
             setPage(1)
           }}
         >
           <CardContent className="p-3.5">
-            <div className="text-xs text-muted-foreground">Chờ sơ duyệt</div>
-            <div className="mt-1 text-2xl font-bold tabular-nums">{data?.pendingReviewCount ?? 0}</div>
+            <div className="text-xs text-muted-foreground">Chờ Recruiter sơ duyệt</div>
+            <div className="mt-1 flex items-baseline gap-1.5">
+              <span className="text-2xl font-bold tabular-nums">
+                {(data?.pendingReviewCount ?? 0) + (data?.returnedCount ?? 0)}
+              </span>
+              {(data?.returnedCount ?? 0) > 0 && (
+                <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                  ({data?.returnedCount} trả lại)
+                </span>
+              )}
+            </div>
           </CardContent>
         </Card>
 
         <Card
           className={cn(
             'cursor-pointer transition-colors hover:border-sky-400',
-            hitlStatusFilter === 'proposed_shortlist' && 'border-sky-500 ring-1 ring-sky-400/40',
+            hitlQueueFilter === 'awaiting_checker' && 'border-sky-500 ring-1 ring-sky-400/40',
           )}
           onClick={() => {
-            setHitlStatusFilter((prev) => (prev === 'proposed_shortlist' ? 'all' : 'proposed_shortlist'))
+            setHitlStatusFilter('all')
+            setHitlQueueFilter((prev) => (prev === 'awaiting_checker' ? undefined : 'awaiting_checker'))
             setPage(1)
           }}
         >
@@ -338,6 +435,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
             flagFilter === 'pending_override' && 'border-violet-500 ring-1 ring-violet-400/40',
           )}
           onClick={() => {
+            setHitlQueueFilter(undefined)
             setFlagFilter((prev) => (prev === 'pending_override' ? 'all' : 'pending_override'))
             setPage(1)
           }}
@@ -347,7 +445,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
               <SlidersHorizontal className="size-3" /> Chờ duyệt sửa điểm
             </div>
             <div className="mt-1 text-2xl font-bold tabular-nums text-violet-700 dark:text-violet-400">
-              {data?.pendingOverrideCount ?? 0}
+              {pendingOverrides}
             </div>
           </CardContent>
         </Card>
@@ -358,6 +456,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
             hitlStatusFilter === 'final_shortlisted' && 'border-emerald-500 ring-1 ring-emerald-400/40',
           )}
           onClick={() => {
+            setHitlQueueFilter(undefined)
             setHitlStatusFilter((prev) => (prev === 'final_shortlisted' ? 'all' : 'final_shortlisted'))
             setPage(1)
           }}
@@ -378,6 +477,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
             flagFilter === 'any' && 'border-amber-500 ring-1 ring-amber-400/40',
           )}
           onClick={() => {
+            setHitlQueueFilter(undefined)
             setFlagFilter((prev) => (prev === 'any' ? 'all' : 'any'))
             setPage(1)
           }}
@@ -403,17 +503,22 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                 variant="outline"
                 className={cn(
                   'gap-1 text-[11px]',
-                  blindMode
+                  effectiveBlind
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
                     : 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300',
                 )}
               >
-                {blindMode ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                {blindMode ? 'Blind Mode: BẬT' : 'Chế độ mở (HR Manager)'}
+                {effectiveBlind ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                {effectiveBlind ? 'Blind Mode: BẬT' : 'Chế độ mở (HR Manager)'}
               </Badge>
+              {hasActiveFilters && data && (
+                <Badge variant="secondary" className="text-[11px]">
+                  Đang lọc: {data.total} / {totalUnfiltered} hồ sơ
+                </Badge>
+              )}
             </div>
             <CardDescription className="text-xs">
-              Ẩn danh hoàn toàn danh tính và tên file gốc để loại bỏ thiên kiến; thông tin PII chỉ mở khoá sau khi HR
+              Ẩn danh hoàn toàn danh tính và tên file gốc ở cả API lẫn giao diện; thông tin PII chỉ mở khoá sau khi HR
               Manager chốt <code className="font-mono">FINAL_SHORTLISTED</code>.
             </CardDescription>
           </div>
@@ -433,12 +538,16 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                   size="sm"
                   disabled={exportMutation.isPending || (data?.total ?? 0) === 0}
                 >
-                  {exportMutation.isPending ? <Spinner className="mr-1.5 size-3.5" /> : <Download className="mr-1.5 size-4" />}
+                  {exportMutation.isPending ? (
+                    <Spinner className="mr-1.5 size-3.5" />
+                  ) : (
+                    <Download className="mr-1.5 size-4" />
+                  )}
                   Xuất Excel / CSV
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-56">
-                <DropdownMenuLabel>Xuất danh sách theo bộ lọc hiện tại</DropdownMenuLabel>
+              <DropdownMenuContent align="end" className="w-60">
+                <DropdownMenuLabel>Xuất danh sách ({data?.total ?? 0} hồ sơ)</DropdownMenuLabel>
                 <DropdownMenuSeparator />
                 <DropdownMenuItem onClick={() => handleExport('xlsx')}>
                   <FileSpreadsheet className="size-4 text-emerald-600" /> Xuất Excel (.xlsx)
@@ -452,7 +561,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
             <Button
               variant="outline"
               size="sm"
-              disabled={archived || autoShortlistMutation.isPending || (data?.total ?? 0) === 0}
+              disabled={archived || autoShortlistMutation.isPending || totalUnfiltered === 0}
               onClick={handleRunAutoShortlist}
             >
               {autoShortlistMutation.isPending ? <Spinner className="size-3.5" /> : <Sparkles className="size-4" />}
@@ -467,7 +576,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
           {/* Search & Multi-Criteria Filters (US-15) */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative min-w-[210px] flex-1">
+              <div className="relative min-w-[200px] flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
                 <Input
                   value={search}
@@ -475,13 +584,13 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                     setSearch(e.target.value)
                     setPage(1)
                   }}
-                  placeholder="Tìm mã ứng viên (CAND-...)..."
+                  placeholder={effectiveBlind ? 'Tìm theo mã ẩn danh (CAND-...)...' : 'Tìm theo mã CAND hoặc tên file...'}
                   className="h-9 pl-8 text-sm"
                 />
               </div>
 
-              {/* Bộ lọc khoảng điểm */}
-              <div className="flex items-center gap-1.5 rounded-md border bg-background px-2 py-1">
+              {/* Bộ lọc khoảng điểm + Preset nhanh */}
+              <div className="flex items-center gap-1 rounded-md border bg-background px-2 py-1">
                 <span className="text-[11px] font-medium text-muted-foreground">Điểm:</span>
                 <Input
                   type="number"
@@ -493,7 +602,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                     setMinScoreInput(e.target.value)
                     setPage(1)
                   }}
-                  className="h-7 w-16 border-0 px-1.5 text-xs shadow-none focus-visible:ring-0"
+                  className="h-7 w-14 border-0 px-1 text-xs shadow-none focus-visible:ring-0"
                 />
                 <span className="text-xs text-muted-foreground">–</span>
                 <Input
@@ -506,7 +615,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                     setMaxScoreInput(e.target.value)
                     setPage(1)
                   }}
-                  className="h-7 w-16 border-0 px-1.5 text-xs shadow-none focus-visible:ring-0"
+                  className="h-7 w-14 border-0 px-1 text-xs shadow-none focus-visible:ring-0"
                 />
               </div>
 
@@ -514,11 +623,12 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
               <Select
                 value={hitlStatusFilter}
                 onValueChange={(v) => {
+                  setHitlQueueFilter(undefined)
                   setHitlStatusFilter(v)
                   setPage(1)
                 }}
               >
-                <SelectTrigger className="h-9 w-[175px] text-xs">
+                <SelectTrigger className="h-9 w-[170px] text-xs">
                   <SelectValue placeholder="Trạng thái HITL" />
                 </SelectTrigger>
                 <SelectContent>
@@ -540,7 +650,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                   setPage(1)
                 }}
               >
-                <SelectTrigger className="h-9 w-[175px] text-xs">
+                <SelectTrigger className="h-9 w-[170px] text-xs">
                   <SelectValue placeholder="Cờ cảnh báo" />
                 </SelectTrigger>
                 <SelectContent>
@@ -562,7 +672,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                   setPage(1)
                 }}
               >
-                <SelectTrigger className="h-9 w-[150px] text-xs">
+                <SelectTrigger className="h-9 w-[145px] text-xs">
                   <SelectValue placeholder="Kết luận AI" />
                 </SelectTrigger>
                 <SelectContent>
@@ -584,7 +694,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                   setPage(1)
                 }}
               >
-                <SelectTrigger className="h-9 w-[170px] text-xs">
+                <SelectTrigger className="h-9 w-[165px] text-xs">
                   <ArrowUpDown className="mr-1 size-3.5 text-muted-foreground" />
                   <SelectValue placeholder="Sắp xếp" />
                 </SelectTrigger>
@@ -602,6 +712,30 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                   <FilterX className="mr-1 size-3.5" /> Xoá lọc
                 </Button>
               )}
+            </div>
+
+            {/* Preset mức điểm nhanh */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="text-muted-foreground">Lọc nhanh mức điểm:</span>
+              {[
+                { label: '≥ 80 (Tiềm năng cao)', min: '80', max: '' },
+                { label: '65 – 79 (Cân nhắc)', min: '65', max: '79.9' },
+                { label: '< 65 (Thấp)', min: '0', max: '64.9' },
+              ].map((preset) => {
+                const active = minScoreInput === preset.min && maxScoreInput === preset.max
+                return (
+                  <Button
+                    key={preset.label}
+                    type="button"
+                    size="sm"
+                    variant={active ? 'default' : 'outline'}
+                    className="h-6 px-2 text-[11px]"
+                    onClick={() => applyScorePreset(preset.min, preset.max)}
+                  >
+                    {preset.label}
+                  </Button>
+                )
+              })}
             </div>
           </div>
 
@@ -623,7 +757,6 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                 </Button>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {/* Maker bulk propose (US-17) */}
                 <Button
                   type="button"
                   size="sm"
@@ -643,7 +776,6 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                   <ThumbsDown className="mr-1.5 size-3.5 text-orange-600" /> Đề xuất Loại
                 </Button>
 
-                {/* Checker bulk Final HITL Gate (US-18) */}
                 {canCheck && (
                   <>
                     <Button
@@ -726,8 +858,8 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                       <TableHead className="w-32">Tổng điểm</TableHead>
                       <TableHead className="min-w-[165px]">Cờ cảnh báo</TableHead>
                       <TableHead className="w-32">Kết luận AI</TableHead>
-                      <TableHead className="w-40">Trạng thái HITL</TableHead>
-                      <TableHead className="w-36 text-right">Thao tác</TableHead>
+                      <TableHead className="w-44">Trạng thái HITL</TableHead>
+                      <TableHead className="w-32 text-right">Thao tác</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -735,7 +867,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                       const isChecked = selectedIds.includes(row.id)
                       const isRowFinalized =
                         row.hitlStatus === 'final_shortlisted' || row.hitlStatus === 'final_rejected'
-                      const shownFilename = blindMode
+                      const shownFilename = effectiveBlind
                         ? maskFilenameForBlindMode(row.maskedCode, row.originalFilename)
                         : row.originalFilename
 
@@ -850,7 +982,14 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                           <TableCell>
                             <div className="space-y-0.5">
                               <HitlStatusBadge status={row.hitlStatus} compact />
-                              {row.finalDecidedByName ? (
+                              {row.returnedFeedback ? (
+                                <div
+                                  className="max-w-[175px] truncate text-[10px] text-amber-700 dark:text-amber-400"
+                                  title={row.returnedFeedback}
+                                >
+                                  Góp ý: {row.returnedFeedback}
+                                </div>
+                              ) : row.finalDecidedByName ? (
                                 <div className="truncate text-[10px] text-muted-foreground">
                                   Chốt: {row.finalDecidedByName}
                                 </div>
@@ -873,21 +1012,59 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                               >
                                 <Eye className="mr-1 size-3.5" /> XAI
                               </Button>
-                              {!archived && (!isRowFinalized || canCheck) && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 px-2 text-xs"
-                                  onClick={() =>
-                                    canCheck
-                                      ? openViewer(row.id, 'hitl')
-                                      : setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })
-                                  }
-                                  title={canCheck ? 'Mở Cổng phê duyệt HITL' : 'Sơ duyệt hồ sơ'}
-                                >
-                                  {canCheck ? 'Duyệt' : 'Sơ duyệt'}
-                                </Button>
+
+                              {!archived && (
+                                <DropdownMenu>
+                                  <DropdownMenuTrigger asChild>
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="icon"
+                                      className="size-8"
+                                      aria-label={`Thao tác HITL cho ${row.maskedCode}`}
+                                    >
+                                      <MoreHorizontal className="size-4" />
+                                    </Button>
+                                  </DropdownMenuTrigger>
+                                  <DropdownMenuContent align="end" className="w-56">
+                                    <DropdownMenuLabel className="font-mono text-xs">{row.maskedCode}</DropdownMenuLabel>
+                                    <DropdownMenuSeparator />
+                                    {(!isRowFinalized || canCheck) && (
+                                      <>
+                                        <DropdownMenuItem
+                                          onClick={() =>
+                                            setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })
+                                          }
+                                        >
+                                          <Send className="size-4 text-sky-600" /> Đề xuất Shortlist
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem
+                                          onClick={() => setProposeModal({ action: 'PROPOSE_REJECT', singleRow: row })}
+                                        >
+                                          <ThumbsDown className="size-4 text-orange-600" /> Đề xuất Loại
+                                        </DropdownMenuItem>
+                                        <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
+                                          <SlidersHorizontal className="size-4 text-violet-600" /> Đề xuất sửa điểm
+                                        </DropdownMenuItem>
+                                      </>
+                                    )}
+                                    {canCheck && (
+                                      <>
+                                        <DropdownMenuSeparator />
+                                        <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
+                                          <ShieldCheck className="size-4 text-emerald-600" />
+                                          {row.hasPendingOverride
+                                            ? 'Duyệt sửa điểm & Final Gate'
+                                            : 'Mở Cổng Phê duyệt (Final Gate)'}
+                                        </DropdownMenuItem>
+                                      </>
+                                    )}
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem onClick={() => openViewer(row.id, 'history')}>
+                                      Xem lịch sử HITL
+                                    </DropdownMenuItem>
+                                  </DropdownMenuContent>
+                                </DropdownMenu>
                               )}
                             </div>
                           </TableCell>
@@ -916,11 +1093,13 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
         key={`${viewerScreeningId ?? 'closed'}-${viewerInitialTab}`}
         campaignId={campaign.id}
         screeningId={viewerScreeningId}
+        candidateIds={pageIds}
+        onNavigate={(nextId) => setViewerScreeningId(nextId)}
         open={Boolean(viewerScreeningId)}
         onOpenChange={(isOpen) => {
           if (!isOpen) setViewerScreeningId(null)
         }}
-        blindMode={blindMode}
+        blindMode={effectiveBlind}
         initialRightTab={viewerInitialTab}
         disabled={archived}
       />
@@ -932,7 +1111,9 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
           if (!isOpen) setProposeModal(null)
         }}
         action={proposeModal?.action ?? 'PROPOSE_SHORTLIST'}
-        targetLabel={proposeModal?.singleRow ? proposeModal.singleRow.maskedCode : `${selectedIds.length} hồ sơ đã chọn`}
+        targetLabel={
+          proposeModal?.singleRow ? proposeModal.singleRow.maskedCode : `${selectedIds.length} hồ sơ đã chọn`
+        }
         isPending={singleProposeMutation.isPending || bulkProposeMutation.isPending}
         onSubmitAction={handleSubmitPropose}
       />

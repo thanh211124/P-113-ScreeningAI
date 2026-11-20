@@ -4,15 +4,19 @@ import {
   Award,
   Download,
   ExternalLink,
+  EyeOff,
   FileText,
   Highlighter,
   Image as ImageIcon,
   RotateCw,
+  Search,
+  X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -25,19 +29,27 @@ interface CvDocumentPaneProps {
   campaignId: string
   detail: ScreeningDetail
   open: boolean
+  blindMode?: boolean
   activeTab: 'original' | 'anonymized'
   onTabChange: (tab: 'original' | 'anonymized') => void
   activeQuote: string | null
   onClearActiveQuote: () => void
 }
 
+type HighlightKind = 'active' | 'search' | 'quote' | 'skill' | null
+
 interface TextSegment {
   text: string
-  highlightType: 'active' | 'quote' | 'skill' | null
+  highlightType: HighlightKind
 }
 
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+function toFlexibleRegexSource(phrase: string): string {
+  const escaped = phrase.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return escaped.replace(/\s+/g, '\\s+')
+}
+
+function normalizeWhitespace(s: string): string {
+  return s.trim().replace(/\s+/g, ' ').toLowerCase()
 }
 
 function buildHighlightedSegments(
@@ -45,52 +57,88 @@ function buildHighlightedSegments(
   quotes: string[],
   skills: string[],
   activeQuote: string | null,
-): TextSegment[] {
-  if (!text) return []
+  searchTerm: string,
+): { segments: TextSegment[]; matchedQuoteCount: number } {
+  if (!text) return { segments: [], matchedQuoteCount: 0 }
 
-  const patterns: Array<{ phrase: string; type: 'active' | 'quote' | 'skill' }> = []
+  const normalizedText = normalizeWhitespace(text)
+  let matchedQuoteCount = 0
+  for (const q of quotes) {
+    const nq = normalizeWhitespace(q)
+    if (nq.length >= 4 && normalizedText.includes(nq)) {
+      matchedQuoteCount += 1
+    }
+  }
+
+  const patterns: Array<{ source: string; norm: string; type: Exclude<HighlightKind, null>; weight: number }> = []
   if (activeQuote && activeQuote.trim().length >= 3) {
-    patterns.push({ phrase: activeQuote.trim(), type: 'active' })
+    patterns.push({
+      source: toFlexibleRegexSource(activeQuote),
+      norm: normalizeWhitespace(activeQuote),
+      type: 'active',
+      weight: 1000 + activeQuote.length,
+    })
+  }
+  if (searchTerm.trim().length >= 2) {
+    patterns.push({
+      source: toFlexibleRegexSource(searchTerm),
+      norm: normalizeWhitespace(searchTerm),
+      type: 'search',
+      weight: 800 + searchTerm.length,
+    })
   }
   for (const q of quotes) {
     const trimmed = q.trim()
-    if (trimmed.length >= 4 && trimmed !== activeQuote?.trim()) {
-      patterns.push({ phrase: trimmed, type: 'quote' })
+    if (trimmed.length >= 4 && normalizeWhitespace(trimmed) !== normalizeWhitespace(activeQuote ?? '')) {
+      patterns.push({
+        source: toFlexibleRegexSource(trimmed),
+        norm: normalizeWhitespace(trimmed),
+        type: 'quote',
+        weight: 400 + trimmed.length,
+      })
     }
   }
   for (const s of skills) {
     const trimmed = s.trim()
     if (trimmed.length >= 2) {
-      patterns.push({ phrase: trimmed, type: 'skill' })
+      patterns.push({
+        source: toFlexibleRegexSource(trimmed),
+        norm: normalizeWhitespace(trimmed),
+        type: 'skill',
+        weight: trimmed.length,
+      })
     }
   }
 
-  if (patterns.length === 0) return [{ text, highlightType: null }]
+  if (patterns.length === 0) {
+    return { segments: [{ text, highlightType: null }], matchedQuoteCount }
+  }
 
-  // Ưu tiên chuỗi dài trước để tránh cắt vụn quote bởi tên skill ngắn
-  patterns.sort((a, b) => b.phrase.length - a.phrase.length)
-  const typeByLower = new Map<string, 'active' | 'quote' | 'skill'>()
+  patterns.sort((a, b) => b.weight - a.weight)
+  const typeByNorm = new Map<string, Exclude<HighlightKind, null>>()
   for (const p of patterns) {
-    const key = p.phrase.toLowerCase()
-    if (!typeByLower.has(key) || p.type === 'active') {
-      typeByLower.set(key, p.type)
+    if (!typeByNorm.has(p.norm)) {
+      typeByNorm.set(p.norm, p.type)
     }
   }
 
-  const regex = new RegExp(`(${patterns.map((p) => escapeRegExp(p.phrase)).join('|')})`, 'gi')
+  const regex = new RegExp(`(${patterns.map((p) => p.source).join('|')})`, 'gi')
   const parts = text.split(regex)
-  return parts
+  const segments = parts
     .filter((part) => part.length > 0)
     .map((part) => ({
       text: part,
-      highlightType: typeByLower.get(part.toLowerCase()) ?? null,
+      highlightType: typeByNorm.get(normalizeWhitespace(part)) ?? null,
     }))
+
+  return { segments, matchedQuoteCount }
 }
 
 export default function CvDocumentPane({
   campaignId,
   detail,
   open,
+  blindMode = true,
   activeTab,
   onTabChange,
   activeQuote,
@@ -99,6 +147,7 @@ export default function CvDocumentPane({
   const [selectedFileKeyByScreening, setSelectedFileKeyByScreening] = useState<Record<string, string | null>>({})
   const [imageZoom, setImageZoom] = useState(100)
   const [imageRotation, setImageRotation] = useState(0)
+  const [cvSearch, setCvSearch] = useState('')
   const activeMarkRef = useRef<HTMLElement | null>(null)
 
   const activeS3Key = selectedFileKeyByScreening[detail.id] ?? null
@@ -109,15 +158,22 @@ export default function CvDocumentPane({
     activeS3Key,
   )
 
-  const segments = useMemo(
+  const { segments, matchedQuoteCount } = useMemo(
     () =>
       buildHighlightedSegments(
         detail.anonymizedText || '',
         detail.scoreBreakdown.evidenceQuotes,
         detail.scoreBreakdown.matchedMandatorySkills,
         activeQuote,
+        cvSearch,
       ),
-    [detail.anonymizedText, detail.scoreBreakdown.evidenceQuotes, detail.scoreBreakdown.matchedMandatorySkills, activeQuote],
+    [
+      detail.anonymizedText,
+      detail.scoreBreakdown.evidenceQuotes,
+      detail.scoreBreakdown.matchedMandatorySkills,
+      activeQuote,
+      cvSearch,
+    ],
   )
 
   useEffect(() => {
@@ -212,7 +268,25 @@ export default function CvDocumentPane({
         </div>
 
         {/* Tab 1: Original PDF / Image Viewer */}
-        <TabsContent value="original" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 p-4">
+        <TabsContent value="original" className="mt-0 flex min-h-0 flex-1 flex-col gap-2.5 p-4">
+          {blindMode && !detail.candidatePii && (
+            <div className="flex shrink-0 items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
+              <span className="flex items-center gap-1.5">
+                <EyeOff className="size-3.5 shrink-0" />
+                Đối chiếu CV gốc XAI — khuyến nghị xem tab Văn bản ẩn danh nếu muốn đánh giá ẩn danh hoàn toàn.
+              </span>
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto p-0 text-[11px]"
+                onClick={() => onTabChange('anonymized')}
+              >
+                Chuyển sang ẩn danh
+              </Button>
+            </div>
+          )}
+
           {detail.attachments.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 p-2">
               <Button
@@ -255,7 +329,7 @@ export default function CvDocumentPane({
                   <p className="text-xs text-muted-foreground">
                     {getErrorMessage(
                       originalFileQuery.error,
-                      'Kiểm tra kết nối R2/S3 hoặc chuyển sang tab Văn bản ẩn danh & Highlight.',
+                      'Kiểm tra cấu hình S3/R2 trong .env hoặc chuyển sang tab Văn bản ẩn danh & Highlight.',
                     )}
                   </p>
                 </div>
@@ -317,29 +391,54 @@ export default function CvDocumentPane({
           </div>
         </TabsContent>
 
-        {/* Tab 2: Highlighted Anonymized CV Text */}
+        {/* Tab 2: Highlighted Anonymized CV Text + In-CV Search */}
         <TabsContent value="anonymized" className="mt-0 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-4">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-[11px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-muted-foreground">Chú thích Highlight:</span>
+            <div className="flex flex-wrap items-center gap-1.5">
               <Badge
                 variant="outline"
                 className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
               >
-                Trích dẫn AI ({detail.scoreBreakdown.evidenceQuotes.length})
+                Trích dẫn khớp: {matchedQuoteCount}/{detail.scoreBreakdown.evidenceQuotes.length}
               </Badge>
               <Badge
                 variant="outline"
                 className="border-emerald-300 bg-emerald-100 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
               >
-                Kỹ năng khớp JD ({detail.scoreBreakdown.matchedMandatorySkills.length})
+                Kỹ năng JD ({detail.scoreBreakdown.matchedMandatorySkills.length})
               </Badge>
+              {activeQuote && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={onClearActiveQuote}
+                >
+                  <X className="mr-1 size-3" /> Bỏ chọn trích dẫn
+                </Button>
+              )}
             </div>
-            {activeQuote && (
-              <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={onClearActiveQuote}>
-                Bỏ chọn trích dẫn
-              </Button>
-            )}
+
+            <div className="relative w-44">
+              <Search className="pointer-events-none absolute left-2 top-1.5 size-3.5 text-muted-foreground" />
+              <Input
+                value={cvSearch}
+                onChange={(e) => setCvSearch(e.target.value)}
+                placeholder="Tìm từ khoá trong CV..."
+                className="h-7 pl-7 pr-6 text-xs"
+              />
+              {cvSearch && (
+                <button
+                  type="button"
+                  onClick={() => setCvSearch('')}
+                  className="absolute right-1.5 top-1.5 text-muted-foreground hover:text-foreground"
+                  aria-label="Xoá tìm kiếm"
+                >
+                  <X className="size-3.5" />
+                </button>
+              )}
+            </div>
           </div>
 
           <ScrollArea className="min-h-0 flex-1 rounded-md border bg-background p-4">
@@ -356,12 +455,10 @@ export default function CvDocumentPane({
                         ref={isFirstActive ? activeMarkRef : undefined}
                         className={cn(
                           'rounded px-0.5 py-0.5 text-foreground',
-                          seg.highlightType === 'active' &&
-                            'bg-primary/25 font-semibold ring-2 ring-primary',
-                          seg.highlightType === 'quote' &&
-                            'bg-amber-200/80 dark:bg-amber-900/60',
-                          seg.highlightType === 'skill' &&
-                            'bg-emerald-200/70 dark:bg-emerald-900/50',
+                          seg.highlightType === 'active' && 'bg-primary/25 font-semibold ring-2 ring-primary',
+                          seg.highlightType === 'search' && 'bg-sky-200/90 font-medium dark:bg-sky-900/70',
+                          seg.highlightType === 'quote' && 'bg-amber-200/80 dark:bg-amber-900/60',
+                          seg.highlightType === 'skill' && 'bg-emerald-200/70 dark:bg-emerald-900/50',
                         )}
                       >
                         {seg.text}

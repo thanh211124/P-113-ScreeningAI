@@ -1,5 +1,7 @@
 import { useState } from 'react'
 import {
+  ChevronLeft,
+  ChevronRight,
   Cpu,
   History,
   Maximize2,
@@ -41,6 +43,8 @@ import type { ProposeAction } from '@/types/api'
 interface ScreeningDetailDialogProps {
   campaignId: string
   screeningId: string | null
+  candidateIds?: string[]
+  onNavigate?: (nextScreeningId: string) => void
   open: boolean
   onOpenChange: (open: boolean) => void
   blindMode?: boolean
@@ -51,6 +55,8 @@ interface ScreeningDetailDialogProps {
 export default function ScreeningDetailDialog({
   campaignId,
   screeningId,
+  candidateIds = [],
+  onNavigate,
   open,
   onOpenChange,
   blindMode = true,
@@ -71,6 +77,10 @@ export default function ScreeningDetailDialog({
   const proposeMutation = useProposeScreening(campaignId)
   const detail = detailQuery.data
 
+  const currentIdx = screeningId ? candidateIds.indexOf(screeningId) : -1
+  const prevId = currentIdx > 0 ? candidateIds[currentIdx - 1] : null
+  const nextId = currentIdx >= 0 && currentIdx < candidateIds.length - 1 ? candidateIds[currentIdx + 1] : null
+
   function handleDialogOpenChange(nextOpen: boolean) {
     if (!nextOpen) {
       setActiveQuote(null)
@@ -80,6 +90,13 @@ export default function ScreeningDetailDialog({
       setLeftTab('original')
     }
     onOpenChange(nextOpen)
+  }
+
+  function handleNavigateTo(targetId: string | null) {
+    if (!targetId || !onNavigate) return
+    setActiveQuote(null)
+    setManualPiiReveal(false)
+    onNavigate(targetId)
   }
 
   function handleSelectQuote(quote: string) {
@@ -159,7 +176,38 @@ export default function ScreeningDetailDialog({
                   </DialogDescription>
                 </div>
 
-                <div className="flex items-center gap-4">
+                <div className="flex items-center gap-3">
+                  {/* Chuyển nhanh ứng viên Trước / Sau */}
+                  {onNavigate && candidateIds.length > 1 && currentIdx >= 0 && (
+                    <div className="flex items-center gap-1 rounded-md border px-1 py-0.5 text-xs">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-7"
+                        disabled={!prevId}
+                        onClick={() => handleNavigateTo(prevId)}
+                        title="Ứng viên trước"
+                      >
+                        <ChevronLeft className="size-4" />
+                      </Button>
+                      <span className="px-1.5 font-mono text-[11px] text-muted-foreground">
+                        {currentIdx + 1} / {candidateIds.length}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="size-7"
+                        disabled={!nextId}
+                        onClick={() => handleNavigateTo(nextId)}
+                        title="Ứng viên tiếp theo"
+                      >
+                        <ChevronRight className="size-4" />
+                      </Button>
+                    </div>
+                  )}
+
                   <div className="text-right">
                     <div className={cn('text-2xl font-bold tabular-nums', formatScoreColor(detail.overallScore))}>
                       {detail.overallScore.toFixed(1)}
@@ -207,6 +255,7 @@ export default function ScreeningDetailDialog({
                   campaignId={campaignId}
                   detail={detail}
                   open={open}
+                  blindMode={blindMode}
                   activeTab={leftTab}
                   onTabChange={setLeftTab}
                   activeQuote={activeQuote}
@@ -258,7 +307,6 @@ export default function ScreeningDetailDialog({
                   <TabsContent value="hitl" className="mt-0 min-h-0 flex-1 overflow-hidden">
                     <ScrollArea className="h-full">
                       <div className="space-y-5 p-5">
-                        {/* US-18: HR Manager Checker Gate Panel (hiển thị trước nếu là Checker) */}
                         {canCheck && (
                           <HitlFinalGatePanel
                             campaignId={campaignId}
@@ -268,10 +316,8 @@ export default function ScreeningDetailDialog({
                           />
                         )}
 
-                        {/* US-17: Recruiter Draft Override Form */}
                         <DraftOverrideForm campaignId={campaignId} detail={detail} disabled={disabled} />
 
-                        {/* Recruiter cũng thấy trạng thái Final Gate ở dạng chỉ đọc */}
                         {!canCheck && (
                           <HitlFinalGatePanel
                             campaignId={campaignId}
