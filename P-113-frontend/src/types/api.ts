@@ -214,3 +214,198 @@ export interface CurrentUser {
   createdAt: string
   updatedAt?: string
 }
+
+// --- Batch CV Screening & Evaluation (BO-01) ---
+
+export type AIVerdict = 'strong_match' | 'potential_match' | 'not_fit' | 'uncertain'
+
+export type ScreeningStage =
+  | 'new'
+  | 'screened'
+  | 'shortlisted'
+  | 'rejected'
+  | 'interview_scheduled'
+  | 'hired'
+
+export interface WorkInterval {
+  startYear: number
+  startMonth: number
+  endYear: number
+  endMonth: number
+  isCurrent: boolean
+  rawLabel: string
+}
+
+export interface CVParsedSummary {
+  currentTitle?: string | null
+  totalExperienceYears: number
+  highestEducation?: string | null
+  skills: string[]
+  expectedSalary?: number | null
+  salaryCurrency: string
+  dateOverlapDetected: boolean
+  dateOverlapMonths: number
+  employmentGapDetected: boolean
+  maxEmploymentGapYears: number
+  workTimeline: WorkInterval[]
+}
+
+export interface ScoreBreakdown {
+  evaluationEngine: string
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  overallScore: number
+  deterministicScore: number
+  semanticScore: number
+  scoringMode: string
+  weightsUsed: Record<string, number>
+  matchedMandatorySkills: string[]
+  missingMandatorySkills: string[]
+  matchedPreferredSkills: string[]
+  evidenceQuotes: string[]
+}
+
+export interface ScreeningFlags {
+  knockoutPassed: boolean
+  knockoutReasons: string[]
+  dateOverlapDetected: boolean
+  dateOverlapMonths: number
+  employmentGapDetected: boolean
+  maxEmploymentGapYears: number
+  salaryExpectationExceeded: boolean
+  missingMandatorySkills: string[]
+  anomalies: string[]
+}
+
+export interface CandidatePII {
+  fullName: string
+  email: string
+  phone?: string | null
+  address?: string | null
+  linkedinUrl?: string | null
+  githubUrl?: string | null
+}
+
+export interface ResumeAttachment {
+  id?: string | null
+  fileName: string
+  s3Key: string
+  fileSize: number
+  mimeType: string
+  fileHash?: string | null
+  matchMethod: string
+  matchConfidence: number
+}
+
+export interface ScreeningSummary {
+  id: string
+  jobId: string
+  candidateId: string
+  resumeId: string
+  maskedCode: string
+  originalFilename: string
+  stage: ScreeningStage
+  rankPosition?: number | null
+  knockoutPassed: boolean
+  knockoutReasons: string[]
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  overallScore: number
+  verdict: AIVerdict
+  isShortlisted: boolean
+  isRejected: boolean
+  hasAnomalies: boolean
+  attachmentCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ScreeningDetail extends ScreeningSummary {
+  deterministicScore: number
+  semanticScore: number
+  confidenceScore: number
+  aiRationale: string
+  scoreBreakdown: ScoreBreakdown
+  flags: ScreeningFlags
+  anonymizedText: string
+  s3Key?: string | null
+  attachments: ResumeAttachment[]
+  parsedCv: CVParsedSummary
+  reviewerNotes?: string | null
+  reviewedById?: string | null
+  reviewedAt?: string | null
+  candidatePii?: CandidatePII | null
+}
+
+export interface ScreeningList {
+  items: ScreeningSummary[]
+  total: number
+  page: number
+  size: number
+  shortlistedCount: number
+  strongMatchCount: number
+  potentialMatchCount: number
+  notFitCount: number
+}
+
+export interface ScreeningListParams {
+  verdict?: AIVerdict
+  isShortlisted?: boolean
+  knockoutPassed?: boolean
+  q?: string
+  page?: number
+  size?: number
+}
+
+export interface BatchUploadItemResult {
+  filename: string
+  status: 'processed' | 'duplicate' | 'failed'
+  screeningId?: string | null
+  maskedCode?: string | null
+  overallScore?: number | null
+  verdict?: AIVerdict | null
+  knockoutPassed?: boolean | null
+  isShortlisted?: boolean | null
+  attachmentCount?: number
+  errorCode?: string | null
+  errorMessage?: string | null
+}
+
+export interface BatchUploadResponse {
+  jobId: string
+  totalFiles: number
+  processedCount: number
+  duplicateCount: number
+  failedCount: number
+  autoShortlistedCount: number
+  results: BatchUploadItemResult[]
+}
+
+export interface ShortlistToggleInput {
+  isShortlisted?: boolean
+  reviewerNotes?: string
+}
+
+export interface AutoShortlistInput {
+  topN?: number
+  minScore?: number
+}
+
+export interface AutoShortlistResponse {
+  jobId: string
+  shortlistedCount: number
+  topN?: number | null
+  minScore: number
+}
+
+export interface OriginalFileResponse {
+  downloadUrl: string
+  s3Key: string
+  fileName: string
+  mimeType: string
+  expiresIn: number
+}

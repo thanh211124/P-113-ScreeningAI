@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from 'react-router'
-import { ArrowLeft, Lock, Trash2 } from 'lucide-react'
+import { ArrowLeft, FileText, Lock, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -27,6 +27,7 @@ import JDCriteriaView from '@/features/campaigns/components/jd-criteria-view'
 import ReplaceJDDialog from '@/features/campaigns/components/replace-jd-dialog'
 import ScoringModePicker from '@/features/campaigns/components/scoring-mode-picker'
 import SkillEditor from '@/features/campaigns/components/skill-editor'
+import CampaignScreeningTab from '@/features/screenings/components/campaign-screening-tab'
 import {
   CAMPAIGN_STATUS_LABELS,
   JD_SOURCE_LABELS,
@@ -157,99 +158,119 @@ export default function CampaignDetailPage() {
         </Alert>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-3">
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Thông tin đợt</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <dl className="space-y-3 text-sm">
-              <div>
-                <dt className="text-xs text-muted-foreground">Mô tả</dt>
-                <dd className="whitespace-pre-line">{campaign.description || '—'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Thời gian</dt>
-                <dd>
-                  {formatDate(campaign.startDate)} → {formatDate(campaign.endDate)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Người tạo</dt>
-                <dd>{campaign.createdByName || '—'}</dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Tạo lúc / Cập nhật</dt>
-                <dd>
-                  {formatDateTime(campaign.createdAt)} / {formatDateTime(campaign.updatedAt)}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-xs text-muted-foreground">Hồ sơ đã sàng lọc</dt>
-                <dd>{campaign.screeningCount}</dd>
-              </div>
-            </dl>
-          </CardContent>
-        </Card>
+      <Tabs defaultValue="overview" className="space-y-6">
+        <TabsList>
+          <TabsTrigger value="overview" className="gap-1.5">
+            <FileText className="size-4" /> Tổng quan & JD
+          </TabsTrigger>
+          <TabsTrigger value="screenings" className="gap-1.5">
+            <Users className="size-4" /> Sàng lọc ứng viên
+            <Badge variant="secondary" className="ml-1 h-5 px-1.5 font-mono text-[11px]">
+              {campaign.screeningCount}
+            </Badge>
+          </TabsTrigger>
+        </TabsList>
 
-        <Card className="lg:col-span-2">
-          <CardHeader>
-            <CardTitle className="text-base">Chế độ chấm điểm</CardTitle>
-            <CardDescription>
-              {scoringLocked ? 'Đã khoá — không thể đổi chế độ.' : 'Đổi chế độ sẽ cập nhật trọng số chấm điểm ngay.'}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <ScoringModePicker value={campaign.scoringMode} onChange={changeMode} disabled={scoringLocked || update.isPending} />
-          </CardContent>
-        </Card>
-      </div>
+        <TabsContent value="overview" className="space-y-6">
+          <div className="grid gap-6 lg:grid-cols-3">
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Thông tin đợt</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <dl className="space-y-3 text-sm">
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Mô tả</dt>
+                    <dd className="whitespace-pre-line">{campaign.description || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Thời gian</dt>
+                    <dd>
+                      {formatDate(campaign.startDate)} → {formatDate(campaign.endDate)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Người tạo</dt>
+                    <dd>{campaign.createdByName || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Tạo lúc / Cập nhật</dt>
+                    <dd>
+                      {formatDateTime(campaign.createdAt)} / {formatDateTime(campaign.updatedAt)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-xs text-muted-foreground">Hồ sơ đã sàng lọc</dt>
+                    <dd>{campaign.screeningCount}</dd>
+                  </div>
+                </dl>
+              </CardContent>
+            </Card>
 
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
-          <div className="space-y-1.5">
-            <CardTitle className="text-base">Job Description · {campaign.job.code}</CardTitle>
-            <CardDescription>
-              Nguồn: {JD_SOURCE_LABELS[campaign.jdSourceType]}
-              {campaign.jdSourceFilename ? ` (${campaign.jdSourceFilename})` : ''}
-              {campaign.job.editedByRecruiter ? ' · đã được chỉnh sửa thủ công' : ''}
-            </CardDescription>
+            <Card className="lg:col-span-2">
+              <CardHeader>
+                <CardTitle className="text-base">Chế độ chấm điểm</CardTitle>
+                <CardDescription>
+                  {scoringLocked ? 'Đã khoá — không thể đổi chế độ.' : 'Đổi chế độ sẽ cập nhật trọng số chấm điểm ngay.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ScoringModePicker value={campaign.scoringMode} onChange={changeMode} disabled={scoringLocked || update.isPending} />
+              </CardContent>
+            </Card>
           </div>
-          <div className="flex flex-wrap gap-2">
-            <JDCriteriaDialog campaign={campaign} disabled={scoringLocked} />
-            <ReplaceJDDialog campaignId={campaign.id} disabled={scoringLocked} />
-          </div>
-        </CardHeader>
-        <CardContent>
-          <Tabs defaultValue="criteria">
-            <TabsList>
-              <TabsTrigger value="criteria">Tiêu chí đã bóc tách</TabsTrigger>
-              <TabsTrigger value="raw">Văn bản gốc</TabsTrigger>
-            </TabsList>
-            <TabsContent value="criteria" className="pt-3">
-              <JDCriteriaView
-                criteria={campaign.job}
-                skillsSlot={
-                  <SkillEditor
-                    // remount khi dữ liệu server đổi để bản nháp không giữ giá trị cũ
-                    key={campaign.updatedAt}
-                    campaignId={campaign.id}
-                    mandatory={campaign.job.mandatorySkills}
-                    preferred={campaign.job.preferredSkills}
-                    evidence={campaign.job.skillEvidence}
-                    disabled={scoringLocked}
+
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+              <div className="space-y-1.5">
+                <CardTitle className="text-base">Job Description · {campaign.job.code}</CardTitle>
+                <CardDescription>
+                  Nguồn: {JD_SOURCE_LABELS[campaign.jdSourceType]}
+                  {campaign.jdSourceFilename ? ` (${campaign.jdSourceFilename})` : ''}
+                  {campaign.job.editedByRecruiter ? ' · đã được chỉnh sửa thủ công' : ''}
+                </CardDescription>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <JDCriteriaDialog campaign={campaign} disabled={scoringLocked} />
+                <ReplaceJDDialog campaignId={campaign.id} disabled={scoringLocked} />
+              </div>
+            </CardHeader>
+            <CardContent>
+              <Tabs defaultValue="criteria">
+                <TabsList>
+                  <TabsTrigger value="criteria">Tiêu chí đã bóc tách</TabsTrigger>
+                  <TabsTrigger value="raw">Văn bản gốc</TabsTrigger>
+                </TabsList>
+                <TabsContent value="criteria" className="pt-3">
+                  <JDCriteriaView
+                    criteria={campaign.job}
+                    skillsSlot={
+                      <SkillEditor
+                        // remount khi dữ liệu server đổi để bản nháp không giữ giá trị cũ
+                        key={campaign.updatedAt}
+                        campaignId={campaign.id}
+                        mandatory={campaign.job.mandatorySkills}
+                        preferred={campaign.job.preferredSkills}
+                        evidence={campaign.job.skillEvidence}
+                        disabled={scoringLocked}
+                      />
+                    }
                   />
-                }
-              />
-            </TabsContent>
-            <TabsContent value="raw" className="pt-3">
-              <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-lg border bg-muted/30 p-4 font-sans text-sm">
-                {campaign.job.rawText}
-              </pre>
-            </TabsContent>
-          </Tabs>
-        </CardContent>
-      </Card>
+                </TabsContent>
+                <TabsContent value="raw" className="pt-3">
+                  <pre className="max-h-[32rem] overflow-auto whitespace-pre-wrap rounded-lg border bg-muted/30 p-4 font-sans text-sm">
+                    {campaign.job.rawText}
+                  </pre>
+                </TabsContent>
+              </Tabs>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="screenings">
+          <CampaignScreeningTab campaign={campaign} />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

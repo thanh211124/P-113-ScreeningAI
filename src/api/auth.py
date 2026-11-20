@@ -210,10 +210,10 @@ async def login_with_google(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="ACCOUNT_DISABLED",
             )
-        # Sync full_name if not previously set
+        # Sync full_name if not previously set (flushed to session, committed in issue_tokens)
         if not user.full_name and full_name:
             user.full_name = full_name
-            await db.commit()
+            await db.flush()
     else:
         # Auto-create user via Google OAuth (role recruiter by default)
         random_pw = secrets.token_urlsafe(32)
@@ -247,7 +247,11 @@ async def refresh_token(
         )
 
     t_hash = hash_refresh_token(raw_token)
-    stmt = select(RefreshToken).where(RefreshToken.token_hash == t_hash)
+    stmt = (
+        select(RefreshToken)
+        .where(RefreshToken.token_hash == t_hash)
+        .with_for_update()
+    )
     res = await db.execute(stmt)
     token_record = res.scalar_one_or_none()
 
@@ -264,17 +268,28 @@ async def refresh_token(
     user = user_res.scalar_one_or_none()
 
     if not user or not user.is_active:
+        token_record.is_revoked = True
+        await db.commit()
         clear_refresh_cookie(response)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="ACCOUNT_DISABLED",
         )
 
-    # Revoke old token
+    # Revoke old token atomically as part of token rotation
     token_record.is_revoked = True
+    await db.flush()
 
-    # Issue new pair
-    return await issue_tokens(user, response, db)
+    try:
+        return await issue_tokens(user, response, db)
+    except Exception:
+        # Guarantee revocation is committed even if issuance fails, preventing reuse
+        try:
+            await db.commit()
+        except Exception:
+            await db.rollback()
+        clear_refresh_cookie(response)
+        raise
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)

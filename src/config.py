@@ -49,11 +49,19 @@ class Settings(BaseSettings):
     refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     google_client_id: str = ""
 
-    # MinIO / S3 Object Storage
+    # MinIO / S3 Object Storage (BO-01 CV & Document Storage)
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_bucket_resumes: str = "bo01-resumes"
+    s3_region: str = "us-east-1"
+    s3_use_ssl: bool = False
+
+    # Legacy aliases (backward compatibility)
     storage_endpoint: str = "http://localhost:9000"
     storage_access_key: str = ""
     storage_secret_key: str = ""
-    storage_bucket: str = "p113-documents"
+    storage_bucket: str = "bo01-resumes"
     storage_region: str = "us-east-1"
 
     # Batch CV & JD Limits

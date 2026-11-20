@@ -9,6 +9,14 @@ export const QUERY_KEYS = {
   campaignList: (params?: unknown) => ['campaigns', 'list', params] as const,
   campaign: (id: string) => ['campaigns', 'detail', id] as const,
   scoringModes: ['campaigns', 'scoring-modes'] as const,
+  // BO-01 Batch CV Screening & Shortlisting
+  screenings: (campaignId: string) => ['campaigns', 'detail', campaignId, 'screenings'] as const,
+  screeningList: (campaignId: string, params?: unknown) =>
+    ['campaigns', 'detail', campaignId, 'screenings', 'list', params] as const,
+  screeningDetail: (campaignId: string, screeningId: string) =>
+    ['campaigns', 'detail', campaignId, 'screenings', 'detail', screeningId] as const,
+  screeningOriginalFile: (campaignId: string, screeningId: string, s3Key?: string | null) =>
+    ['campaigns', 'detail', campaignId, 'screenings', 'original-file', screeningId, s3Key ?? 'primary'] as const,
   profiles: ['profiles'] as const,
   profile: (profileId: number) => ['profiles', profileId] as const,
   jobDescriptions: ['job-descriptions'] as const,

@@ -151,3 +151,28 @@ class Screening(Base, TimestampMixin):
     interview_plans: Mapped[list[InterviewPlan]] = relationship(
         "InterviewPlan", back_populates="screening", cascade="all, delete-orphan"
     )
+
+    # -------------------------------------------------------------------------
+    # Convenience properties (mapped from existing V1 columns & JSONB payloads)
+    # -------------------------------------------------------------------------
+
+    @property
+    def masked_code(self) -> str | None:
+        return self.candidate.masked_code if self.candidate is not None else None
+
+    @property
+    def knockout_passed(self) -> bool:
+        return bool((self.flags or {}).get("knockout_passed", True))
+
+    @property
+    def knockout_reasons(self) -> list[str]:
+        reasons = (self.flags or {}).get("knockout_reasons") or []
+        return [str(r) for r in reasons] if isinstance(reasons, list) else []
+
+    @property
+    def domain_score(self) -> float:
+        return float((self.score_breakdown or {}).get("domain_score", 0.0))
+
+    @property
+    def verdict(self) -> AIVerdict:
+        return self.ai_verdict

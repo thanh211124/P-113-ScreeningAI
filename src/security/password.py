@@ -22,11 +22,10 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     if not plain_password or not hashed_password:
         return False
     try:
-        # Also support legacy SHA-256 seed hashes if present
+        # Strictly enforce standard BCrypt hashes ($2a$, $2b$, $2y$)
+        # Insecure/fast hash fallbacks (like plain SHA-256) are prohibited
         if not hashed_password.startswith(("$2a$", "$2b$", "$2y$")):
-            import hashlib
-
-            return hashlib.sha256(plain_password.encode("utf-8")).hexdigest() == hashed_password
+            return False
 
         return bcrypt.checkpw(
             plain_password.encode("utf-8"),

@@ -81,7 +81,7 @@ class Resume(Base, TimestampMixin):
         index=True,
     )
     original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
-    storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(500), index=True, nullable=False)  # S3 Key (MinIO/S3)
     file_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)  # SHA-256 for dedup
     file_size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     mime_type: Mapped[str] = mapped_column(String(100), default="application/pdf", nullable=False)
@@ -124,6 +124,83 @@ class Resume(Base, TimestampMixin):
     screenings: Mapped[list[Screening]] = relationship(
         "Screening", back_populates="resume", cascade="all, delete-orphan"
     )
+    attachment_records: Mapped[list[ResumeAttachment]] = relationship(
+        "ResumeAttachment", back_populates="resume", cascade="all, delete-orphan"
+    )
+
+    # Aliases mapped to V1 columns for Object Storage (MinIO/S3) ergonomics
+    @property
+    def s3_key(self) -> str:
+        return self.storage_path
+
+    @s3_key.setter
+    def s3_key(self, value: str) -> None:
+        self.storage_path = value
+
+    @property
+    def file_name(self) -> str:
+        return self.original_filename
+
+    @property
+    def file_size(self) -> int:
+        return self.file_size_bytes
+
+    @property
+    def attachments(self) -> list[dict[str, Any]]:
+        """Ưu tiên đọc từ bảng quan hệ `resume_attachments` nếu đã eager-load, fallback về JSONB parsed_data."""
+        from sqlalchemy import inspect as sa_inspect
+
+        state = sa_inspect(self)
+        if "attachment_records" not in state.unloaded and self.attachment_records:
+            return [
+                {
+                    "id": str(att.id),
+                    "fileName": att.original_filename,
+                    "s3Key": att.storage_path,
+                    "fileSize": att.file_size_bytes,
+                    "mimeType": att.mime_type,
+                    "fileHash": att.file_hash,
+                    "matchMethod": att.match_method,
+                    "matchConfidence": att.match_confidence,
+                }
+                for att in self.attachment_records
+            ]
+        raw = (self.parsed_data or {}).get("attachments")
+        return list(raw) if isinstance(raw, list) else []
+
+
+class ResumeAttachment(Base, TimestampMixin):
+    """Chứng chỉ / bằng cấp đính kèm (AWS, IELTS, bằng đại học...) được ghép tự động với CV chính."""
+
+    __tablename__ = "resume_attachments"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        primary_key=True,
+        default=uuid.uuid4,
+    )
+    resume_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("resumes.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    original_filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(500), index=True, nullable=False)  # S3/R2 key
+    file_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(100), default="application/pdf", nullable=False)
+    extracted_text: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    match_method: Mapped[str] = mapped_column(
+        String(50),
+        default="folder",
+        nullable=False,
+        comment="Cách ghép chứng chỉ với CV: folder | pii_email | pii_phone | pii_name | filename_name",
+    )
+    match_confidence: Mapped[float] = mapped_column(Float, default=1.0, nullable=False)
+
+    # Relationships
+    resume: Mapped[Resume] = relationship("Resume", back_populates="attachment_records")
 
 
 class ResumeDuplicateLog(Base, TimestampMixin):
