@@ -190,9 +190,9 @@ export default function ScreeningDetailDialog({
             />
           </div>
         ) : (
-          <div className="grid min-h-0 flex-1 divide-y lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+          <div className="grid min-h-0 flex-1 grid-rows-2 divide-y lg:grid-cols-12 lg:grid-rows-1 lg:divide-x lg:divide-y-0">
             {/* LEFT PANE: AI Evaluation, 4-Pillar Scores, Evidence & Flags */}
-            <ScrollArea className="h-full lg:col-span-6">
+            <ScrollArea className="h-full min-h-0 lg:col-span-6">
               <div className="space-y-5 p-6">
                 {/* Stage 1 Hard Knockout Gate */}
                 {detail.knockoutPassed ? (
