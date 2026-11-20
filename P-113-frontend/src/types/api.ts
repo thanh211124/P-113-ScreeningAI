@@ -14,6 +14,196 @@ export interface ApiErrorResponse {
   fields?: Record<string, string>
 }
 
+// ----------------------------------------------------------------------------
+// UC-02 — Đợt tuyển dụng & JD (khớp src/models/campaign_schemas.py)
+// Mỗi đợt = 1 dòng job_descriptions; status = job_status_enum của DB.
+// ----------------------------------------------------------------------------
+
+export type ScoringMode = 'experienced' | 'ojt'
+export type CampaignStatus = 'draft' | 'published' | 'closed' | 'archived'
+export type JDSourceType = 'pdf' | 'docx' | 'text'
+export type JobLevel = 'intern' | 'junior' | 'mid' | 'senior' | 'lead' | 'manager'
+export type EmploymentType = 'full_time' | 'part_time' | 'contract' | 'remote'
+
+export interface ScoringWeights {
+  skill_weight: number
+  experience_weight: number
+  education_weight: number
+  domain_weight: number
+}
+
+export interface ScoringModeInfo {
+  mode: ScoringMode
+  label: string
+  description: string
+  weights: ScoringWeights
+  experienceIsHardFilter: boolean
+  focus: string[]
+}
+
+export interface Certificate {
+  name: string
+  minScore: number | null
+  isMandatory: boolean
+  evidence: string | null
+}
+
+export interface DomainKnowledge {
+  name: string
+  isMandatory: boolean
+  evidence: string | null
+}
+
+export interface ParsedJD {
+  title: string | null
+  department: string | null
+  location: string | null
+  level: JobLevel | null
+  employmentType: EmploymentType
+  experienceYearsMin: number | null
+  experienceYearsMax: number | null
+  minSalary: number | null
+  maxSalary: number | null
+  currency: string
+  educationLevel: string | null
+  mandatorySkills: string[]
+  preferredSkills: string[]
+  responsibilities: string[]
+  requirements: string[]
+  niceToHave: string[]
+  benefits: string[]
+  warnings: string[]
+  // Nhóm "Kinh nghiệm & Dự án" và "Học vấn & Chứng chỉ" — tiêu chí chấm Vòng 1
+  experienceField: string | null
+  projectRequirements: string[]
+  majors: string[]
+  minGpa: number | null
+  gpaScale: number | null
+  certificates: Certificate[]
+  domainKnowledge: DomainKnowledge[]
+  /** Chỉ có khi AI bóc tách (parser = 'llm_hybrid_v*'). */
+  summary: string | null
+  domain: string | null
+  /** Tên kỹ năng → câu trích nguyên văn trong JD làm căn cứ. */
+  skillEvidence: Record<string, string>
+  parser: string | null
+  aiModel: string | null
+}
+
+export interface JDPreview {
+  sourceType: JDSourceType
+  filename: string | null
+  textLength: number
+  rawText: string
+  parsed: ParsedJD
+}
+
+export interface JobDescription extends Omit<ParsedJD, 'level' | 'experienceYearsMin' | 'title' | 'department'> {
+  id: string
+  code: string
+  title: string
+  department: string
+  level: JobLevel
+  experienceYearsMin: number
+  rawText: string
+  weights: ScoringWeights
+  experienceIsHardFilter: boolean
+  editedByRecruiter: boolean
+}
+
+export interface CampaignSummary {
+  id: string
+  code: string
+  name: string
+  department: string
+  scoringMode: ScoringMode
+  status: CampaignStatus
+  startDate: string | null
+  endDate: string | null
+  jdSourceType: JDSourceType
+  jdSourceFilename: string | null
+  mandatorySkillCount: number
+  createdById: string | null
+  createdByName: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface CampaignDetail extends CampaignSummary {
+  description: string | null
+  screeningCount: number
+  isLocked: boolean
+  job: JobDescription
+}
+
+export interface CampaignList {
+  items: CampaignSummary[]
+  total: number
+  page: number
+  size: number
+}
+
+export interface CampaignListParams {
+  status?: CampaignStatus
+  scoringMode?: ScoringMode
+  q?: string
+  page?: number
+  size?: number
+}
+
+/** Nguồn JD: đúng 1 trong 2 — file hoặc text dán vào. */
+export type JDSource = { file: File; text?: never } | { text: string; file?: never }
+
+export interface CreateCampaignInput {
+  name: string
+  scoringMode: ScoringMode
+  description?: string
+  department?: string
+  startDate?: string
+  endDate?: string
+  jd: JDSource
+}
+
+export interface JDCriteriaUpdate {
+  title?: string
+  department?: string
+  location?: string | null
+  level?: JobLevel
+  employmentType?: EmploymentType
+  experienceYearsMin?: number
+  experienceYearsMax?: number | null
+  educationLevel?: string | null
+  summary?: string | null
+  domain?: string | null
+  experienceField?: string | null
+  projectRequirements?: string[]
+  majors?: string[]
+  minGpa?: number | null
+  gpaScale?: number | null
+  certificates?: Omit<Certificate, 'evidence'>[]
+  domainKnowledge?: Omit<DomainKnowledge, 'evidence'>[]
+  minSalary?: number | null
+  maxSalary?: number | null
+  currency?: string
+  mandatorySkills?: string[]
+  preferredSkills?: string[]
+  responsibilities?: string[]
+  requirements?: string[]
+  niceToHave?: string[]
+  benefits?: string[]
+}
+
+export interface UpdateCampaignInput {
+  name?: string
+  description?: string | null
+  scoringMode?: ScoringMode
+  status?: CampaignStatus
+  department?: string
+  startDate?: string | null
+  endDate?: string | null
+  jd?: JDCriteriaUpdate
+}
+
 export interface CurrentUser {
   id: string | number
   fullName: string
@@ -23,4 +213,199 @@ export interface CurrentUser {
   department?: string | null
   createdAt: string
   updatedAt?: string
+}
+
+// --- Batch CV Screening & Evaluation (BO-01) ---
+
+export type AIVerdict = 'strong_match' | 'potential_match' | 'not_fit' | 'uncertain'
+
+export type ScreeningStage =
+  | 'new'
+  | 'screened'
+  | 'shortlisted'
+  | 'rejected'
+  | 'interview_scheduled'
+  | 'hired'
+
+export interface WorkInterval {
+  startYear: number
+  startMonth: number
+  endYear: number
+  endMonth: number
+  isCurrent: boolean
+  rawLabel: string
+}
+
+export interface CVParsedSummary {
+  currentTitle?: string | null
+  totalExperienceYears: number
+  highestEducation?: string | null
+  skills: string[]
+  expectedSalary?: number | null
+  salaryCurrency: string
+  dateOverlapDetected: boolean
+  dateOverlapMonths: number
+  employmentGapDetected: boolean
+  maxEmploymentGapYears: number
+  workTimeline: WorkInterval[]
+}
+
+export interface ScoreBreakdown {
+  evaluationEngine: string
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  overallScore: number
+  deterministicScore: number
+  semanticScore: number
+  scoringMode: string
+  weightsUsed: Record<string, number>
+  matchedMandatorySkills: string[]
+  missingMandatorySkills: string[]
+  matchedPreferredSkills: string[]
+  evidenceQuotes: string[]
+}
+
+export interface ScreeningFlags {
+  knockoutPassed: boolean
+  knockoutReasons: string[]
+  dateOverlapDetected: boolean
+  dateOverlapMonths: number
+  employmentGapDetected: boolean
+  maxEmploymentGapYears: number
+  salaryExpectationExceeded: boolean
+  missingMandatorySkills: string[]
+  anomalies: string[]
+}
+
+export interface CandidatePII {
+  fullName: string
+  email: string
+  phone?: string | null
+  address?: string | null
+  linkedinUrl?: string | null
+  githubUrl?: string | null
+}
+
+export interface ResumeAttachment {
+  id?: string | null
+  fileName: string
+  s3Key: string
+  fileSize: number
+  mimeType: string
+  fileHash?: string | null
+  matchMethod: string
+  matchConfidence: number
+}
+
+export interface ScreeningSummary {
+  id: string
+  jobId: string
+  candidateId: string
+  resumeId: string
+  maskedCode: string
+  originalFilename: string
+  stage: ScreeningStage
+  rankPosition?: number | null
+  knockoutPassed: boolean
+  knockoutReasons: string[]
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  overallScore: number
+  verdict: AIVerdict
+  isShortlisted: boolean
+  isRejected: boolean
+  hasAnomalies: boolean
+  attachmentCount: number
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ScreeningDetail extends ScreeningSummary {
+  deterministicScore: number
+  semanticScore: number
+  confidenceScore: number
+  aiRationale: string
+  scoreBreakdown: ScoreBreakdown
+  flags: ScreeningFlags
+  anonymizedText: string
+  s3Key?: string | null
+  attachments: ResumeAttachment[]
+  parsedCv: CVParsedSummary
+  reviewerNotes?: string | null
+  reviewedById?: string | null
+  reviewedAt?: string | null
+  candidatePii?: CandidatePII | null
+}
+
+export interface ScreeningList {
+  items: ScreeningSummary[]
+  total: number
+  page: number
+  size: number
+  shortlistedCount: number
+  strongMatchCount: number
+  potentialMatchCount: number
+  notFitCount: number
+}
+
+export interface ScreeningListParams {
+  verdict?: AIVerdict
+  isShortlisted?: boolean
+  knockoutPassed?: boolean
+  q?: string
+  page?: number
+  size?: number
+}
+
+export interface BatchUploadItemResult {
+  filename: string
+  status: 'processed' | 'duplicate' | 'failed'
+  screeningId?: string | null
+  maskedCode?: string | null
+  overallScore?: number | null
+  verdict?: AIVerdict | null
+  knockoutPassed?: boolean | null
+  isShortlisted?: boolean | null
+  attachmentCount?: number
+  errorCode?: string | null
+  errorMessage?: string | null
+}
+
+export interface BatchUploadResponse {
+  jobId: string
+  totalFiles: number
+  processedCount: number
+  duplicateCount: number
+  failedCount: number
+  autoShortlistedCount: number
+  results: BatchUploadItemResult[]
+}
+
+export interface ShortlistToggleInput {
+  isShortlisted?: boolean
+  reviewerNotes?: string
+}
+
+export interface AutoShortlistInput {
+  topN?: number
+  minScore?: number
+}
+
+export interface AutoShortlistResponse {
+  jobId: string
+  shortlistedCount: number
+  topN?: number | null
+  minScore: number
+}
+
+export interface OriginalFileResponse {
+  downloadUrl: string
+  s3Key: string
+  fileName: string
+  mimeType: string
+  expiresIn: number
 }

@@ -49,17 +49,33 @@ class Settings(BaseSettings):
     refresh_cookie_samesite: Literal["lax", "strict", "none"] = "lax"
     google_client_id: str = ""
 
-    # MinIO / S3 Object Storage
+    # MinIO / S3 Object Storage (BO-01 CV & Document Storage)
+    s3_endpoint_url: str = "http://localhost:9000"
+    s3_access_key: str = ""
+    s3_secret_key: str = ""
+    s3_bucket_resumes: str = "bo01-resumes"
+    s3_region: str = "us-east-1"
+    s3_use_ssl: bool = False
+
+    # Legacy aliases (backward compatibility)
     storage_endpoint: str = "http://localhost:9000"
     storage_access_key: str = ""
     storage_secret_key: str = ""
-    storage_bucket: str = "p113-documents"
+    storage_bucket: str = "bo01-resumes"
     storage_region: str = "us-east-1"
 
     # Batch CV & JD Limits
     max_cv_file_size_mb: int = Field(default=10, ge=1, le=50)
     max_cv_batch_size: int = Field(default=100, ge=1, le=200)
     cv_parse_concurrency: int = Field(default=5, ge=1, le=20)
+    max_jd_file_size_mb: int = Field(default=10, ge=1, le=50)
+
+    # JD parser (UC-02): "auto" = rule-based + AI (LLM) khi có OPENAI_API_KEY, tự lùi về
+    # rule-based nếu thiếu key / lỗi mạng; "rule_based" = tắt AI (test, chạy offline).
+    jd_parser_mode: Literal["auto", "rule_based"] = "auto"
+    jd_llm_timeout_seconds: float = Field(default=60.0, ge=5, le=300)
+    # Cắt bớt JD quá dài trước khi gửi LLM — kiểm soát chi phí token.
+    jd_llm_max_chars: int = Field(default=24_000, ge=2_000, le=100_000)
 
     # Vector Store
     chroma_persist_dir: str = "./data/chroma"

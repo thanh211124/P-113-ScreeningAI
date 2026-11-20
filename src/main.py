@@ -1,17 +1,30 @@
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from src.api.auth import router as auth_router
+from src.api.campaigns import register_campaign_error_handlers
+from src.api.campaigns import router as campaigns_router
 from src.api.routes import router
+from src.api.screenings import register_screening_error_handlers
+from src.api.screenings import router as screenings_router
 from src.config import get_settings
+from src.services.storage_service import get_storage_service
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
     print(f"Starting {settings.app_name} in {settings.app_env} mode")
+    if settings.s3_endpoint_url and (settings.s3_access_key or settings.storage_access_key):
+        try:
+            await get_storage_service().ensure_bucket_exists()
+        except Exception as exc:  # noqa: BLE001 — không chặn khởi động dev server nếu MinIO chưa bật
+            logger.warning("Object Storage bucket check skipped on startup: %s", exc)
     yield
     print("Shutting down...")
 
@@ -35,6 +48,13 @@ app.add_middleware(
 app.include_router(auth_router, prefix="/api/auth")
 app.include_router(auth_router, prefix="/api/v1/auth")
 app.include_router(router, prefix="/api/v1")
+# UC-02: frontend gọi qua baseURL "/api" (giống auth) nên mount cả 2 prefix.
+app.include_router(campaigns_router, prefix="/api")
+app.include_router(campaigns_router, prefix="/api/v1")
+app.include_router(screenings_router, prefix="/api")
+app.include_router(screenings_router, prefix="/api/v1")
+register_campaign_error_handlers(app)
+register_screening_error_handlers(app)
 
 
 @app.get("/health")

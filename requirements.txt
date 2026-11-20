@@ -1,7 +1,7 @@
 # Core
 fastapi>=0.141.0
 uvicorn[standard]>=0.34.0
-pydantic>=2.13.0
+pydantic[email]>=2.13.0  # [email]: EmailStr trong src/api/auth.py cần email-validator
 pydantic-settings>=2.7.0
 email-validator>=2.0.0
 python-dotenv>=1.0.0

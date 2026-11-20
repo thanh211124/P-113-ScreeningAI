@@ -1,4 +1,5 @@
 import {
+  BriefcaseBusiness,
   FileCheck2,
   LayoutDashboard,
   Scale,
@@ -17,6 +18,7 @@ export interface NavItem {
 /** Danh mục điều hướng cho hệ thống BO-01 Screening Agent */
 export const NAV_ITEMS: NavItem[] = [
   { to: ROUTES.home, label: 'Tổng quan', icon: LayoutDashboard, end: true },
+  { to: ROUTES.campaigns, label: 'Đợt tuyển dụng', icon: BriefcaseBusiness },
   { to: ROUTES.screening, label: 'Sàng lọc CV & JD', icon: FileCheck2 },
   { to: ROUTES.reconciliation, label: 'Đối soát chứng từ', icon: Scale },
   { to: ROUTES.settings, label: 'Cài đặt', icon: Settings },

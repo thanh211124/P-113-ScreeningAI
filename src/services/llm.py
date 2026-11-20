@@ -28,6 +28,14 @@ _TASK_TO_SETTING = {
 }
 
 
+_PLACEHOLDER_KEYS = {"", "sk-your-key-here", "your-openai-key", "test-key"}
+
+
+def has_llm_credentials() -> bool:
+    """True nếu đã cấu hình API key thật (không phải giá trị mẫu trong .env.example / CI)."""
+    return get_settings().openai_api_key.strip() not in _PLACEHOLDER_KEYS
+
+
 def get_llm(task_type: TaskType = "generate") -> ChatOpenAI:
     """Trả về LLM phù hợp với loại task (cascade router).
 
@@ -55,4 +63,6 @@ def get_llm(task_type: TaskType = "generate") -> ChatOpenAI:
         model=model_name,
         api_key=settings.openai_api_key,
         temperature=temperature,
+        # OpenRouter / endpoint tương thích OpenAI — để trống thì dùng api.openai.com.
+        base_url=settings.openai_base_url or None,
     )
