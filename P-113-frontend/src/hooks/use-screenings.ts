@@ -1,15 +1,32 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  bulkFinalDecisionScreenings,
+  bulkProposeScreenings,
+  decideDraftOverride,
+  exportScreeningsFile,
   getOriginalResumeFile,
   getScreeningDetail,
   getScreenings,
+  proposeScreeningReview,
   runAutoShortlist,
+  submitDraftOverride,
+  submitFinalDecision,
   toggleShortlist,
   uploadResumesBatch,
   type BatchUploadOptions,
 } from '@/api/screenings'
 import { QUERY_KEYS } from '@/constants/query-keys'
-import type { AutoShortlistInput, ScreeningListParams, ShortlistToggleInput } from '@/types/api'
+import type {
+  AutoShortlistInput,
+  BulkFinalDecisionInput,
+  BulkProposeInput,
+  DraftOverrideInput,
+  FinalDecisionInput,
+  OverrideDecisionInput,
+  ProposeReviewInput,
+  ScreeningListParams,
+  ShortlistToggleInput,
+} from '@/types/api'
 
 export function useScreenings(campaignId: string, params: ScreeningListParams) {
   return useQuery({
@@ -20,10 +37,10 @@ export function useScreenings(campaignId: string, params: ScreeningListParams) {
   })
 }
 
-export function useScreeningDetail(campaignId: string, screeningId: string | null) {
+export function useScreeningDetail(campaignId: string, screeningId: string | null, includePii = false) {
   return useQuery({
-    queryKey: QUERY_KEYS.screeningDetail(campaignId, screeningId ?? ''),
-    queryFn: () => getScreeningDetail(campaignId, screeningId as string),
+    queryKey: [...QUERY_KEYS.screeningDetail(campaignId, screeningId ?? ''), includePii ? 'pii' : 'blind'] as const,
+    queryFn: () => getScreeningDetail(campaignId, screeningId as string, includePii),
     enabled: Boolean(campaignId && screeningId),
   })
 }
@@ -38,7 +55,7 @@ export function useOriginalResumeFile(
     queryKey: QUERY_KEYS.screeningOriginalFile(campaignId, screeningId ?? '', s3Key),
     queryFn: () => getOriginalResumeFile(campaignId, screeningId as string, s3Key),
     enabled: Boolean(campaignId && screeningId && enabled),
-    staleTime: 1000 * 60 * 30, // Pre-signed URL sống 60 phút, cache 30 phút
+    staleTime: 1000 * 60 * 30,
     retry: 1,
   })
 }
@@ -61,7 +78,7 @@ export function useToggleShortlist(campaignId: string) {
     mutationFn: ({ screeningId, input }: { screeningId: string; input?: ShortlistToggleInput }) =>
       toggleShortlist(campaignId, screeningId, input),
     onSuccess: (updated) => {
-      queryClient.setQueryData(QUERY_KEYS.screeningDetail(campaignId, updated.id), updated)
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
     },
   })
@@ -71,6 +88,85 @@ export function useAutoShortlist(campaignId: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: (input?: AutoShortlistInput) => runAutoShortlist(campaignId, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useExportScreenings(campaignId: string) {
+  return useMutation({
+    mutationFn: (
+      params: Omit<ScreeningListParams, 'page' | 'size'> & {
+        format: 'csv' | 'xlsx'
+        blindMode?: boolean
+      },
+    ) => exportScreeningsFile(campaignId, params),
+  })
+}
+
+export function useProposeScreening(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ screeningId, input }: { screeningId: string; input: ProposeReviewInput }) =>
+      proposeScreeningReview(campaignId, screeningId, input),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useBulkProposeScreenings(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (input: BulkProposeInput) => bulkProposeScreenings(campaignId, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useSubmitDraftOverride(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ screeningId, input }: { screeningId: string; input: DraftOverrideInput }) =>
+      submitDraftOverride(campaignId, screeningId, input),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useDecideDraftOverride(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ screeningId, input }: { screeningId: string; input: OverrideDecisionInput }) =>
+      decideDraftOverride(campaignId, screeningId, input),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useSubmitFinalDecision(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: ({ screeningId, input }: { screeningId: string; input: FinalDecisionInput }) =>
+      submitFinalDecision(campaignId, screeningId, input),
+    onSuccess: (updated) => {
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
+      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
+    },
+  })
+}
+
+export function useBulkFinalDecisionScreenings(campaignId: string) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (input: BulkFinalDecisionInput) => bulkFinalDecisionScreenings(campaignId, input),
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
     },

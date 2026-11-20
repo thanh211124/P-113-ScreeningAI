@@ -1,0 +1,361 @@
+import {
+  AlertTriangle,
+  Award,
+  Calendar,
+  CheckCircle2,
+  Eye,
+  Lock,
+  Quote,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  XCircle,
+} from 'lucide-react'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Separator } from '@/components/ui/separator'
+import { formatBarColor, formatScoreColor } from '@/features/screenings/screening-labels'
+import { cn } from '@/lib/utils'
+import type { ScreeningDetail } from '@/types/api'
+
+interface XaiAnalysisPaneProps {
+  detail: ScreeningDetail
+  activeQuote: string | null
+  onSelectQuote: (quote: string) => void
+  canRevealPiiManually: boolean
+  piiRevealRequested: boolean
+  onRequestRevealPii: () => void
+}
+
+function ScoreBar({
+  label,
+  score,
+  weight,
+  originalAiScore,
+}: {
+  label: string
+  score: number
+  weight?: number
+  originalAiScore?: number
+}) {
+  const pct = Math.max(0, Math.min(100, score))
+  const hasChanged = originalAiScore !== undefined && Math.abs(originalAiScore - score) >= 0.05
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-xs">
+        <span className="font-medium text-foreground">
+          {label}
+          {weight !== undefined && (
+            <span className="ml-1 font-normal text-muted-foreground">({Math.round(weight * 100)}%)</span>
+          )}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {hasChanged && (
+            <span className="font-mono text-[11px] text-muted-foreground line-through">
+              {originalAiScore.toFixed(1)}
+            </span>
+          )}
+          <span className={cn('font-semibold tabular-nums', formatScoreColor(pct))}>{pct.toFixed(1)}</span>
+        </div>
+      </div>
+      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+        <div className={cn('h-full transition-all', formatBarColor(pct))} style={{ width: `${pct}%` }} />
+      </div>
+    </div>
+  )
+}
+
+export default function XaiAnalysisPane({
+  detail,
+  activeQuote,
+  onSelectQuote,
+  canRevealPiiManually,
+  piiRevealRequested,
+  onRequestRevealPii,
+}: XaiAnalysisPaneProps) {
+  const origScores = detail.scoreBreakdown.originalAiScores
+
+  return (
+    <div className="space-y-5">
+      {/* Stage 1 Hard Knockout Gate */}
+      {detail.knockoutPassed ? (
+        <Alert className="border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30">
+          <ShieldCheck className="size-4 text-emerald-600" />
+          <AlertTitle className="text-sm text-emerald-800 dark:text-emerald-300">
+            Vòng 1 (Hard Knockout Gates): Đạt
+          </AlertTitle>
+          <AlertDescription className="text-xs text-emerald-700 dark:text-emerald-400">
+            Ứng viên đáp ứng các điều kiện lọc cứng (kinh nghiệm, ngân sách, kỹ năng cốt lõi, timeline) và đã qua Vòng 2
+            đánh giá ngữ nghĩa.
+          </AlertDescription>
+        </Alert>
+      ) : (
+        <Alert variant="destructive">
+          <ShieldAlert className="size-4" />
+          <AlertTitle className="text-sm">Vòng 1 (Hard Knockout Gates): Không đạt (Loại cứng)</AlertTitle>
+          <AlertDescription className="mt-1 space-y-1 text-xs">
+            <ul className="list-disc space-y-1 pl-4">
+              {detail.knockoutReasons.map((reason, idx) => (
+                <li key={idx}>{reason}</li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Timeline & Anomaly Warning Flags */}
+      {(detail.flags.anomalies.length > 0 ||
+        detail.flags.dateOverlapDetected ||
+        detail.flags.employmentGapDetected ||
+        detail.flags.salaryExpectationExceeded) && (
+        <Alert className="border-amber-200 bg-amber-50/70 dark:border-amber-900 dark:bg-amber-950/30">
+          <AlertTriangle className="size-4 text-amber-600" />
+          <AlertTitle className="text-sm text-amber-800 dark:text-amber-300">
+            Cờ cảnh báo bất thường (Timeline & Ngân sách)
+          </AlertTitle>
+          <AlertDescription className="mt-1 space-y-1 text-xs text-amber-800 dark:text-amber-300">
+            <ul className="list-disc space-y-1 pl-4">
+              {detail.flags.anomalies.map((item, idx) => (
+                <li key={idx}>{item}</li>
+              ))}
+              {detail.flags.dateOverlapDetected && detail.flags.anomalies.length === 0 && (
+                <li>Phát hiện chồng lấn thời gian công tác ({detail.flags.dateOverlapMonths} tháng).</li>
+              )}
+              {detail.flags.employmentGapDetected && detail.flags.anomalies.length === 0 && (
+                <li>Phát hiện khoảng trống việc làm kéo dài ({detail.flags.maxEmploymentGapYears} năm).</li>
+              )}
+              {detail.flags.salaryExpectationExceeded && (
+                <li>Mức lương kỳ vọng vượt trần ngân sách tối đa của JD.</li>
+              )}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* 3 Core Pillars + Domain Score Breakdown */}
+      <div className="space-y-3 rounded-lg border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+            <Award className="size-4 text-primary" /> Bảng điểm 3 trụ cột chính & Lĩnh vực
+          </h3>
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+            {detail.isScoreOverridden && (
+              <Badge
+                variant="outline"
+                className="border-violet-200 bg-violet-50 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+              >
+                <Sparkles className="mr-1 size-3" /> Đã hiệu chỉnh (HR duyệt)
+              </Badge>
+            )}
+            <span>
+              Code: {detail.deterministicScore.toFixed(1)} · Semantic: {detail.semanticScore.toFixed(1)}
+            </span>
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          <ScoreBar
+            label="Trụ cột 1 · Kỹ năng chuyên môn (Skills)"
+            score={detail.skillScore}
+            weight={detail.scoreBreakdown.weightsUsed.skill_weight}
+            originalAiScore={origScores?.skillScore}
+          />
+          <ScoreBar
+            label="Trụ cột 2 · Kinh nghiệm làm việc (Experience)"
+            score={detail.experienceScore}
+            weight={detail.scoreBreakdown.weightsUsed.experience_weight}
+            originalAiScore={origScores?.experienceScore}
+          />
+          <ScoreBar
+            label="Trụ cột 3 · Học vấn & Chứng chỉ (Education)"
+            score={detail.educationScore}
+            weight={detail.scoreBreakdown.weightsUsed.education_weight}
+            originalAiScore={origScores?.educationScore}
+          />
+          <ScoreBar
+            label="Độ phù hợp lĩnh vực (Domain)"
+            score={detail.domainScore}
+            weight={detail.scoreBreakdown.weightsUsed.domain_weight}
+            originalAiScore={origScores?.domainScore}
+          />
+        </div>
+
+        <Separator />
+        <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
+          <div>
+            Kinh nghiệm tính toán: <strong className="text-foreground">{detail.parsedCv.totalExperienceYears} năm</strong>
+          </div>
+          <div>
+            Học vấn: <strong className="text-foreground">{detail.parsedCv.highestEducation || 'Chưa rõ'}</strong>
+          </div>
+        </div>
+
+        {detail.parsedCv.workTimeline.length > 0 && (
+          <div className="space-y-1.5 pt-1">
+            <div className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
+              <Calendar className="size-3" /> Mốc công tác trích xuất (Deterministic)
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {detail.parsedCv.workTimeline.map((item, idx) => (
+                <Badge key={idx} variant="secondary" className="font-mono text-[10px]">
+                  {item.rawLabel ||
+                    `${String(item.startMonth).padStart(2, '0')}/${item.startYear} - ${
+                      item.isCurrent ? 'Hiện tại' : `${String(item.endMonth).padStart(2, '0')}/${item.endYear}`
+                    }`}
+                </Badge>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Verbatim Evidence Quotes — Click to highlight & jump in Left Pane */}
+      <div className="space-y-2.5 rounded-lg border p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+            <Quote className="size-4 text-primary" /> Bằng chứng trích dẫn từ CV (Evidence Grounding)
+          </h3>
+          {detail.scoreBreakdown.evidenceQuotes.length > 0 && (
+            <span className="text-[11px] text-muted-foreground">Bấm vào trích dẫn để highlight bên trái</span>
+          )}
+        </div>
+
+        {detail.scoreBreakdown.evidenceQuotes.length > 0 ? (
+          <div className="space-y-2">
+            {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => {
+              const isSelected = activeQuote === quote
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onSelectQuote(quote)}
+                  className={cn(
+                    'block w-full rounded-md border-l-2 py-2 pl-3 pr-3 text-left text-xs italic transition-colors',
+                    isSelected
+                      ? 'border-primary bg-primary/10 font-medium text-foreground ring-1 ring-primary/40'
+                      : 'border-amber-500/70 bg-amber-50/50 text-foreground hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/40',
+                  )}
+                >
+                  "{quote}"
+                </button>
+              )
+            })}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">Chưa có câu trích dẫn nguyên văn từ CV.</p>
+        )}
+      </div>
+
+      {/* AI Rationale */}
+      <div className="space-y-2 rounded-lg border p-4">
+        <h3 className="text-sm font-semibold">Giải thích của AI (AI Rationale)</h3>
+        <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+          {detail.aiRationale || 'Chưa có lý giải.'}
+        </p>
+      </div>
+
+      {/* Skills Alignment */}
+      <div className="space-y-3 rounded-lg border p-4">
+        <h3 className="text-sm font-semibold">Đối soát kỹ năng với JD</h3>
+        <div className="space-y-2.5 text-xs">
+          <div>
+            <div className="mb-1 text-muted-foreground">Kỹ năng bắt buộc đạt được</div>
+            <div className="flex flex-wrap gap-1.5">
+              {detail.scoreBreakdown.matchedMandatorySkills.length > 0 ? (
+                detail.scoreBreakdown.matchedMandatorySkills.map((s) => (
+                  <Badge
+                    key={s}
+                    variant="outline"
+                    className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                  >
+                    <CheckCircle2 className="mr-1 size-3" /> {s}
+                  </Badge>
+                ))
+              ) : (
+                <span className="text-muted-foreground">Không có</span>
+              )}
+            </div>
+          </div>
+
+          {detail.scoreBreakdown.missingMandatorySkills.length > 0 && (
+            <div>
+              <div className="mb-1 text-muted-foreground">Kỹ năng bắt buộc còn thiếu</div>
+              <div className="flex flex-wrap gap-1.5">
+                {detail.scoreBreakdown.missingMandatorySkills.map((s) => (
+                  <Badge
+                    key={s}
+                    variant="outline"
+                    className="border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
+                  >
+                    <XCircle className="mr-1 size-3" /> {s}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {detail.scoreBreakdown.matchedPreferredSkills.length > 0 && (
+            <div>
+              <div className="mb-1 text-muted-foreground">Kỹ năng ưu tiên / điểm cộng</div>
+              <div className="flex flex-wrap gap-1.5">
+                {detail.scoreBreakdown.matchedPreferredSkills.map((s) => (
+                  <Badge key={s} variant="secondary">
+                    {s}
+                  </Badge>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Candidate PII (Unlocked when FINAL_SHORTLISTED or Checker manual unlock) */}
+      {detail.candidatePii ? (
+        <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-900 dark:bg-emerald-950/20">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
+            <UserCheck className="size-4" /> Thông tin định danh (Đã mở khoá sau Final Shortlist)
+          </h3>
+          <dl className="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
+            <div>
+              <dt className="text-muted-foreground">Họ tên</dt>
+              <dd className="font-medium">{detail.candidatePii.fullName}</dd>
+            </div>
+            <div>
+              <dt className="text-muted-foreground">Email</dt>
+              <dd className="font-medium">{detail.candidatePii.email}</dd>
+            </div>
+            {detail.candidatePii.phone && (
+              <div>
+                <dt className="text-muted-foreground">Điện thoại</dt>
+                <dd className="font-medium">{detail.candidatePii.phone}</dd>
+              </div>
+            )}
+            {detail.candidatePii.address && (
+              <div>
+                <dt className="text-muted-foreground">Địa chỉ</dt>
+                <dd className="font-medium">{detail.candidatePii.address}</dd>
+              </div>
+            )}
+          </dl>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed bg-muted/20 p-3.5 text-xs">
+          <div className="flex items-center gap-2 text-muted-foreground">
+            <Lock className="size-4 shrink-0" />
+            <span>
+              Chế độ ẩn danh (Blind Mode): PII được khoá cho tới khi HR Manager chốt{' '}
+              <strong className="text-foreground">FINAL_SHORTLISTED</strong>.
+            </span>
+          </div>
+          {canRevealPiiManually && !piiRevealRequested && (
+            <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={onRequestRevealPii}>
+              <Eye className="mr-1 size-3" /> Mở khoá PII (Ghi Audit Log)
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

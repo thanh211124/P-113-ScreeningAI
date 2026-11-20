@@ -215,7 +215,7 @@ export interface CurrentUser {
   updatedAt?: string
 }
 
-// --- Batch CV Screening & Evaluation (BO-01) ---
+// --- Batch CV Screening, Blind Shortlist & HITL Maker-Checker (Flow 5: US-15..US-18) ---
 
 export type AIVerdict = 'strong_match' | 'potential_match' | 'not_fit' | 'uncertain'
 
@@ -226,6 +226,87 @@ export type ScreeningStage =
   | 'rejected'
   | 'interview_scheduled'
   | 'hired'
+
+export type HITLStatus =
+  | 'pending_review'
+  | 'proposed_shortlist'
+  | 'proposed_reject'
+  | 'final_shortlisted'
+  | 'final_rejected'
+  | 'returned_to_pending'
+
+export type ProposeAction = 'PROPOSE_SHORTLIST' | 'PROPOSE_REJECT'
+export type FinalGateDecision = 'FINAL_SHORTLISTED' | 'FINAL_REJECTED' | 'RETURN_TO_PENDING'
+export type OverrideDecision = 'approve' | 'reject'
+
+export type ScreeningSortBy =
+  | 'rank'
+  | 'overall_score'
+  | 'skill_score'
+  | 'experience_score'
+  | 'education_score'
+  | 'created_at'
+
+export type ScreeningFlagFilter =
+  | 'any'
+  | 'date_overlap'
+  | 'employment_gap'
+  | 'salary_exceeded'
+  | 'knockout_failed'
+  | 'pending_override'
+
+export interface PillarScores {
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  overallScore: number
+}
+
+export interface HITLProposal {
+  action: ProposeAction | string
+  proposedById?: string | null
+  proposedByName?: string | null
+  proposedAt?: string | null
+  reason?: string | null
+}
+
+export interface DraftOverride {
+  status: 'pending' | 'approved' | 'rejected'
+  requestedById?: string | null
+  requestedByName?: string | null
+  requestedAt?: string | null
+  originalScores: PillarScores
+  proposedScores: PillarScores
+  reason: string
+  decidedById?: string | null
+  decidedByName?: string | null
+  decidedAt?: string | null
+  decisionNotes?: string | null
+}
+
+export interface HITLFinalDecision {
+  decision: FinalGateDecision | string
+  decidedById?: string | null
+  decidedByName?: string | null
+  decidedAt?: string | null
+  reason?: string | null
+}
+
+export interface HITLReviewItem {
+  id: string
+  screeningId: string
+  reviewerId: string
+  reviewerName: string
+  reviewerRole: string
+  action: string
+  previousStage: string
+  newStage: string
+  originalScore: number
+  adjustedScore?: number | null
+  feedbackReason: string
+  createdAt: string
+}
 
 export interface WorkInterval {
   startYear: number
@@ -265,6 +346,8 @@ export interface ScoreBreakdown {
   missingMandatorySkills: string[]
   matchedPreferredSkills: string[]
   evidenceQuotes: string[]
+  scoreOverridden?: boolean
+  originalAiScores?: PillarScores | null
 }
 
 export interface ScreeningFlags {
@@ -319,7 +402,14 @@ export interface ScreeningSummary {
   isShortlisted: boolean
   isRejected: boolean
   hasAnomalies: boolean
+  warningFlags: string[]
   attachmentCount: number
+  hitlStatus: HITLStatus
+  hasPendingOverride: boolean
+  proposedScore?: number | null
+  isScoreOverridden: boolean
+  proposedByName?: string | null
+  finalDecidedByName?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -338,6 +428,10 @@ export interface ScreeningDetail extends ScreeningSummary {
   reviewerNotes?: string | null
   reviewedById?: string | null
   reviewedAt?: string | null
+  proposal?: HITLProposal | null
+  draftOverride?: DraftOverride | null
+  finalDecision?: HITLFinalDecision | null
+  hitlHistory: HITLReviewItem[]
   candidatePii?: CandidatePII | null
 }
 
@@ -350,15 +444,82 @@ export interface ScreeningList {
   strongMatchCount: number
   potentialMatchCount: number
   notFitCount: number
+  pendingReviewCount: number
+  proposedShortlistCount: number
+  proposedRejectCount: number
+  pendingOverrideCount: number
+  finalShortlistedCount: number
+  finalRejectedCount: number
+  returnedCount: number
+  anomalyCount: number
 }
 
 export interface ScreeningListParams {
   verdict?: AIVerdict
   isShortlisted?: boolean
   knockoutPassed?: boolean
+  minScore?: number
+  maxScore?: number
+  hitlStatus?: HITLStatus
+  hasAnomalies?: boolean
+  flagType?: ScreeningFlagFilter
+  hasPendingOverride?: boolean
+  sortBy?: ScreeningSortBy
+  sortOrder?: 'asc' | 'desc'
   q?: string
   page?: number
   size?: number
+}
+
+export interface ProposeReviewInput {
+  action: ProposeAction
+  reason?: string
+}
+
+export interface BulkProposeInput {
+  screeningIds: string[]
+  action: ProposeAction
+  reason?: string
+}
+
+export interface DraftOverrideInput {
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  reason: string
+}
+
+export interface OverrideDecisionInput {
+  decision: OverrideDecision
+  notes?: string
+}
+
+export interface FinalDecisionInput {
+  decision: FinalGateDecision
+  reason?: string
+}
+
+export interface BulkFinalDecisionInput {
+  screeningIds: string[]
+  decision: FinalGateDecision
+  reason?: string
+}
+
+export interface BulkHITLItemResult {
+  screeningId: string
+  maskedCode?: string | null
+  status: 'updated' | 'failed'
+  hitlStatus?: HITLStatus | null
+  errorCode?: string | null
+  errorMessage?: string | null
+}
+
+export interface BulkHITLResponse {
+  jobId: string
+  processedCount: number
+  failedCount: number
+  results: BulkHITLItemResult[]
 }
 
 export interface BatchUploadItemResult {

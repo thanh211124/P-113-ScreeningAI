@@ -1,0 +1,377 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  Award,
+  Download,
+  ExternalLink,
+  FileText,
+  Highlighter,
+  Image as ImageIcon,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Spinner } from '@/components/ui/spinner'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { getErrorMessage } from '@/api/api-error'
+import { useOriginalResumeFile } from '@/hooks/use-screenings'
+import { cn } from '@/lib/utils'
+import type { ScreeningDetail } from '@/types/api'
+
+interface CvDocumentPaneProps {
+  campaignId: string
+  detail: ScreeningDetail
+  open: boolean
+  activeTab: 'original' | 'anonymized'
+  onTabChange: (tab: 'original' | 'anonymized') => void
+  activeQuote: string | null
+  onClearActiveQuote: () => void
+}
+
+interface TextSegment {
+  text: string
+  highlightType: 'active' | 'quote' | 'skill' | null
+}
+
+function escapeRegExp(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function buildHighlightedSegments(
+  text: string,
+  quotes: string[],
+  skills: string[],
+  activeQuote: string | null,
+): TextSegment[] {
+  if (!text) return []
+
+  const patterns: Array<{ phrase: string; type: 'active' | 'quote' | 'skill' }> = []
+  if (activeQuote && activeQuote.trim().length >= 3) {
+    patterns.push({ phrase: activeQuote.trim(), type: 'active' })
+  }
+  for (const q of quotes) {
+    const trimmed = q.trim()
+    if (trimmed.length >= 4 && trimmed !== activeQuote?.trim()) {
+      patterns.push({ phrase: trimmed, type: 'quote' })
+    }
+  }
+  for (const s of skills) {
+    const trimmed = s.trim()
+    if (trimmed.length >= 2) {
+      patterns.push({ phrase: trimmed, type: 'skill' })
+    }
+  }
+
+  if (patterns.length === 0) return [{ text, highlightType: null }]
+
+  // Ưu tiên chuỗi dài trước để tránh cắt vụn quote bởi tên skill ngắn
+  patterns.sort((a, b) => b.phrase.length - a.phrase.length)
+  const typeByLower = new Map<string, 'active' | 'quote' | 'skill'>()
+  for (const p of patterns) {
+    const key = p.phrase.toLowerCase()
+    if (!typeByLower.has(key) || p.type === 'active') {
+      typeByLower.set(key, p.type)
+    }
+  }
+
+  const regex = new RegExp(`(${patterns.map((p) => escapeRegExp(p.phrase)).join('|')})`, 'gi')
+  const parts = text.split(regex)
+  return parts
+    .filter((part) => part.length > 0)
+    .map((part) => ({
+      text: part,
+      highlightType: typeByLower.get(part.toLowerCase()) ?? null,
+    }))
+}
+
+export default function CvDocumentPane({
+  campaignId,
+  detail,
+  open,
+  activeTab,
+  onTabChange,
+  activeQuote,
+  onClearActiveQuote,
+}: CvDocumentPaneProps) {
+  const [selectedFileKeyByScreening, setSelectedFileKeyByScreening] = useState<Record<string, string | null>>({})
+  const [imageZoom, setImageZoom] = useState(100)
+  const [imageRotation, setImageRotation] = useState(0)
+  const activeMarkRef = useRef<HTMLElement | null>(null)
+
+  const activeS3Key = selectedFileKeyByScreening[detail.id] ?? null
+  const originalFileQuery = useOriginalResumeFile(
+    campaignId,
+    open ? detail.id : null,
+    open && activeTab === 'original' && Boolean(detail.s3Key),
+    activeS3Key,
+  )
+
+  const segments = useMemo(
+    () =>
+      buildHighlightedSegments(
+        detail.anonymizedText || '',
+        detail.scoreBreakdown.evidenceQuotes,
+        detail.scoreBreakdown.matchedMandatorySkills,
+        activeQuote,
+      ),
+    [detail.anonymizedText, detail.scoreBreakdown.evidenceQuotes, detail.scoreBreakdown.matchedMandatorySkills, activeQuote],
+  )
+
+  useEffect(() => {
+    if (activeTab === 'anonymized' && activeQuote && activeMarkRef.current) {
+      activeMarkRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [activeTab, activeQuote])
+
+  const mime = (originalFileQuery.data?.mimeType ?? '').toLowerCase()
+  const fname = (originalFileQuery.data?.fileName ?? detail.originalFilename ?? '').toLowerCase()
+  const isPdf = mime.includes('pdf') || fname.endsWith('.pdf')
+  const isImage =
+    mime.startsWith('image/') ||
+    fname.endsWith('.png') ||
+    fname.endsWith('.jpg') ||
+    fname.endsWith('.jpeg') ||
+    fname.endsWith('.webp') ||
+    fname.endsWith('.gif')
+
+  function handleSelectFileKey(key: string | null) {
+    setSelectedFileKeyByScreening((prev) => ({ ...prev, [detail.id]: key }))
+    setImageZoom(100)
+    setImageRotation(0)
+  }
+
+  let hasAssignedActiveRef = false
+
+  return (
+    <div className="flex min-h-0 flex-col bg-muted/10">
+      <Tabs
+        value={activeTab}
+        onValueChange={(v) => onTabChange(v as 'original' | 'anonymized')}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2.5">
+          <TabsList className="h-8">
+            <TabsTrigger value="original" className="text-xs">
+              {isImage ? <ImageIcon className="mr-1 size-3.5" /> : <FileText className="mr-1 size-3.5" />}
+              CV gốc (PDF / Ảnh)
+            </TabsTrigger>
+            <TabsTrigger value="anonymized" className="text-xs">
+              <Highlighter className="mr-1 size-3.5" />
+              Văn bản ẩn danh & Highlight
+            </TabsTrigger>
+          </TabsList>
+
+          <div className="flex items-center gap-1.5">
+            {activeTab === 'original' && isImage && originalFileQuery.data && (
+              <div className="flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-6"
+                  onClick={() => setImageZoom((z) => Math.max(50, z - 25))}
+                  title="Thu nhỏ"
+                >
+                  <ZoomOut className="size-3.5" />
+                </Button>
+                <span className="min-w-10 text-center font-mono text-[11px]">{imageZoom}%</span>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-6"
+                  onClick={() => setImageZoom((z) => Math.min(250, z + 25))}
+                  title="Phóng to"
+                >
+                  <ZoomIn className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="size-6"
+                  onClick={() => setImageRotation((r) => (r + 90) % 360)}
+                  title="Xoay 90°"
+                >
+                  <RotateCw className="size-3.5" />
+                </Button>
+              </div>
+            )}
+
+            {originalFileQuery.data?.downloadUrl && (
+              <Button variant="outline" size="sm" className="h-8 text-xs" asChild>
+                <a href={originalFileQuery.data.downloadUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="mr-1 size-3.5" /> Mở tab mới
+                </a>
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {/* Tab 1: Original PDF / Image Viewer */}
+        <TabsContent value="original" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 p-4">
+          {detail.attachments.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 p-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={activeS3Key === null ? 'default' : 'outline'}
+                className="h-7 px-2.5 text-xs"
+                onClick={() => handleSelectFileKey(null)}
+              >
+                <FileText className="mr-1 size-3" /> CV chính
+              </Button>
+              {detail.attachments.map((att) => (
+                <Button
+                  key={att.s3Key}
+                  type="button"
+                  size="sm"
+                  variant={activeS3Key === att.s3Key ? 'default' : 'outline'}
+                  className="h-7 max-w-[220px] px-2.5 text-xs"
+                  onClick={() => handleSelectFileKey(att.s3Key)}
+                  title={`${att.fileName} (Ghép: ${att.matchMethod} · ${Math.round(att.matchConfidence * 100)}%)`}
+                >
+                  <Award className="mr-1 size-3 shrink-0" />
+                  <span className="truncate">{att.fileName}</span>
+                </Button>
+              ))}
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1">
+            {originalFileQuery.isLoading ? (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
+                <Spinner className="size-6" />
+                <span>Đang tải CV gốc từ Object Storage...</span>
+              </div>
+            ) : originalFileQuery.isError ? (
+              <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed p-6 text-center">
+                <AlertTriangle className="size-8 text-amber-500" />
+                <div className="space-y-1">
+                  <p className="text-sm font-medium">Không tải được file gốc từ Object Storage</p>
+                  <p className="text-xs text-muted-foreground">
+                    {getErrorMessage(
+                      originalFileQuery.error,
+                      'Kiểm tra kết nối R2/S3 hoặc chuyển sang tab Văn bản ẩn danh & Highlight.',
+                    )}
+                  </p>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => onTabChange('anonymized')}>
+                  Xem văn bản ẩn danh & Highlight
+                </Button>
+              </div>
+            ) : originalFileQuery.data ? (
+              isPdf ? (
+                <iframe
+                  title={originalFileQuery.data.fileName}
+                  src={originalFileQuery.data.downloadUrl}
+                  className="h-full w-full rounded-md border bg-background"
+                />
+              ) : isImage ? (
+                <ScrollArea className="h-full w-full rounded-md border bg-muted/30 p-4">
+                  <div className="flex min-h-full items-center justify-center">
+                    <img
+                      src={originalFileQuery.data.downloadUrl}
+                      alt={originalFileQuery.data.fileName}
+                      style={{
+                        width: `${imageZoom}%`,
+                        transform: `rotate(${imageRotation}deg)`,
+                      }}
+                      className="max-w-none rounded border shadow-sm transition-transform"
+                    />
+                  </div>
+                </ScrollArea>
+              ) : (
+                <div className="flex h-full flex-col items-center justify-center gap-4 rounded-lg border border-dashed p-6 text-center">
+                  <FileText className="size-10 text-primary" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-medium">{originalFileQuery.data.fileName}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Trình duyệt không xem trực tiếp định dạng {originalFileQuery.data.mimeType}. Tải file gốc hoặc xem
+                      văn bản đã bóc tách kèm highlight bằng chứng.
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <Button size="sm" asChild>
+                      <a href={originalFileQuery.data.downloadUrl} target="_blank" rel="noopener noreferrer">
+                        <Download className="mr-1.5 size-4" /> Tải file gốc
+                      </a>
+                    </Button>
+                    <Button variant="outline" size="sm" onClick={() => onTabChange('anonymized')}>
+                      Xem văn bản & Highlight
+                    </Button>
+                  </div>
+                </div>
+              )
+            ) : (
+              <div className="flex h-full flex-col items-center justify-center gap-2 text-xs text-muted-foreground">
+                <p>Chưa có file gốc trên Object Storage.</p>
+                <Button variant="outline" size="sm" onClick={() => onTabChange('anonymized')}>
+                  Xem văn bản ẩn danh
+                </Button>
+              </div>
+            )}
+          </div>
+        </TabsContent>
+
+        {/* Tab 2: Highlighted Anonymized CV Text */}
+        <TabsContent value="anonymized" className="mt-0 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-4">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-muted-foreground">Chú thích Highlight:</span>
+              <Badge
+                variant="outline"
+                className="border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+              >
+                Trích dẫn AI ({detail.scoreBreakdown.evidenceQuotes.length})
+              </Badge>
+              <Badge
+                variant="outline"
+                className="border-emerald-300 bg-emerald-100 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200"
+              >
+                Kỹ năng khớp JD ({detail.scoreBreakdown.matchedMandatorySkills.length})
+              </Badge>
+            </div>
+            {activeQuote && (
+              <Button type="button" variant="ghost" size="sm" className="h-6 px-2 text-[11px]" onClick={onClearActiveQuote}>
+                Bỏ chọn trích dẫn
+              </Button>
+            )}
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1 rounded-md border bg-background p-4">
+            <div className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
+              {segments.length === 0
+                ? 'Không có dữ liệu văn bản.'
+                : segments.map((seg, idx) => {
+                    if (!seg.highlightType) return <span key={idx}>{seg.text}</span>
+                    const isFirstActive = seg.highlightType === 'active' && !hasAssignedActiveRef
+                    if (isFirstActive) hasAssignedActiveRef = true
+                    return (
+                      <mark
+                        key={idx}
+                        ref={isFirstActive ? activeMarkRef : undefined}
+                        className={cn(
+                          'rounded px-0.5 py-0.5 text-foreground',
+                          seg.highlightType === 'active' &&
+                            'bg-primary/25 font-semibold ring-2 ring-primary',
+                          seg.highlightType === 'quote' &&
+                            'bg-amber-200/80 dark:bg-amber-900/60',
+                          seg.highlightType === 'skill' &&
+                            'bg-emerald-200/70 dark:bg-emerald-900/50',
+                        )}
+                      >
+                        {seg.text}
+                      </mark>
+                    )
+                  })}
+            </div>
+          </ScrollArea>
+        </TabsContent>
+      </Tabs>
+    </div>
+  )
+}

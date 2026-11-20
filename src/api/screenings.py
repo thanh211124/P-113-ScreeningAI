@@ -1,23 +1,31 @@
-"""Batch CV Screening & Shortlisting API (Hybrid Evaluation + MinIO/S3 Object Storage).
+"""Batch CV Screening, Blind Shortlist & HITL Maker-Checker API (Flow 5: US-15..US-18).
 
 Mount dưới /api/campaigns và /api/v1/campaigns:
-- POST   /campaigns/{target_id}/resumes/batch                          upload mảng CV (PDF/DOCX/TXT) hoặc .zip lên MinIO/S3
-- GET    /campaigns/{target_id}/screenings                             danh sách kết quả sàng lọc (lọc + phân trang)
-- GET    /campaigns/{target_id}/screenings/{screening_id}              chi tiết bảng điểm & lý giải so khớp
-- GET    /campaigns/{target_id}/screenings/{screening_id}/original-file lấy Pre-signed URL tải/xem file CV gốc từ MinIO/S3
-- POST   /campaigns/{target_id}/screenings/{screening_id}/shortlist    duyệt thủ công (HITL toggle is_shortlisted)
-- POST   /campaigns/{target_id}/screenings/auto-shortlist              xếp hạng & lọc tự động top ứng viên
+- POST   /campaigns/{target_id}/resumes/batch                               upload mảng CV (PDF/DOCX/TXT) hoặc .zip lên MinIO/S3
+- GET    /campaigns/{target_id}/screenings                                  bảng xếp hạng Blind Mode (lọc điểm/trạng thái/cờ/sắp xếp/phân trang)
+- GET    /campaigns/{target_id}/screenings/export                           xuất bảng xếp hạng CSV / Excel (.xlsx) theo bộ lọc & Blind Mode
+- POST   /campaigns/{target_id}/screenings/bulk-propose                     UC-06: Recruiter sơ duyệt hàng loạt (PROPOSE_SHORTLIST / PROPOSE_REJECT)
+- POST   /campaigns/{target_id}/screenings/bulk-final-decision              UC-13: HR Manager chốt Final HITL Gate hàng loạt
+- POST   /campaigns/{target_id}/screenings/auto-shortlist                   xếp hạng & lọc tự động top ứng viên
+- GET    /campaigns/{target_id}/screenings/{screening_id}                   chi tiết Side-by-Side XAI, bảng điểm, trích dẫn & lịch sử HITL
+- GET    /campaigns/{target_id}/screenings/{screening_id}/original-file     Pre-signed URL tải/xem file CV gốc (PDF/Ảnh/DOCX) từ MinIO/S3
+- GET    /campaigns/{target_id}/screenings/{screening_id}/hitl-history      lịch sử Audit / HITL Maker-Checker
+- POST   /campaigns/{target_id}/screenings/{screening_id}/propose           UC-06: Recruiter sơ duyệt đơn lẻ
+- POST   /campaigns/{target_id}/screenings/{screening_id}/override-draft    UC-07: Recruiter gửi yêu cầu Draft Override điểm kèm giải trình
+- POST   /campaigns/{target_id}/screenings/{screening_id}/override-decision UC-12: HR Manager duyệt/bác bỏ đề xuất sửa điểm
+- POST   /campaigns/{target_id}/screenings/{screening_id}/final-decision    UC-13: HR Manager chốt Final HITL Gate (FINAL_SHORTLISTED/FINAL_REJECTED/RETURN_TO_PENDING)
+- POST   /campaigns/{target_id}/screenings/{screening_id}/shortlist         tương thích ngược HITL toggle is_shortlisted
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Annotated, Any, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 
 from fastapi import APIRouter, Body, Depends, FastAPI, File, Query, Request, UploadFile, status
-from fastapi.responses import JSONResponse, RedirectResponse
-from sqlalchemy import Boolean, cast, func, or_, select
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -26,16 +34,29 @@ from src.config import get_settings
 from src.db.session import get_db
 from src.models.base import utc_now
 from src.models.candidate import Candidate, Resume, ResumeAttachment, ResumeDuplicateLog, ResumeStatus
+from src.models.hitl import HITLReview
 from src.models.screening import AIVerdict, Screening, ScreeningStage
-from src.models.user import UserRole
 from src.schemas.screening import (
     AutoShortlistRequest,
     AutoShortlistResponse,
     BatchUploadItemResult,
     BatchUploadResponse,
+    BulkFinalDecisionRequest,
+    BulkHITLItemResult,
+    BulkHITLResponse,
+    BulkProposeRequest,
     CandidatePIIOut,
     CVParsedSummaryOut,
+    DraftOverrideOut,
+    DraftOverrideRequest,
+    FinalDecisionRequest,
+    HITLFinalDecisionOut,
+    HITLProposalOut,
+    HITLReviewOut,
     OriginalFileResponse,
+    OverrideDecisionRequest,
+    PillarScoresOut,
+    ProposeReviewRequest,
     ResumeAttachmentOut,
     ScoreBreakdownOut,
     ScreeningDetail,
@@ -56,6 +77,24 @@ from src.services.cv_parser import (
     group_flat_files_into_bundles,
     parse_cv_bundle,
     unpack_cv_zip_bundles,
+)
+from src.services.export_service import build_export_rows, render_csv_bytes, render_xlsx_bytes
+from src.services.hitl_service import (
+    HITLError,
+    HITLStatus,
+    apply_draft_override,
+    apply_final_gate_decision,
+    apply_override_decision,
+    apply_propose_review,
+    can_reveal_pii,
+    compute_warning_flags,
+    derive_hitl_status,
+    fetch_hitl_history,
+    get_draft_override,
+    has_pending_override,
+    is_checker,
+    is_score_overridden,
+    record_pii_access_audit,
 )
 from src.services.screening_service import STRONG_MATCH_THRESHOLD, evaluate_candidate
 from src.services.shortlist_service import auto_shortlist_campaign
@@ -89,14 +128,26 @@ async def _storage_error_handler(_: Request, exc: Exception) -> JSONResponse:
     return JSONResponse(status_code=status_code, content={"code": exc.code, "message": exc.message})
 
 
+async def _hitl_error_handler(_: Request, exc: Exception) -> JSONResponse:
+    assert isinstance(exc, HITLError)
+    return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+
+
 def register_screening_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(CVParseError, _cv_error_handler)
     app.add_exception_handler(StorageError, _storage_error_handler)
+    app.add_exception_handler(HITLError, _hitl_error_handler)
 
 
 # -----------------------------------------------------------------------------
 # Serialization Helpers
 # -----------------------------------------------------------------------------
+
+
+def _request_meta(request: Request) -> tuple[str | None, str | None]:
+    ip = request.client.host if request.client else None
+    ua = request.headers.get("user-agent")
+    return ip, ua
 
 
 def _guess_mime(filename: str) -> str:
@@ -105,12 +156,86 @@ def _guess_mime(filename: str) -> str:
         return "application/pdf"
     if lower.endswith(".docx"):
         return "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    if lower.endswith(".png"):
+        return "image/png"
+    if lower.endswith((".jpg", ".jpeg")):
+        return "image/jpeg"
+    if lower.endswith(".webp"):
+        return "image/webp"
+    if lower.endswith(".gif"):
+        return "image/gif"
     return "text/plain"
+
+
+def _to_pillar_scores(raw: Any) -> PillarScoresOut | None:
+    if not isinstance(raw, dict):
+        return None
+    return PillarScoresOut(
+        skill_score=float(raw.get("skill_score", 0.0)),
+        experience_score=float(raw.get("experience_score", 0.0)),
+        education_score=float(raw.get("education_score", 0.0)),
+        domain_score=float(raw.get("domain_score", 0.0)),
+        overall_score=float(raw.get("overall_score", 0.0)),
+    )
+
+
+def _to_draft_override(raw: dict[str, Any] | None) -> DraftOverrideOut | None:
+    if not raw:
+        return None
+    orig = _to_pillar_scores(raw.get("original_scores"))
+    prop = _to_pillar_scores(raw.get("proposed_scores"))
+    if not orig or not prop:
+        return None
+    status_val = raw.get("status")
+    if status_val not in ("pending", "approved", "rejected"):
+        return None
+    return DraftOverrideOut(
+        status=status_val,
+        requested_by_id=raw.get("requested_by_id"),
+        requested_by_name=raw.get("requested_by_name"),
+        requested_at=raw.get("requested_at"),
+        original_scores=orig,
+        proposed_scores=prop,
+        reason=str(raw.get("reason") or ""),
+        decided_by_id=raw.get("decided_by_id"),
+        decided_by_name=raw.get("decided_by_name"),
+        decided_at=raw.get("decided_at"),
+        decision_notes=raw.get("decision_notes"),
+    )
+
+
+def _to_review_out(r: HITLReview) -> HITLReviewOut:
+    return HITLReviewOut(
+        id=str(r.id),
+        screening_id=str(r.screening_id),
+        reviewer_id=str(r.reviewer_id),
+        reviewer_name=r.reviewer.full_name if r.reviewer else "Hệ thống",
+        reviewer_role=r.reviewer_role,
+        action=r.action.value if hasattr(r.action, "value") else str(r.action),
+        previous_stage=r.previous_stage,
+        new_stage=r.new_stage,
+        original_score=float(r.original_score),
+        adjusted_score=float(r.adjusted_score) if r.adjusted_score is not None else None,
+        feedback_reason=r.feedback_reason,
+        created_at=r.created_at,
+    )
 
 
 def _to_summary(s: Screening) -> ScreeningSummary:
     flags = safe_dict(s.flags)
     anomalies = flags.get("anomalies") or []
+    warning_flags = compute_warning_flags(s)
+    ov = get_draft_override(s)
+    pending_ov = has_pending_override(s)
+    proposed_score: float | None = None
+    if pending_ov and ov:
+        raw_p = (ov.get("proposed_scores") or {}).get("overall_score")
+        if raw_p is not None:
+            proposed_score = float(raw_p)
+
+    proposal_raw = flags.get("proposal") if isinstance(flags.get("proposal"), dict) else None
+    final_raw = flags.get("final_decision") if isinstance(flags.get("final_decision"), dict) else None
+
     return ScreeningSummary(
         id=str(s.id),
         job_id=str(s.job_id),
@@ -130,14 +255,31 @@ def _to_summary(s: Screening) -> ScreeningSummary:
         verdict=s.ai_verdict,
         is_shortlisted=bool(s.is_shortlisted),
         is_rejected=bool(s.is_rejected),
-        has_anomalies=bool(anomalies or flags.get("date_overlap_detected") or flags.get("employment_gap_detected")),
+        has_anomalies=bool(
+            anomalies
+            or flags.get("date_overlap_detected")
+            or flags.get("employment_gap_detected")
+            or flags.get("salary_expectation_exceeded")
+        ),
+        warning_flags=warning_flags,
         attachment_count=len(s.resume.attachments) if s.resume else 0,
+        hitl_status=derive_hitl_status(s),
+        has_pending_override=pending_ov,
+        proposed_score=proposed_score,
+        is_score_overridden=is_score_overridden(s),
+        proposed_by_name=proposal_raw.get("proposed_by_name") if proposal_raw else None,
+        final_decided_by_name=final_raw.get("decided_by_name") if final_raw else None,
         created_at=s.created_at,
         updated_at=s.updated_at,
     )
 
 
-def _to_detail(s: Screening, *, reveal_pii: bool) -> ScreeningDetail:
+def _to_detail(
+    s: Screening,
+    *,
+    reveal_pii: bool,
+    hitl_history: list[HITLReview] | None = None,
+) -> ScreeningDetail:
     summary = _to_summary(s)
     bd = safe_dict(s.score_breakdown)
     fl = safe_dict(s.flags)
@@ -181,6 +323,8 @@ def _to_detail(s: Screening, *, reveal_pii: bool) -> ScreeningDetail:
         missing_mandatory_skills=[str(x) for x in (bd.get("missing_mandatory_skills") or [])],
         matched_preferred_skills=[str(x) for x in (bd.get("matched_preferred_skills") or [])],
         evidence_quotes=[str(x) for x in (bd.get("evidence_quotes") or [])],
+        score_overridden=is_score_overridden(s),
+        original_ai_scores=_to_pillar_scores(bd.get("original_ai_scores")),
     )
 
     flags_out = ScreeningFlagsOut(
@@ -222,6 +366,12 @@ def _to_detail(s: Screening, *, reveal_pii: bool) -> ScreeningDetail:
         if isinstance(att, dict) and (att.get("s3Key") or att.get("s3_key"))
     ]
 
+    proposal_raw = fl.get("proposal") if isinstance(fl.get("proposal"), dict) else None
+    proposal_out = HITLProposalOut(**proposal_raw) if proposal_raw and proposal_raw.get("action") else None
+
+    final_raw = fl.get("final_decision") if isinstance(fl.get("final_decision"), dict) else None
+    final_out = HITLFinalDecisionOut(**final_raw) if final_raw and final_raw.get("decision") else None
+
     return ScreeningDetail(
         **summary.model_dump(),
         deterministic_score=float(s.deterministic_score),
@@ -237,6 +387,10 @@ def _to_detail(s: Screening, *, reveal_pii: bool) -> ScreeningDetail:
         reviewer_notes=s.reviewer_notes,
         reviewed_by_id=str(s.reviewed_by_id) if s.reviewed_by_id else None,
         reviewed_at=s.reviewed_at,
+        proposal=proposal_out,
+        draft_override=_to_draft_override(get_draft_override(s)),
+        final_decision=final_out,
+        hitl_history=[_to_review_out(r) for r in (hitl_history or [])],
         candidate_pii=pii_out,
     )
 
@@ -615,6 +769,151 @@ async def upload_resumes_batch(
     )
 
 
+SortByField: TypeAlias = Literal[
+    "rank", "overall_score", "skill_score", "experience_score", "education_score", "created_at"
+]
+FlagFilterField: TypeAlias = Literal[
+    "any", "date_overlap", "employment_gap", "salary_exceeded", "knockout_failed", "pending_override"
+]
+
+
+async def _load_campaign_screenings(
+    db: AsyncSession,
+    job_id: uuid.UUID,
+) -> list[Screening]:
+    stmt = (
+        select(Screening)
+        .options(
+            joinedload(Screening.candidate),
+            joinedload(Screening.resume).selectinload(Resume.attachment_records),
+        )
+        .where(Screening.job_id == job_id)
+        .execution_options(populate_existing=True)
+    )
+    return list((await db.execute(stmt)).unique().scalars().all())
+
+
+def _filter_and_sort_screenings(
+    rows: list[Screening],
+    *,
+    verdict: AIVerdict | None = None,
+    is_shortlisted: bool | None = None,
+    knockout_passed: bool | None = None,
+    min_score: float | None = None,
+    max_score: float | None = None,
+    hitl_status: HITLStatus | None = None,
+    has_anomalies: bool | None = None,
+    flag_type: FlagFilterField | None = None,
+    has_pending_override_filter: bool | None = None,
+    q: str | None = None,
+    sort_by: SortByField = "rank",
+    sort_order: Literal["asc", "desc"] = "asc",
+) -> list[Screening]:
+    needle = (q or "").strip().lower()
+    filtered: list[Screening] = []
+    for s in rows:
+        if verdict is not None and s.ai_verdict != verdict:
+            continue
+        if is_shortlisted is not None and bool(s.is_shortlisted) != is_shortlisted:
+            continue
+        if knockout_passed is not None and s.knockout_passed != knockout_passed:
+            continue
+        score = float(s.overall_score)
+        if min_score is not None and score < min_score:
+            continue
+        if max_score is not None and score > max_score:
+            continue
+        if hitl_status is not None and derive_hitl_status(s) != hitl_status:
+            continue
+        warning_flags = compute_warning_flags(s)
+        if has_anomalies is not None:
+            has_any_flag = bool(warning_flags)
+            if has_any_flag != has_anomalies:
+                continue
+        if flag_type is not None:
+            if flag_type == "any":
+                if not warning_flags:
+                    continue
+            elif flag_type not in warning_flags:
+                continue
+        if has_pending_override_filter is not None and has_pending_override(s) != has_pending_override_filter:
+            continue
+        if needle:
+            code = (s.candidate.masked_code if s.candidate else "").lower()
+            fname = (s.resume.original_filename if s.resume else "").lower()
+            if needle not in code and needle not in fname:
+                continue
+        filtered.append(s)
+
+    reverse = sort_order == "desc"
+    if sort_by == "rank":
+        filtered.sort(
+            key=lambda s: (
+                s.rank_position if s.rank_position is not None else 10**9,
+                -float(s.overall_score),
+            ),
+            reverse=reverse,
+        )
+    elif sort_by == "overall_score":
+        filtered.sort(key=lambda s: float(s.overall_score), reverse=reverse)
+    elif sort_by == "skill_score":
+        filtered.sort(key=lambda s: float(s.skill_score), reverse=reverse)
+    elif sort_by == "experience_score":
+        filtered.sort(key=lambda s: float(s.experience_score), reverse=reverse)
+    elif sort_by == "education_score":
+        filtered.sort(key=lambda s: float(s.education_score), reverse=reverse)
+    elif sort_by == "created_at":
+        filtered.sort(key=lambda s: s.created_at.timestamp() if s.created_at else 0.0, reverse=reverse)
+
+    return filtered
+
+
+def _compute_kpi_stats(rows: list[Screening]) -> dict[str, int]:
+    stats = {
+        "shortlisted_count": 0,
+        "strong_match_count": 0,
+        "potential_match_count": 0,
+        "not_fit_count": 0,
+        "pending_review_count": 0,
+        "proposed_shortlist_count": 0,
+        "proposed_reject_count": 0,
+        "pending_override_count": 0,
+        "final_shortlisted_count": 0,
+        "final_rejected_count": 0,
+        "returned_count": 0,
+        "anomaly_count": 0,
+    }
+    for s in rows:
+        if s.is_shortlisted:
+            stats["shortlisted_count"] += 1
+        if s.ai_verdict == AIVerdict.STRONG_MATCH:
+            stats["strong_match_count"] += 1
+        elif s.ai_verdict == AIVerdict.POTENTIAL_MATCH:
+            stats["potential_match_count"] += 1
+        elif s.ai_verdict == AIVerdict.NOT_FIT:
+            stats["not_fit_count"] += 1
+
+        hs = derive_hitl_status(s)
+        if hs == HITLStatus.PENDING_REVIEW:
+            stats["pending_review_count"] += 1
+        elif hs == HITLStatus.PROPOSED_SHORTLIST:
+            stats["proposed_shortlist_count"] += 1
+        elif hs == HITLStatus.PROPOSED_REJECT:
+            stats["proposed_reject_count"] += 1
+        elif hs == HITLStatus.FINAL_SHORTLISTED:
+            stats["final_shortlisted_count"] += 1
+        elif hs == HITLStatus.FINAL_REJECTED:
+            stats["final_rejected_count"] += 1
+        elif hs == HITLStatus.RETURNED_TO_PENDING:
+            stats["returned_count"] += 1
+
+        if has_pending_override(s):
+            stats["pending_override_count"] += 1
+        if compute_warning_flags(s):
+            stats["anomaly_count"] += 1
+    return stats
+
+
 @router.get("/{target_id}/screenings", response_model=ScreeningListResponse)
 async def list_screenings(
     target_id: uuid.UUID,
@@ -623,73 +922,307 @@ async def list_screenings(
     verdict: Annotated[AIVerdict | None, Query()] = None,
     is_shortlisted: Annotated[bool | None, Query(alias="isShortlisted")] = None,
     knockout_passed: Annotated[bool | None, Query(alias="knockoutPassed")] = None,
+    min_score: Annotated[float | None, Query(alias="minScore", ge=0.0, le=100.0)] = None,
+    max_score: Annotated[float | None, Query(alias="maxScore", ge=0.0, le=100.0)] = None,
+    hitl_status: Annotated[HITLStatus | None, Query(alias="hitlStatus")] = None,
+    has_anomalies: Annotated[bool | None, Query(alias="hasAnomalies")] = None,
+    flag_type: Annotated[FlagFilterField | None, Query(alias="flagType")] = None,
+    has_pending_override_param: Annotated[bool | None, Query(alias="hasPendingOverride")] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    sort_by: Annotated[SortByField, Query(alias="sortBy")] = "rank",
+    sort_order: Annotated[Literal["asc", "desc"], Query(alias="sortOrder")] = "asc",
     page: Annotated[int, Query(ge=1)] = 1,
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> ScreeningListResponse:
-    """Danh sách kết quả sàng lọc của đợt tuyển dụng (sắp theo rank_position, hỗ trợ lọc & phân trang)."""
+    """UC-04 (US-15): Bảng xếp hạng Shortlist chế độ ẩn danh — lọc điểm, trạng thái HITL, cờ cảnh báo & sắp xếp."""
     job = await _get_campaign(db, target_id, current_user)
+    all_rows = await _load_campaign_screenings(db, job.id)
+    stats = _compute_kpi_stats(all_rows)
 
-    conditions: list[Any] = [Screening.job_id == job.id]
-    if verdict is not None:
-        conditions.append(Screening.ai_verdict == verdict)
-    if is_shortlisted is not None:
-        conditions.append(Screening.is_shortlisted.is_(is_shortlisted))
-    if knockout_passed is not None:
-        kp_expr = cast(Screening.flags["knockout_passed"].astext, Boolean)
-        conditions.append(kp_expr.is_(knockout_passed))
-    if q and q.strip():
-        pattern = f"%{q.strip()}%"
-        conditions.append(
-            or_(
-                Candidate.masked_code.ilike(pattern),
-                Resume.original_filename.ilike(pattern),
-            )
-        )
-
-    base = (
-        select(Screening)
-        .join(Candidate, Screening.candidate_id == Candidate.id)
-        .join(Resume, Screening.resume_id == Resume.id)
-        .where(*conditions)
+    filtered = _filter_and_sort_screenings(
+        all_rows,
+        verdict=verdict,
+        is_shortlisted=is_shortlisted,
+        knockout_passed=knockout_passed,
+        min_score=min_score,
+        max_score=max_score,
+        hitl_status=hitl_status,
+        has_anomalies=has_anomalies,
+        flag_type=flag_type,
+        has_pending_override_filter=has_pending_override_param,
+        q=q,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
 
-    total = int(await db.scalar(select(func.count()).select_from(base.subquery())) or 0)
-    rows = (
-        (
-            await db.execute(
-                base.options(
-                    joinedload(Screening.candidate),
-                    joinedload(Screening.resume).selectinload(Resume.attachment_records),
-                )
-                .order_by(Screening.rank_position.asc().nullslast(), Screening.overall_score.desc())
-                .offset((page - 1) * size)
-                .limit(size)
-            )
-        )
-        .unique()
-        .scalars()
-        .all()
-    )
-
-    # Thống kê nhanh cho toàn đợt (KPI cards)
-    stats_stmt = select(
-        func.count().filter(Screening.is_shortlisted.is_(True)),
-        func.count().filter(Screening.ai_verdict == AIVerdict.STRONG_MATCH),
-        func.count().filter(Screening.ai_verdict == AIVerdict.POTENTIAL_MATCH),
-        func.count().filter(Screening.ai_verdict == AIVerdict.NOT_FIT),
-    ).where(Screening.job_id == job.id)
-    shortlisted_cnt, strong_cnt, potential_cnt, not_fit_cnt = (await db.execute(stats_stmt)).one()
+    total = len(filtered)
+    start = (page - 1) * size
+    page_rows = filtered[start : start + size]
 
     return ScreeningListResponse(
-        items=[_to_summary(row) for row in rows],
+        items=[_to_summary(row) for row in page_rows],
         total=total,
         page=page,
         size=size,
-        shortlisted_count=int(shortlisted_cnt or 0),
-        strong_match_count=int(strong_cnt or 0),
-        potential_match_count=int(potential_cnt or 0),
-        not_fit_count=int(not_fit_cnt or 0),
+        **stats,
+    )
+
+
+@router.get("/{target_id}/screenings/export")
+async def export_screenings(
+    target_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    export_format: Annotated[Literal["csv", "xlsx"], Query(alias="format")] = "xlsx",
+    blind_mode: Annotated[bool, Query(alias="blindMode")] = True,
+    verdict: Annotated[AIVerdict | None, Query()] = None,
+    is_shortlisted: Annotated[bool | None, Query(alias="isShortlisted")] = None,
+    knockout_passed: Annotated[bool | None, Query(alias="knockoutPassed")] = None,
+    min_score: Annotated[float | None, Query(alias="minScore", ge=0.0, le=100.0)] = None,
+    max_score: Annotated[float | None, Query(alias="maxScore", ge=0.0, le=100.0)] = None,
+    hitl_status: Annotated[HITLStatus | None, Query(alias="hitlStatus")] = None,
+    has_anomalies: Annotated[bool | None, Query(alias="hasAnomalies")] = None,
+    flag_type: Annotated[FlagFilterField | None, Query(alias="flagType")] = None,
+    has_pending_override_param: Annotated[bool | None, Query(alias="hasPendingOverride")] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    sort_by: Annotated[SortByField, Query(alias="sortBy")] = "rank",
+    sort_order: Annotated[Literal["asc", "desc"], Query(alias="sortOrder")] = "asc",
+) -> Response:
+    """UC-04 (US-15): Xuất bảng xếp hạng ra Excel (.xlsx) hoặc CSV (UTF-8 BOM), tuân thủ Blind Mode."""
+    job = await _get_campaign(db, target_id, current_user)
+    all_rows = await _load_campaign_screenings(db, job.id)
+    filtered = _filter_and_sort_screenings(
+        all_rows,
+        verdict=verdict,
+        is_shortlisted=is_shortlisted,
+        knockout_passed=knockout_passed,
+        min_score=min_score,
+        max_score=max_score,
+        hitl_status=hitl_status,
+        has_anomalies=has_anomalies,
+        flag_type=flag_type,
+        has_pending_override_filter=has_pending_override_param,
+        q=q,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+    # Recruiter luôn bị ép Blind Mode khi xuất; chỉ HR Manager/Admin mới được tắt Blind Mode cho hồ sơ đã chốt
+    effective_blind = True if not is_checker(current_user) else blind_mode
+    headers, rows = build_export_rows(filtered, blind_mode=effective_blind)
+
+    if not effective_blind:
+        ip, ua = _request_meta(request)
+        for s in filtered:
+            if derive_hitl_status(s) == HITLStatus.FINAL_SHORTLISTED or s.is_shortlisted:
+                await record_pii_access_audit(
+                    db,
+                    user=current_user,
+                    screening=s,
+                    reason=f"export_{export_format}",
+                    ip_address=ip,
+                    user_agent=ua,
+                )
+        await db.commit()
+
+    safe_code = (job.code or str(job.id)[:8]).replace(" ", "_")
+    suffix = "blind" if effective_blind else "full"
+    if export_format == "csv":
+        content = render_csv_bytes(headers, rows)
+        filename = f"shortlist_{safe_code}_{suffix}.csv"
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
+
+    content = render_xlsx_bytes(headers, rows, sheet_name=f"Shortlist {safe_code}")
+    filename = f"shortlist_{safe_code}_{suffix}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/{target_id}/screenings/bulk-propose", response_model=BulkHITLResponse)
+async def bulk_propose_screenings(
+    target_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    payload: BulkProposeRequest,
+) -> BulkHITLResponse:
+    """UC-06 (US-17): Recruiter sơ duyệt hàng loạt (PROPOSE_SHORTLIST / PROPOSE_REJECT)."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    ip, ua = _request_meta(request)
+
+    results: list[BulkHITLItemResult] = []
+    processed = 0
+    failed = 0
+
+    for raw_id in payload.screening_ids:
+        try:
+            sid = uuid.UUID(raw_id)
+        except ValueError:
+            failed += 1
+            results.append(
+                BulkHITLItemResult(
+                    screening_id=raw_id,
+                    status="failed",
+                    error_code="INVALID_UUID",
+                    error_message="Mã hồ sơ không hợp lệ.",
+                )
+            )
+            continue
+
+        try:
+            record = await _get_screening(db, job.id, sid)
+            await apply_propose_review(
+                db,
+                screening=record,
+                actor=current_user,
+                action=payload.action,
+                reason=payload.reason,
+                ip_address=ip,
+                user_agent=ua,
+            )
+            processed += 1
+            results.append(
+                BulkHITLItemResult(
+                    screening_id=str(record.id),
+                    masked_code=record.masked_code,
+                    status="updated",
+                    hitl_status=derive_hitl_status(record),
+                )
+            )
+        except (CampaignError, HITLError) as exc:
+            failed += 1
+            results.append(
+                BulkHITLItemResult(
+                    screening_id=raw_id,
+                    status="failed",
+                    error_code=exc.code,
+                    error_message=exc.message,
+                )
+            )
+
+    if processed > 0:
+        await db.commit()
+    return BulkHITLResponse(
+        job_id=str(job.id),
+        processed_count=processed,
+        failed_count=failed,
+        results=results,
+    )
+
+
+@router.post("/{target_id}/screenings/bulk-final-decision", response_model=BulkHITLResponse)
+async def bulk_final_decision_screenings(
+    target_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    payload: BulkFinalDecisionRequest,
+) -> BulkHITLResponse:
+    """UC-13 (US-18): HR Manager bấm chốt Final HITL Gate hàng loạt."""
+    if not is_checker(current_user):
+        raise HITLError(
+            403,
+            "CHECKER_ROLE_REQUIRED",
+            "Chỉ HR Manager hoặc Admin mới có quyền chốt phê duyệt cuối cùng (Final HITL Gate).",
+        )
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    ip, ua = _request_meta(request)
+
+    results: list[BulkHITLItemResult] = []
+    processed = 0
+    failed = 0
+
+    for raw_id in payload.screening_ids:
+        try:
+            sid = uuid.UUID(raw_id)
+        except ValueError:
+            failed += 1
+            results.append(
+                BulkHITLItemResult(
+                    screening_id=raw_id,
+                    status="failed",
+                    error_code="INVALID_UUID",
+                    error_message="Mã hồ sơ không hợp lệ.",
+                )
+            )
+            continue
+
+        try:
+            record = await _get_screening(db, job.id, sid)
+            await apply_final_gate_decision(
+                db,
+                screening=record,
+                checker=current_user,
+                decision=payload.decision,
+                reason=payload.reason,
+                ip_address=ip,
+                user_agent=ua,
+            )
+            processed += 1
+            results.append(
+                BulkHITLItemResult(
+                    screening_id=str(record.id),
+                    masked_code=record.masked_code,
+                    status="updated",
+                    hitl_status=derive_hitl_status(record),
+                )
+            )
+        except (CampaignError, HITLError) as exc:
+            failed += 1
+            results.append(
+                BulkHITLItemResult(
+                    screening_id=raw_id,
+                    status="failed",
+                    error_code=exc.code,
+                    error_message=exc.message,
+                )
+            )
+
+    if processed > 0:
+        await db.commit()
+    return BulkHITLResponse(
+        job_id=str(job.id),
+        processed_count=processed,
+        failed_count=failed,
+        results=results,
+    )
+
+
+@router.post("/{target_id}/screenings/auto-shortlist", response_model=AutoShortlistResponse)
+async def run_auto_shortlist(
+    target_id: uuid.UUID,
+    current_user: CampaignUser,
+    db: DB,
+    payload: Annotated[AutoShortlistRequest | None, Body()] = None,
+) -> AutoShortlistResponse:
+    """Xếp hạng lại toàn đợt và tự động lọc Top N ứng viên đạt ngưỡng điểm tối thiểu."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    req = payload or AutoShortlistRequest()
+
+    count = await auto_shortlist_campaign(
+        db,
+        job.id,
+        top_n=req.top_n,
+        min_score=req.min_score,
+        respect_manual_reviews=False,
+    )
+    await db.commit()
+    return AutoShortlistResponse(
+        job_id=str(job.id),
+        shortlisted_count=count,
+        top_n=req.top_n,
+        min_score=req.min_score,
     )
 
 
@@ -697,19 +1230,44 @@ async def list_screenings(
 async def get_screening_detail(
     target_id: uuid.UUID,
     screening_id: uuid.UUID,
+    request: Request,
     current_user: CampaignUser,
     db: DB,
     include_pii: Annotated[bool, Query(alias="includePii")] = False,
 ) -> ScreeningDetail:
-    """Chi tiết bảng điểm 4 chiều, lý giải AI kèm dẫn chứng CV và cờ bất thường."""
+    """UC-05 (US-16): Chi tiết Side-by-Side XAI, bảng điểm, dẫn chứng CV, cờ bất thường & lịch sử HITL."""
     job = await _get_campaign(db, target_id, current_user)
     record = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, record.id)
 
-    user_role = current_user.role.value if hasattr(current_user.role, "value") else str(current_user.role)
-    can_reveal = bool(record.is_shortlisted) or (
-        include_pii and user_role in (UserRole.HR_MANAGER.value, UserRole.ADMIN.value)
-    )
-    return _to_detail(record, reveal_pii=can_reveal)
+    reveal = can_reveal_pii(record, current_user, include_pii=include_pii)
+    if reveal and include_pii:
+        ip, ua = _request_meta(request)
+        await record_pii_access_audit(
+            db,
+            user=current_user,
+            screening=record,
+            reason="manual_pii_reveal_in_xai_viewer",
+            ip_address=ip,
+            user_agent=ua,
+        )
+        await db.commit()
+
+    return _to_detail(record, reveal_pii=reveal, hitl_history=history)
+
+
+@router.get("/{target_id}/screenings/{screening_id}/hitl-history", response_model=list[HITLReviewOut])
+async def get_screening_hitl_history(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    current_user: CampaignUser,
+    db: DB,
+) -> list[HITLReviewOut]:
+    """Lấy lịch sử các thao tác Maker-Checker HITL của một hồ sơ sàng lọc."""
+    job = await _get_campaign(db, target_id, current_user)
+    record = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, record.id)
+    return [_to_review_out(item) for item in history]
 
 
 @router.get("/{target_id}/screenings/{screening_id}/original-file", response_model=OriginalFileResponse)
@@ -765,6 +1323,129 @@ async def get_original_resume_file(
     )
 
 
+@router.post("/{target_id}/screenings/{screening_id}/propose", response_model=ScreeningDetail)
+async def propose_screening_review(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    payload: ProposeReviewRequest,
+) -> ScreeningDetail:
+    """UC-06 (US-17): Recruiter sơ duyệt đơn lẻ (PROPOSE_SHORTLIST / PROPOSE_REJECT) trình HR Manager."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    record = await _get_screening(db, job.id, screening_id)
+    ip, ua = _request_meta(request)
+
+    await apply_propose_review(
+        db,
+        screening=record,
+        actor=current_user,
+        action=payload.action,
+        reason=payload.reason,
+        ip_address=ip,
+        user_agent=ua,
+    )
+    await db.commit()
+    refreshed = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, refreshed.id)
+    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+
+
+@router.post("/{target_id}/screenings/{screening_id}/override-draft", response_model=ScreeningDetail)
+async def submit_draft_override(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    payload: DraftOverrideRequest,
+) -> ScreeningDetail:
+    """UC-07 (US-17): Recruiter gửi đề xuất sửa điểm kèm lý do giải trình chờ HR Manager duyệt."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    record = await _get_screening(db, job.id, screening_id)
+    ip, ua = _request_meta(request)
+
+    await apply_draft_override(
+        db,
+        screening=record,
+        actor=current_user,
+        skill_score=payload.skill_score,
+        experience_score=payload.experience_score,
+        education_score=payload.education_score,
+        domain_score=payload.domain_score,
+        reason=payload.reason,
+        ip_address=ip,
+        user_agent=ua,
+    )
+    await db.commit()
+    refreshed = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, refreshed.id)
+    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+
+
+@router.post("/{target_id}/screenings/{screening_id}/override-decision", response_model=ScreeningDetail)
+async def decide_draft_override(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    payload: OverrideDecisionRequest,
+) -> ScreeningDetail:
+    """UC-12 (US-18): HR Manager duyệt hoặc bác bỏ đề xuất sửa điểm (tự động xếp hạng lại nếu duyệt)."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    record = await _get_screening(db, job.id, screening_id)
+    ip, ua = _request_meta(request)
+
+    await apply_override_decision(
+        db,
+        screening=record,
+        checker=current_user,
+        decision=payload.decision,
+        notes=payload.notes,
+        ip_address=ip,
+        user_agent=ua,
+    )
+    await db.commit()
+    refreshed = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, refreshed.id)
+    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+
+
+@router.post("/{target_id}/screenings/{screening_id}/final-decision", response_model=ScreeningDetail)
+async def submit_final_decision(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    payload: FinalDecisionRequest,
+) -> ScreeningDetail:
+    """UC-13 (US-18): HR Manager chốt Final HITL Gate (FINAL_SHORTLISTED / FINAL_REJECTED / RETURN_TO_PENDING)."""
+    job = await _get_campaign(db, target_id, current_user)
+    _ensure_editable(job)
+    record = await _get_screening(db, job.id, screening_id)
+    ip, ua = _request_meta(request)
+
+    await apply_final_gate_decision(
+        db,
+        screening=record,
+        checker=current_user,
+        decision=payload.decision,
+        reason=payload.reason,
+        ip_address=ip,
+        user_agent=ua,
+    )
+    await db.commit()
+    refreshed = await _get_screening(db, job.id, screening_id)
+    history = await fetch_hitl_history(db, refreshed.id)
+    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+
+
 @router.post("/{target_id}/screenings/{screening_id}/shortlist", response_model=ScreeningDetail)
 async def toggle_shortlist(
     target_id: uuid.UUID,
@@ -773,7 +1454,7 @@ async def toggle_shortlist(
     db: DB,
     payload: Annotated[ShortlistToggleRequest | None, Body()] = None,
 ) -> ScreeningDetail:
-    """Duyệt thủ công (HITL toggle `is_shortlisted`) và ghi nhận người duyệt + ghi chú."""
+    """Duyệt thủ công (HITL toggle `is_shortlisted`) — giữ tương thích ngược."""
     job = await _get_campaign(db, target_id, current_user)
     _ensure_editable(job)
     record = await _get_screening(db, job.id, screening_id)
@@ -796,32 +1477,5 @@ async def toggle_shortlist(
 
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
-    return _to_detail(refreshed, reveal_pii=bool(refreshed.is_shortlisted))
-
-
-@router.post("/{target_id}/screenings/auto-shortlist", response_model=AutoShortlistResponse)
-async def run_auto_shortlist(
-    target_id: uuid.UUID,
-    current_user: CampaignUser,
-    db: DB,
-    payload: Annotated[AutoShortlistRequest | None, Body()] = None,
-) -> AutoShortlistResponse:
-    """Xếp hạng lại toàn đợt và tự động lọc Top N ứng viên đạt ngưỡng điểm tối thiểu."""
-    job = await _get_campaign(db, target_id, current_user)
-    _ensure_editable(job)
-    req = payload or AutoShortlistRequest()
-
-    count = await auto_shortlist_campaign(
-        db,
-        job.id,
-        top_n=req.top_n,
-        min_score=req.min_score,
-        respect_manual_reviews=False,
-    )
-    await db.commit()
-    return AutoShortlistResponse(
-        job_id=str(job.id),
-        shortlisted_count=count,
-        top_n=req.top_n,
-        min_score=req.min_score,
-    )
+    history = await fetch_hitl_history(db, refreshed.id)
+    return _to_detail(refreshed, reveal_pii=bool(refreshed.is_shortlisted), hitl_history=history)

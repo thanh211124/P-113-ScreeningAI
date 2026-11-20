@@ -1,70 +1,51 @@
 import { useState } from 'react'
 import {
-  AlertTriangle,
-  Award,
-  CheckCircle2,
   Cpu,
-  Download,
-  ExternalLink,
-  FileText,
-  Quote,
-  ShieldAlert,
+  History,
+  Maximize2,
+  Minimize2,
+  Send,
   ShieldCheck,
-  Star,
-  UserCheck,
-  XCircle,
+  Sparkles,
+  ThumbsDown,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { Textarea } from '@/components/ui/textarea'
 import ErrorState from '@/components/error-state'
+import CvDocumentPane from '@/features/screenings/components/cv-document-pane'
+import DraftOverrideForm from '@/features/screenings/components/draft-override-form'
+import HitlFinalGatePanel from '@/features/screenings/components/hitl-final-gate-panel'
+import HitlHistoryTimeline from '@/features/screenings/components/hitl-history-timeline'
+import HitlStatusBadge from '@/features/screenings/components/hitl-status-badge'
+import ProposeReviewDialog from '@/features/screenings/components/propose-review-dialog'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
+import XaiAnalysisPane from '@/features/screenings/components/xai-analysis-pane'
 import {
   ENGINE_LABELS,
-  STAGE_LABELS,
-  formatBarColor,
   formatScoreColor,
+  maskFilenameForBlindMode,
 } from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
-import { useOriginalResumeFile, useScreeningDetail, useToggleShortlist } from '@/hooks/use-screenings'
-import { formatDateTime } from '@/lib/format'
+import { isAdmin, isHRManager } from '@/constants/roles'
+import { useAuth } from '@/hooks/use-auth'
+import { useProposeScreening, useScreeningDetail } from '@/hooks/use-screenings'
 import { cn } from '@/lib/utils'
+import type { ProposeReviewFormInput } from '@/lib/validation'
+import type { ProposeAction } from '@/types/api'
 
 interface ScreeningDetailDialogProps {
   campaignId: string
   screeningId: string | null
   open: boolean
   onOpenChange: (open: boolean) => void
+  blindMode?: boolean
+  initialRightTab?: 'xai' | 'hitl' | 'history'
   disabled?: boolean
-}
-
-function ScoreBar({ label, score, weight }: { label: string; score: number; weight?: number }) {
-  const pct = Math.max(0, Math.min(100, score))
-  return (
-    <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs">
-        <span className="font-medium text-foreground">
-          {label}
-          {weight !== undefined && (
-            <span className="ml-1 font-normal text-muted-foreground">({Math.round(weight * 100)}%)</span>
-          )}
-        </span>
-        <span className={cn('font-semibold tabular-nums', formatScoreColor(pct))}>{pct.toFixed(1)}</span>
-      </div>
-      <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-        <div className={cn('h-full transition-all', formatBarColor(pct))} style={{ width: `${pct}%` }} />
-      </div>
-    </div>
-  )
 }
 
 export default function ScreeningDetailDialog({
@@ -72,515 +53,293 @@ export default function ScreeningDetailDialog({
   screeningId,
   open,
   onOpenChange,
+  blindMode = true,
+  initialRightTab = 'xai',
   disabled = false,
 }: ScreeningDetailDialogProps) {
-  const [rightTab, setRightTab] = useState<'original' | 'anonymized'>('original')
-  const [notesDraft, setNotesDraft] = useState<Record<string, string>>({})
-  const [selectedFileKeyByScreening, setSelectedFileKeyByScreening] = useState<Record<string, string | null>>({})
+  const { user } = useAuth()
+  const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
 
-  const detailQuery = useScreeningDetail(campaignId, open ? screeningId : null)
+  const [leftTab, setLeftTab] = useState<'original' | 'anonymized'>('original')
+  const [rightTab, setRightTab] = useState<'xai' | 'hitl' | 'history'>(initialRightTab)
+  const [activeQuote, setActiveQuote] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [manualPiiReveal, setManualPiiReveal] = useState(false)
+  const [proposeAction, setProposeAction] = useState<ProposeAction | null>(null)
+
+  const detailQuery = useScreeningDetail(campaignId, open ? screeningId : null, manualPiiReveal)
+  const proposeMutation = useProposeScreening(campaignId)
   const detail = detailQuery.data
-  const activeS3Key = detail ? (selectedFileKeyByScreening[detail.id] ?? null) : null
 
-  const originalFileQuery = useOriginalResumeFile(
-    campaignId,
-    open ? screeningId : null,
-    open && rightTab === 'original' && Boolean(detail?.s3Key),
-    activeS3Key,
-  )
-  const toggleMutation = useToggleShortlist(campaignId)
-
-  const notes = detail ? (notesDraft[detail.id] ?? detail.reviewerNotes ?? '') : ''
-
-  function handleSelectFileKey(key: string | null) {
-    if (!detail) return
-    setSelectedFileKeyByScreening((prev) => ({ ...prev, [detail.id]: key }))
+  function handleDialogOpenChange(nextOpen: boolean) {
+    if (!nextOpen) {
+      setActiveQuote(null)
+      setManualPiiReveal(false)
+      setProposeAction(null)
+      setRightTab(initialRightTab)
+      setLeftTab('original')
+    }
+    onOpenChange(nextOpen)
   }
 
-  function handleNotesChange(value: string) {
-    if (!detail) return
-    setNotesDraft((prev) => ({ ...prev, [detail.id]: value }))
+  function handleSelectQuote(quote: string) {
+    setActiveQuote((prev) => (prev === quote ? null : quote))
+    setLeftTab('anonymized')
   }
 
-  function handleReviewAction(nextShortlisted: boolean) {
+  function handleSubmitPropose(values: ProposeReviewFormInput) {
     if (!detail) return
-    toggleMutation.mutate(
+    proposeMutation.mutate(
+      { screeningId: detail.id, input: { action: values.action, reason: values.reason || undefined } },
       {
-        screeningId: detail.id,
-        input: {
-          isShortlisted: nextShortlisted,
-          reviewerNotes: notes.trim() || undefined,
-        },
-      },
-      {
-        onSuccess: (updated) => {
+        onSuccess: () => {
           toast.success(
-            updated.isShortlisted
-              ? `Đã đưa ${updated.maskedCode} vào Shortlist`
-              : `Đã gỡ ${updated.maskedCode} khỏi Shortlist`,
+            values.action === 'PROPOSE_SHORTLIST'
+              ? `Đã đề xuất Shortlist cho ${detail.maskedCode} trình HR Manager.`
+              : `Đã đề xuất Loại cho ${detail.maskedCode} trình HR Manager.`,
           )
+          setProposeAction(null)
         },
-        onError: (err) => toast.error(getErrorMessage(err, 'Không thể cập nhật trạng thái duyệt.')),
+        onError: (err) => toast.error(getErrorMessage(err, 'Không thể gửi sơ duyệt hồ sơ.')),
       },
     )
   }
 
-  const isPdf = (originalFileQuery.data?.mimeType ?? '').toLowerCase().includes('pdf') ||
-    (detail?.originalFilename ?? '').toLowerCase().endsWith('.pdf')
+  const isFinalized =
+    detail?.hitlStatus === 'final_shortlisted' || detail?.hitlStatus === 'final_rejected'
+  const canMakerPropose = !disabled && (!isFinalized || canCheck)
+  const displayFilename = detail
+    ? blindMode && !detail.candidatePii
+      ? maskFilenameForBlindMode(detail.maskedCode, detail.originalFilename)
+      : detail.originalFilename
+    : ''
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex h-[90vh] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-6xl">
-        {/* Header */}
-        <DialogHeader className="shrink-0 border-b px-6 py-4">
-          {detail ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 pr-6">
-              <div className="space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  {detail.rankPosition != null && (
-                    <Badge variant="secondary" className="font-mono">
-                      #{detail.rankPosition}
-                    </Badge>
-                  )}
-                  <DialogTitle className="font-mono text-lg">{detail.maskedCode}</DialogTitle>
-                  <VerdictBadge verdict={detail.verdict} compact />
-                  {detail.isShortlisted && (
-                    <Badge className="bg-emerald-600 text-white hover:bg-emerald-600">
-                      <Star className="mr-1 size-3 fill-current" /> Shortlisted
-                    </Badge>
-                  )}
+    <>
+      <Dialog open={open} onOpenChange={handleDialogOpenChange}>
+        <DialogContent
+          className={cn(
+            'flex flex-col gap-0 overflow-hidden p-0 transition-all',
+            expanded
+              ? 'h-[96vh] max-w-[98vw] sm:max-w-[98vw]'
+              : 'h-[92vh] max-w-[96vw] sm:max-w-7xl',
+          )}
+        >
+          {/* Header */}
+          <DialogHeader className="shrink-0 border-b px-6 py-3.5">
+            {detail ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 pr-8">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {detail.rankPosition != null && (
+                      <Badge variant="secondary" className="font-mono">
+                        #{detail.rankPosition}
+                      </Badge>
+                    )}
+                    <DialogTitle className="font-mono text-lg">{detail.maskedCode}</DialogTitle>
+                    <VerdictBadge verdict={detail.verdict} compact />
+                    <HitlStatusBadge status={detail.hitlStatus} compact />
+                    {detail.hasPendingOverride && (
+                      <Badge
+                        variant="outline"
+                        className="border-violet-200 bg-violet-50 text-[11px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+                      >
+                        Chờ duyệt sửa điểm ({detail.proposedScore?.toFixed(1)})
+                      </Badge>
+                    )}
+                  </div>
+                  <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="truncate font-mono">{displayFilename}</span>
+                    <span>·</span>
+                    <span className="inline-flex items-center gap-1">
+                      <Cpu className="size-3" />
+                      {ENGINE_LABELS[detail.scoreBreakdown.evaluationEngine] ??
+                        detail.scoreBreakdown.evaluationEngine}
+                    </span>
+                  </DialogDescription>
                 </div>
-                <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="truncate">{detail.originalFilename}</span>
-                  <span>·</span>
-                  <span>{STAGE_LABELS[detail.stage]}</span>
-                  <span>·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Cpu className="size-3" />
-                    {ENGINE_LABELS[detail.scoreBreakdown.evaluationEngine] ?? detail.scoreBreakdown.evaluationEngine}
-                  </span>
-                </DialogDescription>
+
+                <div className="flex items-center gap-4">
+                  <div className="text-right">
+                    <div className={cn('text-2xl font-bold tabular-nums', formatScoreColor(detail.overallScore))}>
+                      {detail.overallScore.toFixed(1)}
+                      <span className="text-sm font-normal text-muted-foreground"> / 100</span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Độ tin cậy: {Math.round(detail.confidenceScore * 100)}%
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="icon"
+                    className="size-8"
+                    onClick={() => setExpanded((v) => !v)}
+                    title={expanded ? 'Thu gọn cửa sổ' : 'Phóng rộng toàn màn hình'}
+                  >
+                    {expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}
+                  </Button>
+                </div>
               </div>
-              <div className="text-right">
-                <div className={cn('text-2xl font-bold tabular-nums', formatScoreColor(detail.overallScore))}>
-                  {detail.overallScore.toFixed(1)}
-                  <span className="text-sm font-normal text-muted-foreground"> / 100</span>
-                </div>
-                <div className="text-[11px] text-muted-foreground">
-                  Độ tin cậy: {Math.round(detail.confidenceScore * 100)}%
-                </div>
-              </div>
+            ) : (
+              <DialogTitle>Đối chiếu CV gốc & Giải thích AI (Side-by-Side XAI)</DialogTitle>
+            )}
+          </DialogHeader>
+
+          {/* Body: Side-by-Side Split (LEFT = Original CV PDF/Image + Highlighted Text, RIGHT = XAI + HITL) */}
+          {detailQuery.isLoading ? (
+            <div className="grid flex-1 gap-4 p-6 lg:grid-cols-2">
+              <Skeleton className="h-full" />
+              <Skeleton className="h-full" />
+            </div>
+          ) : detailQuery.isError || !detail ? (
+            <div className="flex flex-1 items-center justify-center p-6">
+              <ErrorState
+                message={getErrorMessage(detailQuery.error, 'Không tải được chi tiết đánh giá.')}
+                onRetry={() => void detailQuery.refetch()}
+              />
             </div>
           ) : (
-            <DialogTitle>Chi tiết đánh giá ứng viên</DialogTitle>
-          )}
-        </DialogHeader>
-
-        {/* Body */}
-        {detailQuery.isLoading ? (
-          <div className="grid flex-1 gap-4 p-6 lg:grid-cols-2">
-            <Skeleton className="h-full" />
-            <Skeleton className="h-full" />
-          </div>
-        ) : detailQuery.isError || !detail ? (
-          <div className="flex flex-1 items-center justify-center p-6">
-            <ErrorState
-              message={getErrorMessage(detailQuery.error, 'Không tải được chi tiết đánh giá.')}
-              onRetry={() => void detailQuery.refetch()}
-            />
-          </div>
-        ) : (
-          <div className="grid min-h-0 flex-1 grid-rows-2 divide-y lg:grid-cols-12 lg:grid-rows-1 lg:divide-x lg:divide-y-0">
-            {/* LEFT PANE: AI Evaluation, 4-Pillar Scores, Evidence & Flags */}
-            <ScrollArea className="h-full min-h-0 lg:col-span-6">
-              <div className="space-y-5 p-6">
-                {/* Stage 1 Hard Knockout Gate */}
-                {detail.knockoutPassed ? (
-                  <Alert className="border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30">
-                    <ShieldCheck className="size-4 text-emerald-600" />
-                    <AlertTitle className="text-sm text-emerald-800 dark:text-emerald-300">
-                      Vòng 1 (Hard Knockout Gates): Đạt
-                    </AlertTitle>
-                    <AlertDescription className="text-xs text-emerald-700 dark:text-emerald-400">
-                      Ứng viên đáp ứng các điều kiện lọc cứng (kinh nghiệm, ngân sách, kỹ năng cốt lõi, timeline) và đã
-                      được chuyển sang Vòng 2 đánh giá ngữ nghĩa.
-                    </AlertDescription>
-                  </Alert>
-                ) : (
-                  <Alert variant="destructive">
-                    <ShieldAlert className="size-4" />
-                    <AlertTitle className="text-sm">Vòng 1 (Hard Knockout Gates): Không đạt (Loại cứng)</AlertTitle>
-                    <AlertDescription className="mt-1 space-y-1 text-xs">
-                      <ul className="list-disc space-y-1 pl-4">
-                        {detail.knockoutReasons.map((reason, idx) => (
-                          <li key={idx}>{reason}</li>
-                        ))}
-                      </ul>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-                {/* Timeline & Anomaly Warning Flags */}
-                {(detail.flags.anomalies.length > 0 ||
-                  detail.flags.dateOverlapDetected ||
-                  detail.flags.employmentGapDetected ||
-                  detail.flags.salaryExpectationExceeded) && (
-                  <Alert className="border-amber-200 bg-amber-50/70 dark:border-amber-900 dark:bg-amber-950/30">
-                    <AlertTriangle className="size-4 text-amber-600" />
-                    <AlertTitle className="text-sm text-amber-800 dark:text-amber-300">
-                      Cảnh báo bất thường (Timeline & Ngân sách)
-                    </AlertTitle>
-                    <AlertDescription className="mt-1 space-y-1 text-xs text-amber-800 dark:text-amber-300">
-                      <ul className="list-disc space-y-1 pl-4">
-                        {detail.flags.anomalies.map((item, idx) => (
-                          <li key={idx}>{item}</li>
-                        ))}
-                        {detail.flags.salaryExpectationExceeded && (
-                          <li>Mức lương kỳ vọng vượt trần ngân sách tối đa của JD.</li>
-                        )}
-                      </ul>
-                    </AlertDescription>
-                  </Alert>
-                )}
-
-                {/* 4-Pillar Score Breakdown */}
-                <div className="space-y-3 rounded-lg border p-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                      <Award className="size-4 text-primary" /> Bảng điểm 4 trụ cột
-                    </h3>
-                    <span className="text-[11px] text-muted-foreground">
-                      Code: {detail.deterministicScore.toFixed(1)} · AI Semantic: {detail.semanticScore.toFixed(1)}
-                    </span>
-                  </div>
-                  <div className="space-y-3">
-                    <ScoreBar
-                      label="Kỹ năng chuyên môn (Skills)"
-                      score={detail.skillScore}
-                      weight={detail.scoreBreakdown.weightsUsed.skill_weight}
-                    />
-                    <ScoreBar
-                      label="Kinh nghiệm làm việc (Experience)"
-                      score={detail.experienceScore}
-                      weight={detail.scoreBreakdown.weightsUsed.experience_weight}
-                    />
-                    <ScoreBar
-                      label="Học vấn & Chứng chỉ (Education)"
-                      score={detail.educationScore}
-                      weight={detail.scoreBreakdown.weightsUsed.education_weight}
-                    />
-                    <ScoreBar
-                      label="Độ phù hợp lĩnh vực (Domain)"
-                      score={detail.domainScore}
-                      weight={detail.scoreBreakdown.weightsUsed.domain_weight}
-                    />
-                  </div>
-                  <Separator />
-                  <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
-                    <div>
-                      Kinh nghiệm tính toán:{' '}
-                      <strong className="text-foreground">{detail.parsedCv.totalExperienceYears} năm</strong>
-                    </div>
-                    <div>
-                      Học vấn:{' '}
-                      <strong className="text-foreground">{detail.parsedCv.highestEducation || 'Chưa rõ'}</strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Skills Alignment */}
-                <div className="space-y-3 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold">Đối soát kỹ năng với JD</h3>
-                  <div className="space-y-2.5 text-xs">
-                    <div>
-                      <div className="mb-1 text-muted-foreground">Kỹ năng bắt buộc đạt được</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {detail.scoreBreakdown.matchedMandatorySkills.length > 0 ? (
-                          detail.scoreBreakdown.matchedMandatorySkills.map((s) => (
-                            <Badge
-                              key={s}
-                              variant="outline"
-                              className="border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
-                            >
-                              <CheckCircle2 className="mr-1 size-3" /> {s}
-                            </Badge>
-                          ))
-                        ) : (
-                          <span className="text-muted-foreground">Không có</span>
-                        )}
-                      </div>
-                    </div>
-
-                    {detail.scoreBreakdown.missingMandatorySkills.length > 0 && (
-                      <div>
-                        <div className="mb-1 text-muted-foreground">Kỹ năng bắt buộc còn thiếu</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {detail.scoreBreakdown.missingMandatorySkills.map((s) => (
-                            <Badge
-                              key={s}
-                              variant="outline"
-                              className="border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/50 dark:text-rose-300"
-                            >
-                              <XCircle className="mr-1 size-3" /> {s}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {detail.scoreBreakdown.matchedPreferredSkills.length > 0 && (
-                      <div>
-                        <div className="mb-1 text-muted-foreground">Kỹ năng ưu tiên / điểm cộng</div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {detail.scoreBreakdown.matchedPreferredSkills.map((s) => (
-                            <Badge key={s} variant="secondary">
-                              {s}
-                            </Badge>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* AI Rationale */}
-                <div className="space-y-2 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold">Lý giải đánh giá (AI Rationale)</h3>
-                  <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
-                    {detail.aiRationale || 'Chưa có lý giải.'}
-                  </p>
-                </div>
-
-                {/* Verbatim Evidence Quotes */}
-                {detail.scoreBreakdown.evidenceQuotes.length > 0 && (
-                  <div className="space-y-2 rounded-lg border p-4">
-                    <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                      <Quote className="size-4 text-primary" /> Dẫn chứng nguyên văn từ CV
-                    </h3>
-                    <div className="space-y-2">
-                      {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => (
-                        <blockquote
-                          key={idx}
-                          className="border-l-2 border-primary/50 bg-muted/30 py-1.5 pl-3 pr-2 text-xs italic text-foreground"
-                        >
-                          "{quote}"
-                        </blockquote>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {/* Candidate PII (Unlocked when shortlisted) */}
-                {detail.candidatePii && (
-                  <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-900 dark:bg-emerald-950/20">
-                    <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
-                      <UserCheck className="size-4" /> Thông tin liên hệ (Đã mở khoá sau Shortlist)
-                    </h3>
-                    <dl className="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
-                      <div>
-                        <dt className="text-muted-foreground">Họ tên</dt>
-                        <dd className="font-medium">{detail.candidatePii.fullName}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-muted-foreground">Email</dt>
-                        <dd className="font-medium">{detail.candidatePii.email}</dd>
-                      </div>
-                      {detail.candidatePii.phone && (
-                        <div>
-                          <dt className="text-muted-foreground">Điện thoại</dt>
-                          <dd className="font-medium">{detail.candidatePii.phone}</dd>
-                        </div>
-                      )}
-                      {detail.candidatePii.address && (
-                        <div>
-                          <dt className="text-muted-foreground">Địa chỉ</dt>
-                          <dd className="font-medium">{detail.candidatePii.address}</dd>
-                        </div>
-                      )}
-                    </dl>
-                  </div>
-                )}
-              </div>
-            </ScrollArea>
-
-            {/* RIGHT PANE: Original CV Viewer (Pre-signed URL) + HITL Review Bar */}
-            <div className="flex min-h-0 flex-col lg:col-span-6">
-              <Tabs
-                value={rightTab}
-                onValueChange={(v) => setRightTab(v as 'original' | 'anonymized')}
-                className="flex min-h-0 flex-1 flex-col"
-              >
-                <div className="flex items-center justify-between border-b px-4 py-2.5">
-                  <TabsList className="h-8">
-                    <TabsTrigger value="original" className="text-xs">
-                      <FileText className="mr-1 size-3.5" /> CV gốc (MinIO/S3)
-                    </TabsTrigger>
-                    <TabsTrigger value="anonymized" className="text-xs">
-                      Văn bản ẩn danh
-                    </TabsTrigger>
-                  </TabsList>
-
-                  {originalFileQuery.data?.downloadUrl && (
-                    <Button variant="outline" size="sm" className="h-8 text-xs" asChild>
-                      <a href={originalFileQuery.data.downloadUrl} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink className="mr-1 size-3.5" /> Mở tab mới
-                      </a>
-                    </Button>
-                  )}
-                </div>
-
-                <TabsContent value="original" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 p-4">
-                  {detail.attachments.length > 0 && (
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 p-2">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant={activeS3Key === null ? 'default' : 'outline'}
-                        className="h-7 px-2.5 text-xs"
-                        onClick={() => handleSelectFileKey(null)}
-                      >
-                        <FileText className="mr-1 size-3" /> CV chính
-                      </Button>
-                      {detail.attachments.map((att) => (
-                        <Button
-                          key={att.s3Key}
-                          type="button"
-                          size="sm"
-                          variant={activeS3Key === att.s3Key ? 'default' : 'outline'}
-                          className="h-7 max-w-[220px] px-2.5 text-xs"
-                          onClick={() => handleSelectFileKey(att.s3Key)}
-                          title={`${att.fileName} (Ghép: ${att.matchMethod} · ${Math.round(att.matchConfidence * 100)}%)`}
-                        >
-                          <Award className="mr-1 size-3 shrink-0" />
-                          <span className="truncate">{att.fileName}</span>
-                        </Button>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="min-h-0 flex-1">
-                    {originalFileQuery.isLoading ? (
-                      <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
-                        <Spinner className="size-6" />
-                        <span>Đang lấy Pre-signed URL từ Object Storage...</span>
-                      </div>
-                    ) : originalFileQuery.isError ? (
-                      <div className="flex h-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed p-6 text-center">
-                        <AlertTriangle className="size-8 text-amber-500" />
-                        <div className="space-y-1">
-                          <p className="text-sm font-medium">Không tải được file gốc từ Object Storage</p>
-                          <p className="text-xs text-muted-foreground">
-                            {getErrorMessage(originalFileQuery.error, 'Kiểm tra kết nối Object Storage hoặc xem tab Văn bản ẩn danh.')}
-                          </p>
-                        </div>
-                        <Button variant="outline" size="sm" onClick={() => setRightTab('anonymized')}>
-                          Xem văn bản ẩn danh
-                        </Button>
-                      </div>
-                    ) : originalFileQuery.data ? (
-                      isPdf ? (
-                        <iframe
-                          title={originalFileQuery.data.fileName}
-                          src={originalFileQuery.data.downloadUrl}
-                          className="h-full w-full rounded-md border bg-white"
-                        />
-                      ) : (
-                        <div className="flex h-full flex-col items-center justify-center gap-4 rounded-lg border border-dashed p-6 text-center">
-                          <FileText className="size-10 text-primary" />
-                          <div className="space-y-1">
-                            <p className="text-sm font-medium">{originalFileQuery.data.fileName}</p>
-                            <p className="text-xs text-muted-foreground">
-                              Trình duyệt không hỗ trợ xem trực tiếp định dạng {originalFileQuery.data.mimeType}. Bạn có
-                              thể tải file gốc xuống hoặc xem nội dung ở tab Văn bản ẩn danh.
-                            </p>
-                          </div>
-                          <div className="flex gap-2">
-                            <Button size="sm" asChild>
-                              <a href={originalFileQuery.data.downloadUrl} target="_blank" rel="noopener noreferrer">
-                                <Download className="mr-1.5 size-4" /> Tải file gốc
-                              </a>
-                            </Button>
-                            <Button variant="outline" size="sm" onClick={() => setRightTab('anonymized')}>
-                              Xem văn bản ẩn danh
-                            </Button>
-                          </div>
-                        </div>
-                      )
-                    ) : (
-                      <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                        Không có đường dẫn file gốc.
-                      </div>
-                    )}
-                  </div>
-                </TabsContent>
-
-                <TabsContent value="anonymized" className="mt-0 min-h-0 flex-1 overflow-hidden p-4">
-                  <ScrollArea className="h-full rounded-md border bg-muted/20 p-4">
-                    <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
-                      {detail.anonymizedText || 'Không có dữ liệu văn bản.'}
-                    </pre>
-                  </ScrollArea>
-                </TabsContent>
-              </Tabs>
-
-              {/* Sticky HITL Recruiter Review Bar */}
-              <div className="shrink-0 space-y-3 border-t bg-muted/20 p-4">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="reviewer-notes" className="text-xs font-semibold">
-                    Đánh giá thủ công (Human-in-the-Loop)
-                  </Label>
-                  {detail.reviewedAt && (
-                    <span className="text-[11px] text-muted-foreground">
-                      Duyệt lần cuối: {formatDateTime(detail.reviewedAt)}
-                    </span>
-                  )}
-                </div>
-                <Textarea
-                  id="reviewer-notes"
-                  rows={2}
-                  placeholder="Ghi chú của Recruiter về ứng viên (VD: Phù hợp văn hoá đội ngũ, mời phỏng vấn vòng 1)..."
-                  value={notes}
-                  onChange={(e) => handleNotesChange(e.target.value)}
-                  disabled={disabled || toggleMutation.isPending}
-                  className="bg-background text-xs"
+            <div className="grid min-h-0 flex-1 grid-rows-2 divide-y lg:grid-cols-12 lg:grid-rows-1 lg:divide-x lg:divide-y-0">
+              {/* LEFT PANE (US-16): Original CV (PDF / Image) & Highlighted Evidence Text */}
+              <div className="flex min-h-0 flex-col lg:col-span-6">
+                <CvDocumentPane
+                  campaignId={campaignId}
+                  detail={detail}
+                  open={open}
+                  activeTab={leftTab}
+                  onTabChange={setLeftTab}
+                  activeQuote={activeQuote}
+                  onClearActiveQuote={() => setActiveQuote(null)}
                 />
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  {detail.isShortlisted ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={disabled || toggleMutation.isPending}
-                        onClick={() => handleReviewAction(false)}
-                      >
-                        Gỡ khỏi Shortlist
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={disabled || toggleMutation.isPending}
-                        onClick={() => handleReviewAction(true)}
-                      >
-                        {toggleMutation.isPending && <Spinner className="size-3.5" />}
-                        Lưu ghi chú
-                      </Button>
-                    </>
-                  ) : (
+              </div>
+
+              {/* RIGHT PANE (US-16, US-17, US-18): XAI Explanation, Draft Override, Final HITL Gate & Audit Trail */}
+              <div className="flex min-h-0 flex-col lg:col-span-6">
+                <Tabs
+                  value={rightTab}
+                  onValueChange={(v) => setRightTab(v as 'xai' | 'hitl' | 'history')}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <div className="shrink-0 border-b px-4 py-2.5">
+                    <TabsList className="h-8">
+                      <TabsTrigger value="xai" className="text-xs">
+                        <Sparkles className="mr-1 size-3.5" /> Giải thích AI (XAI)
+                      </TabsTrigger>
+                      <TabsTrigger value="hitl" className="text-xs">
+                        <ShieldCheck className="mr-1 size-3.5" /> Sơ duyệt & Phê duyệt
+                        {detail.hasPendingOverride && (
+                          <Badge variant="secondary" className="ml-1.5 h-4 px-1 text-[10px]">
+                            1
+                          </Badge>
+                        )}
+                      </TabsTrigger>
+                      <TabsTrigger value="history" className="text-xs">
+                        <History className="mr-1 size-3.5" /> Lịch sử ({detail.hitlHistory.length})
+                      </TabsTrigger>
+                    </TabsList>
+                  </div>
+
+                  <TabsContent value="xai" className="mt-0 min-h-0 flex-1 overflow-hidden">
+                    <ScrollArea className="h-full">
+                      <div className="p-5">
+                        <XaiAnalysisPane
+                          detail={detail}
+                          activeQuote={activeQuote}
+                          onSelectQuote={handleSelectQuote}
+                          canRevealPiiManually={canCheck}
+                          piiRevealRequested={manualPiiReveal}
+                          onRequestRevealPii={() => setManualPiiReveal(true)}
+                        />
+                      </div>
+                    </ScrollArea>
+                  </TabsContent>
+
+                  <TabsContent value="hitl" className="mt-0 min-h-0 flex-1 overflow-hidden">
+                    <ScrollArea className="h-full">
+                      <div className="space-y-5 p-5">
+                        {/* US-18: HR Manager Checker Gate Panel (hiển thị trước nếu là Checker) */}
+                        {canCheck && (
+                          <HitlFinalGatePanel
+                            campaignId={campaignId}
+                            detail={detail}
+                            canCheck={canCheck}
+                            disabled={disabled}
+                          />
+                        )}
+
+                        {/* US-17: Recruiter Draft Override Form */}
+                        <DraftOverrideForm campaignId={campaignId} detail={detail} disabled={disabled} />
+
+                        {/* Recruiter cũng thấy trạng thái Final Gate ở dạng chỉ đọc */}
+                        {!canCheck && (
+                          <HitlFinalGatePanel
+                            campaignId={campaignId}
+                            detail={detail}
+                            canCheck={false}
+                            disabled={disabled}
+                          />
+                        )}
+                      </div>
+                    </ScrollArea>
+                  </TabsContent>
+
+                  <TabsContent value="history" className="mt-0 min-h-0 flex-1 overflow-hidden">
+                    <ScrollArea className="h-full">
+                      <div className="p-5">
+                        <HitlHistoryTimeline items={detail.hitlHistory} />
+                      </div>
+                    </ScrollArea>
+                  </TabsContent>
+                </Tabs>
+
+                {/* Sticky Quick Maker-Checker Action Bar */}
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t bg-muted/20 px-4 py-3">
+                  <div className="text-xs text-muted-foreground">
+                    {canCheck ? 'Vai trò: HR Manager (Checker)' : 'Vai trò: Recruiter (Maker)'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
+                      type="button"
                       size="sm"
-                      className="bg-emerald-600 text-white hover:bg-emerald-700"
-                      disabled={disabled || toggleMutation.isPending}
-                      onClick={() => handleReviewAction(true)}
+                      variant="outline"
+                      disabled={!canMakerPropose || proposeMutation.isPending}
+                      onClick={() => setProposeAction('PROPOSE_REJECT')}
                     >
-                      {toggleMutation.isPending && <Spinner className="size-3.5" />}
-                      <Star className="mr-1.5 size-3.5" /> Đưa vào Shortlist
+                      <ThumbsDown className="mr-1.5 size-3.5 text-orange-600" /> Đề xuất Loại
                     </Button>
-                  )}
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={canCheck ? 'outline' : 'default'}
+                      disabled={!canMakerPropose || proposeMutation.isPending}
+                      onClick={() => setProposeAction('PROPOSE_SHORTLIST')}
+                    >
+                      <Send className="mr-1.5 size-3.5" /> Đề xuất Shortlist
+                    </Button>
+                    {canCheck && rightTab !== 'hitl' && (
+                      <Button type="button" size="sm" onClick={() => setRightTab('hitl')}>
+                        <ShieldCheck className="mr-1.5 size-3.5" /> Mở Cổng Phê duyệt
+                      </Button>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <ProposeReviewDialog
+        open={proposeAction !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) setProposeAction(null)
+        }}
+        action={proposeAction ?? 'PROPOSE_SHORTLIST'}
+        targetLabel={detail ? detail.maskedCode : ''}
+        isPending={proposeMutation.isPending}
+        onSubmitAction={handleSubmitPropose}
+      />
+    </>
   )
 }
