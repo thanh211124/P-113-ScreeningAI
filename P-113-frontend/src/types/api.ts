@@ -348,6 +348,8 @@ export interface ScoreBreakdown {
   missingMandatorySkills: string[]
   matchedPreferredSkills: string[]
   evidenceQuotes: string[]
+  verifiedEvidenceQuotes?: string[]
+  unverifiedEvidenceQuotes?: string[]
   scoreOverridden?: boolean
   originalAiScores?: PillarScores | null
 }
@@ -407,12 +409,23 @@ export interface ScreeningSummary {
   warningFlags: string[]
   attachmentCount: number
   hitlStatus: HITLStatus
+  hitlVersion?: number
   hasPendingOverride: boolean
   proposedScore?: number | null
   isScoreOverridden: boolean
   proposedByName?: string | null
+  proposalReason?: string | null
   finalDecidedByName?: string | null
+  finalReason?: string | null
   returnedFeedback?: string | null
+  currentTitle?: string | null
+  totalExperienceYears: number
+  highestEducation?: string | null
+  matchedMandatorySkills: string[]
+  missingMandatorySkills: string[]
+  matchedPreferredSkills: string[]
+  evidenceQuoteCount: number
+  candidatePii?: CandidatePII | null
   createdAt: string
   updatedAt: string
 }
@@ -435,7 +448,6 @@ export interface ScreeningDetail extends ScreeningSummary {
   draftOverride?: DraftOverride | null
   finalDecision?: HITLFinalDecision | null
   hitlHistory: HITLReviewItem[]
-  candidatePii?: CandidatePII | null
 }
 
 export interface ScreeningList {
@@ -451,11 +463,56 @@ export interface ScreeningList {
   pendingReviewCount: number
   proposedShortlistCount: number
   proposedRejectCount: number
+  awaitingCheckerCount: number
   pendingOverrideCount: number
   finalShortlistedCount: number
   finalRejectedCount: number
   returnedCount: number
   anomalyCount: number
+}
+
+export interface InterviewFocusPoint {
+  kind: 'missing_skill' | 'anomaly' | 'strength_probe'
+  topic: string
+  detail: string
+}
+
+export interface PassedCVCandidate {
+  screeningId: string
+  candidateId: string
+  resumeId: string
+  rankPosition?: number | null
+  maskedCode: string
+  candidatePii: CandidatePII
+  overallScore: number
+  skillScore: number
+  experienceScore: number
+  educationScore: number
+  domainScore: number
+  verdict: AIVerdict
+  isScoreOverridden: boolean
+  currentTitle?: string | null
+  totalExperienceYears: number
+  highestEducation?: string | null
+  matchedMandatorySkills: string[]
+  missingMandatorySkills: string[]
+  matchedPreferredSkills: string[]
+  warningFlags: string[]
+  anomalies: string[]
+  evidenceQuotes: string[]
+  aiRationale: string
+  finalDecidedByName?: string | null
+  finalReason?: string | null
+  interviewFocusPoints: InterviewFocusPoint[]
+}
+
+export interface PassedCVList {
+  jobId: string
+  jobCode: string
+  jobTitle: string
+  totalScreened: number
+  passedCount: number
+  items: PassedCVCandidate[]
 }
 
 export interface ScreeningListParams {
@@ -480,6 +537,7 @@ export interface ScreeningListParams {
 export interface ProposeReviewInput {
   action: ProposeAction
   reason?: string
+  expectedVersion?: number
 }
 
 export interface BulkProposeInput {
@@ -494,16 +552,19 @@ export interface DraftOverrideInput {
   educationScore: number
   domainScore: number
   reason: string
+  expectedVersion?: number
 }
 
 export interface OverrideDecisionInput {
   decision: OverrideDecision
   notes?: string
+  expectedVersion?: number
 }
 
 export interface FinalDecisionInput {
   decision: FinalGateDecision
   reason?: string
+  expectedVersion?: number
 }
 
 export interface BulkFinalDecisionInput {

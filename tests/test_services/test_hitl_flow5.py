@@ -11,12 +11,25 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from src.api.screenings import _compute_kpi_stats, _filter_and_sort_screenings, _guess_mime, _to_summary
+from src.api.screenings import (
+    _build_interview_focus_points,
+    _compute_kpi_stats,
+    _filter_and_sort_screenings,
+    _guess_mime,
+    _to_detail,
+    _to_summary,
+)
 from src.main import app
 from src.models.hitl import AuditLog, HITLReview
 from src.models.screening import AIVerdict, ScreeningStage
 from src.models.user import UserRole
-from src.services.export_service import build_export_rows, render_csv_bytes, render_xlsx_bytes
+from src.services.cv_parser import parse_cv_text
+from src.services.export_service import (
+    build_export_rows,
+    render_csv_bytes,
+    render_xlsx_bytes,
+    sanitize_spreadsheet_cell,
+)
 from src.services.hitl_service import (
     FinalGateDecision,
     HITLError,
@@ -31,11 +44,13 @@ from src.services.hitl_service import (
     can_reveal_pii,
     compute_warning_flags,
     derive_hitl_status,
+    get_hitl_version,
     has_pending_override,
     is_score_overridden,
     mask_filename,
     withdraw_draft_override,
 )
+from src.services.screening_service import verify_evidence_quotes
 
 
 class FakeDB:
@@ -317,11 +332,12 @@ async def test_maker_checker_full_lifecycle_propose_override_and_final_gate():
     assert screening.is_shortlisted is False
     assert can_reveal_pii(screening, recruiter) is False
 
-    # Đảm bảo đã ghi đầy đủ HITLReview và AuditLog
+    # Đảm bảo đã ghi đầy đủ HITLReview và AuditLog (bao gồm cả AuditLog mở khoá PII khi FINAL_SHORTLISTED)
     reviews = [x for x in db.added if isinstance(x, HITLReview)]
     audits = [x for x in db.added if isinstance(x, AuditLog)]
     assert len(reviews) == 5
-    assert len(audits) == 5
+    assert len(audits) == 6
+    assert any(a.action == "PII_DE_ANONYMIZED" for a in audits)
 
 
 @pytest.mark.asyncio
@@ -540,4 +556,307 @@ async def test_withdraw_draft_override_permissions_and_cleanup():
     await withdraw_draft_override(db, screening=screening, actor=recruiter_owner)
     assert has_pending_override(screening) is False
     assert "pending_override" not in compute_warning_flags(screening)
+
+
+def test_summary_pii_only_unlocked_for_final_shortlisted_when_not_blind():
+    s_final = _make_screening(
+        masked_code="CAND-FIN1",
+        full_name="Phạm Minh Quân",
+        email="quan.pham@example.com",
+        flags_extra={
+            "hitl_status": HITLStatus.FINAL_SHORTLISTED.value,
+            "proposal": {"action": "PROPOSE_SHORTLIST", "proposed_by_name": "Recruiter A", "reason": "Rất phù hợp JD"},
+            "final_decision": {"decision": "FINAL_SHORTLISTED", "decided_by_name": "HR B", "reason": "Mời phỏng vấn"},
+        },
+    )
+    s_final.is_shortlisted = True
+
+    s_pending = _make_screening(
+        masked_code="CAND-PEN1",
+        full_name="Trần Bảo Ngọc",
+        email="ngoc.tran@example.com",
+        flags_extra={"hitl_status": HITLStatus.PROPOSED_SHORTLIST.value},
+    )
+
+    # Blind mode bật -> tuyệt đối ẩn PII kể cả hồ sơ đã chốt
+    final_blind = _to_summary(s_final, blind_mode=True)
+    assert final_blind.candidate_pii is None
+    assert final_blind.proposal_reason == "Rất phù hợp JD"
+    assert final_blind.final_reason == "Mời phỏng vấn"
+
+    # Blind mode tắt -> chỉ trả PII cho FINAL_SHORTLISTED, hồ sơ chưa chốt vẫn None
+    final_open = _to_summary(s_final, blind_mode=False)
+    assert final_open.candidate_pii is not None
+    assert final_open.candidate_pii.full_name == "Phạm Minh Quân"
+    assert final_open.candidate_pii.email == "quan.pham@example.com"
+
+    pending_open = _to_summary(s_pending, blind_mode=False)
+    assert pending_open.candidate_pii is None
+
+    # Tìm theo tên/email chỉ khớp với hồ sơ FINAL_SHORTLISTED khi blind_mode=False
+    assert _filter_and_sort_screenings([s_final, s_pending], q="Minh Quân", blind_mode=True) == []
+    assert [r.masked_code for r in _filter_and_sort_screenings([s_final, s_pending], q="Minh Quân", blind_mode=False)] == [
+        "CAND-FIN1"
+    ]
+    assert _filter_and_sort_screenings([s_final, s_pending], q="ngoc.tran", blind_mode=False) == []
+
+
+def test_blind_mode_blocks_pii_for_unreviewed_auto_shortlist_and_builds_interview_focus():
+    recruiter = _make_user(UserRole.RECRUITER)
+    # Hồ sơ mới upload có is_shortlisted=True do auto_shortlist nhưng CHƯA có HR duyệt -> PII phải khóa
+    s_auto_only = _make_screening(masked_code="CAND-AUTO1", full_name="Lê Minh Tâm")
+    s_auto_only.is_shortlisted = True
+    s_auto_only.reviewed_by_id = None
+    assert derive_hitl_status(s_auto_only) == HITLStatus.PENDING_REVIEW
+    assert can_reveal_pii(s_auto_only, recruiter) is False
+
+    # Export khi blind_mode=False cũng tuyệt đối không lộ PII cho hồ sơ chưa chốt FINAL_SHORTLISTED
+    _, rows_full = build_export_rows([s_auto_only], blind_mode=False)
+    assert "Lê Minh Tâm" not in str(rows_full)
+    assert "[ẨN DANH]" in str(rows_full)
+
+    # awaiting_checker_count phải tính cả hồ sơ pending_review đang có pending_override
+    s_ov_only = _make_screening(
+        masked_code="CAND-OV1",
+        flags_extra={
+            "hitl_status": HITLStatus.PENDING_REVIEW.value,
+            "draft_override": {"status": "pending", "proposed_scores": {"overall_score": 86.0}},
+        },
+    )
+    stats = _compute_kpi_stats([s_auto_only, s_ov_only])
+    assert stats["awaiting_checker_count"] == 1
+    assert stats["pending_override_count"] == 1
+
+    # Route /passed-cv đăng ký sẵn & _build_interview_focus_points sinh trọng tâm chuẩn bị câu hỏi phỏng vấn
+    paths = set(app.openapi()["paths"].keys())
+    assert "/api/campaigns/{target_id}/screenings/passed-cv" in paths
+
+    s_passed = _make_screening(
+        masked_code="CAND-PASS1",
+        flags_extra={
+            "hitl_status": HITLStatus.FINAL_SHORTLISTED.value,
+            "date_overlap_detected": True,
+            "date_overlap_months": 4,
+        },
+    )
+    s_passed.score_breakdown["matched_mandatory_skills"] = ["Python", "FastAPI", "PostgreSQL"]
+    s_passed.score_breakdown["missing_mandatory_skills"] = ["Kubernetes"]
+    focus = _build_interview_focus_points(s_passed)
+    kinds = [p.kind for p in focus]
+    topics = [p.topic for p in focus]
+    assert "missing_skill" in kinds and "Kubernetes" in topics
+    assert "anomaly" in kinds
+    assert "strength_probe" in kinds and "Python" in topics
+
+
+def test_csv_and_xlsx_formula_injection_sanitization():
+    """FIX-04: Chống CSV / Excel Formula Injection (CWE-1236) với các tiền tố =, +, -, @, tab."""
+    assert sanitize_spreadsheet_cell("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"
+    assert sanitize_spreadsheet_cell("+HYPERLINK(\"http://evil.com\")") == "'+HYPERLINK(\"http://evil.com\")"
+    assert sanitize_spreadsheet_cell("-1+1") == "'-1+1"
+    assert sanitize_spreadsheet_cell("@SUM(A1:A2)") == "'@SUM(A1:A2)"
+    assert sanitize_spreadsheet_cell("  =1+1") == "'  =1+1"
+    assert sanitize_spreadsheet_cell("Senior Python Engineer") == "Senior Python Engineer"
+
+    s_malicious = _make_screening(
+        masked_code="CAND-INJ1",
+        full_name="=CMD|' /C calc'!A0",
+        email="+evil@example.com",
+        flags_extra={"hitl_status": HITLStatus.FINAL_SHORTLISTED.value},
+    )
+    s_malicious.is_shortlisted = True
+    s_malicious.reviewer_notes = "@SUM(1+1)"
+
+    headers, rows = build_export_rows([s_malicious], blind_mode=False)
+    csv_text = render_csv_bytes(headers, rows).decode("utf-8-sig")
+    assert "'=CMD|" in csv_text
+    assert "'+evil@example.com" in csv_text
+    assert "'@SUM(1+1)" in csv_text
+
+
+@pytest.mark.asyncio
+async def test_separation_of_duties_concurrency_and_state_machine_guards():
+    """FIX-06, FIX-07, FIX-09: Chặn tự duyệt (Maker == Checker), kiểm tra optimistic lock, state machine & verdict update."""
+    manager_a = _make_user(UserRole.HR_MANAGER, "Manager A")
+    manager_b = _make_user(UserRole.HR_MANAGER, "Manager B")
+    recruiter = _make_user(UserRole.RECRUITER, "Recruiter Maker")
+    screening = _make_screening(overall_score=62.0, skill_score=60.0, verdict=AIVerdict.NOT_FIT)
+    screening.stage = ScreeningStage.REJECTED
+    db = FakeDB([screening])
+
+    # 1. Không thể RETURN_TO_PENDING khi đang ở PENDING_REVIEW
+    with pytest.raises(HITLError) as exc_info:
+        await apply_final_gate_decision(
+            db,
+            screening=screening,
+            checker=manager_a,
+            decision=FinalGateDecision.RETURN_TO_PENDING,
+            reason="Trả lại vô nghĩa khi chưa ai sơ duyệt.",
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "INVALID_HITL_TRANSITION"
+
+    # 2. Không thể gửi Draft Override giữ nguyên 100% điểm cũ
+    with pytest.raises(HITLError) as exc_info:
+        await apply_draft_override(
+            db,
+            screening=screening,
+            actor=recruiter,
+            skill_score=screening.skill_score,
+            experience_score=screening.experience_score,
+            education_score=screening.education_score,
+            domain_score=screening.domain_score,
+            reason="Điểm không thay đổi gì cả.",
+        )
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.code == "OVERRIDE_SCORES_UNCHANGED"
+
+    # 3. Manager A tự gửi Draft Override -> Manager A không được tự duyệt đề xuất của chính mình (403)
+    await apply_draft_override(
+        db,
+        screening=screening,
+        actor=manager_a,
+        skill_score=95.0,
+        experience_score=85.0,
+        education_score=82.0,
+        domain_score=80.0,
+        reason="Bổ sung điểm kỹ năng và kinh nghiệm sau khi kiểm tra dự án.",
+    )
+    with pytest.raises(HITLError) as exc_info:
+        await apply_override_decision(
+            db,
+            screening=screening,
+            checker=manager_a,
+            decision=OverrideDecision.APPROVE,
+        )
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.code == "SELF_APPROVAL_FORBIDDEN"
+
+    # 4. Optimistic Concurrency Check: gửi sai expected_version -> 409 CONCURRENT_MODIFICATION_CONFLICT
+    current_ver = get_hitl_version(screening)
+    assert current_ver == 1
+    with pytest.raises(HITLError) as exc_info:
+        await apply_override_decision(
+            db,
+            screening=screening,
+            checker=manager_b,
+            decision=OverrideDecision.APPROVE,
+            expected_version=0,
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "CONCURRENT_MODIFICATION_CONFLICT"
+
+    # 5. Manager B (Checker != Maker) duyệt với đúng expected_version -> điểm tăng lên 87.8 và verdict tự động lên STRONG_MATCH
+    await apply_override_decision(
+        db,
+        screening=screening,
+        checker=manager_b,
+        decision=OverrideDecision.APPROVE,
+        expected_version=current_ver,
+    )
+    assert screening.overall_score == 87.8
+    assert screening.ai_verdict == AIVerdict.STRONG_MATCH
+
+    # 6. AuditLog trong apply_propose_review phải ghi đúng prev_stage trước khi mutate sang SCREENED
+    screening.stage = ScreeningStage.NEW
+    await apply_propose_review(
+        db,
+        screening=screening,
+        actor=recruiter,
+        action=ProposeAction.PROPOSE_SHORTLIST,
+        reason="Đề xuất đưa vào danh sách phỏng vấn.",
+    )
+    propose_audits = [x for x in db.added if isinstance(x, AuditLog) and x.action == "PROPOSE_SHORTLIST"]
+    assert len(propose_audits) == 1
+    assert propose_audits[0].old_values["stage"] == "new"
+    assert propose_audits[0].new_values["stage"] == "screened"
+
+    # 7. Gửi trùng cùng một đề xuất (Idempotency guard) -> 409 DUPLICATE_PROPOSAL
+    with pytest.raises(HITLError) as exc_info:
+        await apply_propose_review(
+            db,
+            screening=screening,
+            actor=recruiter,
+            action=ProposeAction.PROPOSE_SHORTLIST,
+            reason="Đề xuất đưa vào danh sách phỏng vấn.",
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "DUPLICATE_PROPOSAL"
+
+
+def test_detail_masks_s3_key_and_attachments_in_blind_mode_and_verifies_quotes():
+    """FIX-05 & OPT-02: _to_detail ẩn s3_key + tên file chứng chỉ ở Blind Mode và hậu kiểm trích dẫn AI."""
+    s = _make_screening(masked_code="CAND-SEC1", full_name="Đặng Thu Thảo")
+    s.deterministic_score = 80.0
+    s.semantic_score = 82.0
+    s.confidence_score = 0.9
+    s.ai_rationale = "Ứng viên phù hợp."
+    s.resume.s3_key = "campaigns/111/abcdef_CV_Dang_Thu_Thao.pdf"
+    s.resume.anonymized_text = "Kinh nghiệm 4 năm phát triển hệ thống với Python, FastAPI và PostgreSQL."
+    s.resume.parsed_data = {"skills": ["Python", "FastAPI"], "total_experience_years": 4.0}
+    s.resume.attachments = [
+        {
+            "id": "att-uuid-1",
+            "fileName": "Chung_Chi_AWS_Dang_Thu_Thao.pdf",
+            "s3Key": "campaigns/111/999_Chung_Chi_AWS_Dang_Thu_Thao.pdf",
+            "fileSize": 1024,
+            "mimeType": "application/pdf",
+            "matchMethod": "pii_name",
+            "matchConfidence": 0.92,
+        }
+    ]
+    s.score_breakdown["evidence_quotes"] = [
+        "phát triển hệ thống với Python, FastAPI và PostgreSQL",
+        "Đoạn trích dẫn do LLM tự suy diễn không có trong CV",
+    ]
+
+    blind_detail = _to_detail(s, reveal_pii=False)
+    assert blind_detail.s3_key == "primary"
+    assert "Thao" not in (blind_detail.s3_key or "")
+    assert len(blind_detail.attachments) == 1
+    assert blind_detail.attachments[0].file_name == "CV_CAND-SEC1_ATT1.pdf"
+    assert blind_detail.attachments[0].s3_key == "att:0"
+    assert "Thao" not in blind_detail.attachments[0].file_name
+    assert blind_detail.score_breakdown.verified_evidence_quotes == [
+        "phát triển hệ thống với Python, FastAPI và PostgreSQL"
+    ]
+    assert blind_detail.score_breakdown.unverified_evidence_quotes == [
+        "Đoạn trích dẫn do LLM tự suy diễn không có trong CV"
+    ]
+
+    open_detail = _to_detail(s, reveal_pii=True)
+    assert open_detail.s3_key == "campaigns/111/abcdef_CV_Dang_Thu_Thao.pdf"
+    assert open_detail.attachments[0].file_name == "Chung_Chi_AWS_Dang_Thu_Thao.pdf"
+
+
+def test_enhanced_pii_anonymization_masks_gender_age_and_unaccented_name():
+    """FIX-10: _anonymize_text che cả giới tính, tuổi, ngày sinh và họ tên viết không dấu ở cuối CV."""
+    cv_text = """
+    Họ và tên: Nguyễn Văn Bình
+    Giới tính: Nam
+    Ngày sinh: 15/08/1998
+    Tuổi: 28
+    Email: binh.nv@example.com
+    SĐT: 0911222333
+    Địa chỉ: 123 Lê Lợi, Quận 1, TP.HCM
+
+    Kinh nghiệm làm việc:
+    - 01/2021 - 12/2024: Backend Engineer Python FastAPI PostgreSQL.
+    Chứng chỉ: AWS Certified Developer cấp cho NGUYEN VAN BINH.
+    """
+    parsed = parse_cv_text(cv_text)
+    assert "Nguyễn Văn Bình" not in parsed.anonymized_text
+    assert "NGUYEN VAN BINH" not in parsed.anonymized_text
+    assert "[GENDER]" in parsed.anonymized_text
+    assert "[DOB]" in parsed.anonymized_text
+    assert "[AGE]" in parsed.anonymized_text
+    assert "[ADDRESS]" in parsed.anonymized_text
+
+    verified, unverified = verify_evidence_quotes(
+        ["Backend Engineer Python FastAPI PostgreSQL", "Câu không tồn tại trong CV"],
+        parsed.anonymized_text,
+    )
+    assert len(verified) == 1
+    assert len(unverified) == 1
+
 

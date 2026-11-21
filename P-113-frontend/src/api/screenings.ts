@@ -12,6 +12,7 @@ import type {
   HITLReviewItem,
   OriginalFileResponse,
   OverrideDecisionInput,
+  PassedCVList,
   ProposeReviewInput,
   ScreeningDetail,
   ScreeningList,
@@ -56,6 +57,12 @@ export async function uploadResumesBatch(
 /** GET /api/campaigns/{campaignId}/screenings */
 export async function getScreenings(campaignId: string, params: ScreeningListParams): Promise<ScreeningList> {
   const res = await api.get<ScreeningList>(`/campaigns/${campaignId}/screenings`, { params })
+  return res.data
+}
+
+/** GET /api/campaigns/{campaignId}/screenings/passed-cv — Danh sách ứng viên Pass vòng CV chuẩn bị sinh câu hỏi phỏng vấn */
+export async function getPassedCVCandidates(campaignId: string): Promise<PassedCVList> {
+  const res = await api.get<PassedCVList>(`/campaigns/${campaignId}/screenings/passed-cv`)
   return res.data
 }
 

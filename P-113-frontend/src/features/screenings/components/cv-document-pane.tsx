@@ -4,12 +4,13 @@ import {
   Award,
   Download,
   ExternalLink,
-  EyeOff,
   FileText,
   Highlighter,
   Image as ImageIcon,
+  Lock,
   RotateCw,
   Search,
+  ShieldCheck,
   X,
   ZoomIn,
   ZoomOut,
@@ -30,6 +31,8 @@ interface CvDocumentPaneProps {
   detail: ScreeningDetail
   open: boolean
   blindMode?: boolean
+  canCheck?: boolean
+  canViewOriginal?: boolean
   activeTab: 'original' | 'anonymized'
   onTabChange: (tab: 'original' | 'anonymized') => void
   activeQuote: string | null
@@ -139,6 +142,8 @@ export default function CvDocumentPane({
   detail,
   open,
   blindMode = true,
+  canCheck = false,
+  canViewOriginal = false,
   activeTab,
   onTabChange,
   activeQuote,
@@ -150,11 +155,12 @@ export default function CvDocumentPane({
   const [cvSearch, setCvSearch] = useState('')
   const activeMarkRef = useRef<HTMLElement | null>(null)
 
+  const effectiveTab: 'original' | 'anonymized' = canViewOriginal ? activeTab : 'anonymized'
   const activeS3Key = selectedFileKeyByScreening[detail.id] ?? null
   const originalFileQuery = useOriginalResumeFile(
     campaignId,
-    open ? detail.id : null,
-    open && activeTab === 'original' && Boolean(detail.s3Key),
+    open && canViewOriginal ? detail.id : null,
+    open && canViewOriginal && effectiveTab === 'original' && Boolean(detail.s3Key),
     activeS3Key,
   )
 
@@ -177,10 +183,10 @@ export default function CvDocumentPane({
   )
 
   useEffect(() => {
-    if (activeTab === 'anonymized' && activeQuote && activeMarkRef.current) {
+    if (effectiveTab === 'anonymized' && activeQuote && activeMarkRef.current) {
       activeMarkRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' })
     }
-  }, [activeTab, activeQuote])
+  }, [effectiveTab, activeQuote])
 
   const mime = (originalFileQuery.data?.mimeType ?? '').toLowerCase()
   const fname = (originalFileQuery.data?.fileName ?? detail.originalFilename ?? '').toLowerCase()
@@ -202,78 +208,114 @@ export default function CvDocumentPane({
   let hasAssignedActiveRef = false
 
   return (
-    <div className="flex min-h-0 flex-col bg-muted/10">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-muted/10">
       <Tabs
-        value={activeTab}
-        onValueChange={(v) => onTabChange(v as 'original' | 'anonymized')}
-        className="flex min-h-0 flex-1 flex-col"
+        value={effectiveTab}
+        onValueChange={(v) => {
+          if (canViewOriginal) {
+            onTabChange(v as 'original' | 'anonymized')
+          } else {
+            onTabChange('anonymized')
+          }
+        }}
+        className="flex h-full min-h-0 flex-1 flex-col gap-0"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2.5">
-          <TabsList className="h-8">
-            <TabsTrigger value="original" className="text-xs">
-              {isImage ? <ImageIcon className="mr-1 size-3.5" /> : <FileText className="mr-1 size-3.5" />}
-              CV gốc (PDF / Ảnh)
-            </TabsTrigger>
-            <TabsTrigger value="anonymized" className="text-xs">
-              <Highlighter className="mr-1 size-3.5" />
-              Văn bản ẩn danh & Highlight
-            </TabsTrigger>
-          </TabsList>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2.5">
+          {canViewOriginal ? (
+            <TabsList className="h-8">
+              <TabsTrigger value="original" className="text-xs">
+                {isImage ? <ImageIcon className="mr-1 size-3.5" /> : <FileText className="mr-1 size-3.5" />}
+                CV gốc (PDF / Ảnh)
+              </TabsTrigger>
+              <TabsTrigger value="anonymized" className="text-xs">
+                <Highlighter className="mr-1 size-3.5" />
+                Văn bản ẩn danh & Highlight
+              </TabsTrigger>
+            </TabsList>
+          ) : (
+            <div className="inline-flex h-8 items-center gap-1.5 rounded-md border bg-muted/40 px-3 text-xs font-medium text-foreground">
+              <Highlighter className="size-3.5 text-primary" />
+              <span>Văn bản ẩn danh & Highlight</span>
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5">
-            {activeTab === 'original' && isImage && originalFileQuery.data && (
-              <div className="flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6"
-                  onClick={() => setImageZoom((z) => Math.max(50, z - 25))}
-                  title="Thu nhỏ"
-                >
-                  <ZoomOut className="size-3.5" />
-                </Button>
-                <span className="min-w-10 text-center font-mono text-[11px]">{imageZoom}%</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6"
-                  onClick={() => setImageZoom((z) => Math.min(250, z + 25))}
-                  title="Phóng to"
-                >
-                  <ZoomIn className="size-3.5" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  className="size-6"
-                  onClick={() => setImageRotation((r) => (r + 90) % 360)}
-                  title="Xoay 90°"
-                >
-                  <RotateCw className="size-3.5" />
-                </Button>
-              </div>
-            )}
+            {canViewOriginal ? (
+              <>
+                {effectiveTab === 'original' && isImage && originalFileQuery.data && (
+                  <div className="flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-6"
+                      onClick={() => setImageZoom((z) => Math.max(50, z - 25))}
+                      title="Thu nhỏ"
+                    >
+                      <ZoomOut className="size-3.5" />
+                    </Button>
+                    <span className="min-w-10 text-center font-mono text-[11px]">{imageZoom}%</span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-6"
+                      onClick={() => setImageZoom((z) => Math.min(250, z + 25))}
+                      title="Phóng to"
+                    >
+                      <ZoomIn className="size-3.5" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-6"
+                      onClick={() => setImageRotation((r) => (r + 90) % 360)}
+                      title="Xoay 90°"
+                    >
+                      <RotateCw className="size-3.5" />
+                    </Button>
+                  </div>
+                )}
 
-            {originalFileQuery.data?.downloadUrl && (
-              <Button variant="outline" size="sm" className="h-8 text-xs" asChild>
-                <a href={originalFileQuery.data.downloadUrl} target="_blank" rel="noopener noreferrer">
-                  <ExternalLink className="mr-1 size-3.5" /> Mở tab mới
-                </a>
-              </Button>
+                {originalFileQuery.data?.downloadUrl && (
+                  <Button variant="outline" size="sm" className="h-8 text-xs" asChild>
+                    <a href={originalFileQuery.data.downloadUrl} target="_blank" rel="noopener noreferrer">
+                      <ExternalLink className="mr-1 size-3.5" /> Mở tab mới
+                    </a>
+                  </Button>
+                )}
+              </>
+            ) : (
+              <Badge
+                variant="outline"
+                className="h-7 gap-1.5 border-amber-200 bg-amber-50/70 px-2.5 text-[11px] font-normal text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+                title="Bản gốc PDF/Ảnh chỉ mở sau khi HR Manager duyệt qua Shortlist và tắt chế độ Ẩn danh"
+              >
+                <Lock className="size-3" />
+                {detail.hitlStatus === 'final_shortlisted'
+                  ? 'Tắt nút Ẩn danh để xem bản gốc PDF'
+                  : 'Chỉ xem ẩn danh trước khi HR duyệt Shortlist'}
+              </Badge>
             )}
           </div>
         </div>
 
         {/* Tab 1: Original PDF / Image Viewer */}
-        <TabsContent value="original" className="mt-0 flex min-h-0 flex-1 flex-col gap-2.5 p-4">
+        <TabsContent
+          value="original"
+          className="mt-0 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-3 data-[state=inactive]:hidden"
+        >
           {blindMode && !detail.candidatePii && (
             <div className="flex shrink-0 items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
               <span className="flex items-center gap-1.5">
-                <EyeOff className="size-3.5 shrink-0" />
-                Đối chiếu CV gốc XAI — khuyến nghị xem tab Văn bản ẩn danh nếu muốn đánh giá ẩn danh hoàn toàn.
+                {canCheck ? (
+                  <ShieldCheck className="size-3.5 shrink-0 text-primary" />
+                ) : (
+                  <Lock className="size-3.5 shrink-0 text-amber-600" />
+                )}
+                Đối chiếu CV gốc XAI (Tên file đã mã hoá ẩn danh & ghi nhận Audit Log) — bấm trích dẫn bên phải để
+                highlight.
               </span>
               <Button
                 type="button"
@@ -282,7 +324,7 @@ export default function CvDocumentPane({
                 className="h-auto p-0 text-[11px]"
                 onClick={() => onTabChange('anonymized')}
               >
-                Chuyển sang ẩn danh
+                Chuyển sang ẩn danh & Highlight
               </Button>
             </div>
           )}
@@ -315,7 +357,7 @@ export default function CvDocumentPane({
             </div>
           )}
 
-          <div className="min-h-0 flex-1">
+          <div className="relative min-h-0 flex-1">
             {originalFileQuery.isLoading ? (
               <div className="flex h-full flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
                 <Spinner className="size-6" />
@@ -341,11 +383,11 @@ export default function CvDocumentPane({
               isPdf ? (
                 <iframe
                   title={originalFileQuery.data.fileName}
-                  src={originalFileQuery.data.downloadUrl}
-                  className="h-full w-full rounded-md border bg-background"
+                  src={`${originalFileQuery.data.downloadUrl}#navpanes=0&view=FitH`}
+                  className="absolute inset-0 h-full w-full rounded-md border bg-background"
                 />
               ) : isImage ? (
-                <ScrollArea className="h-full w-full rounded-md border bg-muted/30 p-4">
+                <ScrollArea className="absolute inset-0 h-full w-full rounded-md border bg-muted/30 p-4">
                   <div className="flex min-h-full items-center justify-center">
                     <img
                       src={originalFileQuery.data.downloadUrl}
@@ -392,7 +434,10 @@ export default function CvDocumentPane({
         </TabsContent>
 
         {/* Tab 2: Highlighted Anonymized CV Text + In-CV Search */}
-        <TabsContent value="anonymized" className="mt-0 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-4">
+        <TabsContent
+          value="anonymized"
+          className="mt-0 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-4 data-[state=inactive]:hidden"
+        >
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border bg-background px-3 py-2 text-[11px]">
             <div className="flex flex-wrap items-center gap-1.5">
               <Badge

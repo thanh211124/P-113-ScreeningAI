@@ -482,9 +482,9 @@ export default function BatchResumeUploadDialog({
                         {item.status === 'duplicate' && <Copy className="size-3.5 shrink-0 text-amber-600" />}
                         {item.status === 'failed' && <AlertCircle className="size-3.5 shrink-0 text-rose-600" />}
                         <span className="truncate font-medium">{item.filename}</span>
-                        {item.maskedCode && (
-                          <Badge variant="secondary" className="font-mono text-[10px]">
-                            {item.maskedCode}
+                        {item.status === 'processed' && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Đã mã hoá ẩn danh
                           </Badge>
                         )}
                         {(item.attachmentCount ?? 0) > 0 && (

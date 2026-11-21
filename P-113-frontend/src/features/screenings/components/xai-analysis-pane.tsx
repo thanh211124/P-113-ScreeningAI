@@ -4,7 +4,6 @@ import {
   Calendar,
   CheckCircle2,
   Copy,
-  Eye,
   Lock,
   Quote,
   RotateCcw,
@@ -26,11 +25,9 @@ import type { ScreeningDetail } from '@/types/api'
 
 interface XaiAnalysisPaneProps {
   detail: ScreeningDetail
+  blindMode?: boolean
   activeQuote: string | null
   onSelectQuote: (quote: string) => void
-  canRevealPiiManually: boolean
-  piiRevealRequested: boolean
-  onRequestRevealPii: () => void
 }
 
 function ScoreBar({
@@ -73,11 +70,9 @@ function ScoreBar({
 
 export default function XaiAnalysisPane({
   detail,
+  blindMode = true,
   activeQuote,
   onSelectQuote,
-  canRevealPiiManually,
-  piiRevealRequested,
-  onRequestRevealPii,
 }: XaiAnalysisPaneProps) {
   const origScores = detail.scoreBreakdown.originalAiScores
   const w = detail.scoreBreakdown.weightsUsed
@@ -92,8 +87,59 @@ export default function XaiAnalysisPane({
     })
   }
 
+  const normalizedAnonText = (detail.anonymizedText || '').trim().replace(/\s+/g, ' ').toLowerCase()
+  const unverifiedSet = new Set(detail.scoreBreakdown.unverifiedEvidenceQuotes ?? [])
+
+  function isQuoteGrounded(quote: string): boolean {
+    if (unverifiedSet.has(quote)) return false
+    const nq = quote.trim().replace(/\s+/g, ' ').toLowerCase()
+    return nq.length >= 4 && normalizedAnonText.includes(nq)
+  }
+
   return (
     <div className="space-y-5">
+      {/* Pass vòng CV — Tóm tắt chuẩn bị câu hỏi phỏng vấn chuyên sâu */}
+      {detail.hitlStatus === 'final_shortlisted' && (
+        <div className="space-y-2.5 rounded-lg border border-emerald-300 bg-emerald-50/60 p-4 dark:border-emerald-900 dark:bg-emerald-950/25">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
+              <CheckCircle2 className="size-4 text-emerald-600 dark:text-emerald-400" />
+              Đã Pass vòng CV — Trọng tâm chuẩn bị câu hỏi phỏng vấn
+            </h3>
+            <Badge
+              variant="outline"
+              className="border-emerald-300 bg-background text-[11px] font-medium text-emerald-700 dark:border-emerald-800 dark:text-emerald-300"
+            >
+              Sẵn sàng vòng phỏng vấn
+            </Badge>
+          </div>
+          <div className="grid gap-2 text-xs sm:grid-cols-2">
+            <div className="rounded-md border border-emerald-200/80 bg-background/80 p-2.5 dark:border-emerald-900/60">
+              <div className="font-medium text-emerald-800 dark:text-emerald-300">
+                Điểm mạnh cần đào sâu thực chiến
+              </div>
+              <p className="mt-1 text-muted-foreground">
+                {detail.scoreBreakdown.matchedMandatorySkills.length > 0
+                  ? detail.scoreBreakdown.matchedMandatorySkills.slice(0, 6).join(', ')
+                  : 'Hỏi sâu kinh nghiệm dự án và kiến trúc đã triển khai trên CV.'}
+              </p>
+            </div>
+            <div className="rounded-md border border-amber-200/80 bg-background/80 p-2.5 dark:border-amber-900/60">
+              <div className="font-medium text-amber-800 dark:text-amber-300">
+                Lỗ hổng & Điểm cần kiểm chứng
+              </div>
+              <p className="mt-1 text-muted-foreground">
+                {detail.scoreBreakdown.missingMandatorySkills.length > 0
+                  ? `Thiếu kỹ năng JD: ${detail.scoreBreakdown.missingMandatorySkills.join(', ')}`
+                  : detail.flags.anomalies.length > 0
+                    ? detail.flags.anomalies[0]
+                    : 'Đủ kỹ năng bắt buộc — kiểm chứng vai trò đóng góp cá nhân và mức độ senior.'}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Returned Feedback Banner from HR Manager */}
       {detail.hitlStatus === 'returned_to_pending' && detail.finalDecision && (
         <Alert className="border-amber-300 bg-amber-50/80 dark:border-amber-900 dark:bg-amber-950/40">
@@ -264,6 +310,7 @@ export default function XaiAnalysisPane({
           <div className="space-y-2">
             {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => {
               const isSelected = activeQuote === quote
+              const grounded = isQuoteGrounded(quote)
               return (
                 <div
                   key={idx}
@@ -271,19 +318,40 @@ export default function XaiAnalysisPane({
                     'flex items-start gap-2 rounded-md border-l-2 py-2 pl-3 pr-2 transition-colors',
                     isSelected
                       ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
-                      : 'border-amber-500/70 bg-amber-50/50 hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/40',
+                      : grounded
+                        ? 'border-amber-500/70 bg-amber-50/50 hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/40'
+                        : 'border-rose-400/80 bg-rose-50/40 hover:bg-rose-100/50 dark:bg-rose-950/20',
                   )}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onSelectQuote(quote)}
-                    className={cn(
-                      'flex-1 text-left text-xs italic text-foreground',
-                      isSelected && 'font-medium',
-                    )}
-                  >
-                    "{quote}"
-                  </button>
+                  <div className="flex-1 space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => onSelectQuote(quote)}
+                      className={cn(
+                        'w-full text-left text-xs italic text-foreground',
+                        isSelected && 'font-medium',
+                      )}
+                    >
+                      "{quote}"
+                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {grounded ? (
+                        <Badge
+                          variant="outline"
+                          className="h-4 border-emerald-200 bg-emerald-50/80 px-1.5 text-[10px] font-normal text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                        >
+                          <CheckCircle2 className="mr-1 size-2.5" /> Khớp nguyên văn CV
+                        </Badge>
+                      ) : (
+                        <Badge
+                          variant="outline"
+                          className="h-4 border-amber-300 bg-amber-50 px-1.5 text-[10px] font-normal text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                        >
+                          <AlertTriangle className="mr-1 size-2.5" /> Tóm lược AI · Cần đối chiếu CV
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
                   <Button
                     type="button"
                     variant="ghost"
@@ -366,11 +434,11 @@ export default function XaiAnalysisPane({
         </div>
       </div>
 
-      {/* Candidate PII (Unlocked when FINAL_SHORTLISTED or Checker manual unlock) */}
-      {detail.candidatePii ? (
+      {/* Candidate PII (Unlocked ONLY when FINAL_SHORTLISTED and Ẩn danh is turned off) */}
+      {detail.hitlStatus === 'final_shortlisted' && !blindMode && detail.candidatePii ? (
         <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-900 dark:bg-emerald-950/20">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
-            <UserCheck className="size-4" /> Thông tin định danh (Đã mở khoá sau Final Shortlist)
+            <UserCheck className="size-4" /> Thông tin định danh (Đã mở khoá sau khi HR duyệt Shortlist)
           </h3>
           <dl className="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
             <div>
@@ -400,15 +468,10 @@ export default function XaiAnalysisPane({
           <div className="flex items-center gap-2 text-muted-foreground">
             <Lock className="size-4 shrink-0" />
             <span>
-              Chế độ ẩn danh (Blind Mode): PII được khoá cho tới khi HR Manager chốt{' '}
-              <strong className="text-foreground">FINAL_SHORTLISTED</strong>.
+              Chế độ Ẩn danh: Thông tin định danh (PII) và bản gốc PDF chỉ hiển thị sau khi HR Manager duyệt qua{' '}
+              <strong className="text-foreground">Shortlist</strong> và cho phép mở PII.
             </span>
           </div>
-          {canRevealPiiManually && !piiRevealRequested && (
-            <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={onRequestRevealPii}>
-              <Eye className="mr-1 size-3" /> Mở khoá PII (Ghi Audit Log)
-            </Button>
-          )}
         </div>
       )}
     </div>

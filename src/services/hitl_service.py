@@ -22,7 +22,7 @@ from sqlalchemy.orm import joinedload
 
 from src.models.base import utc_now
 from src.models.hitl import AuditLog, HITLAction, HITLReview
-from src.models.screening import Screening, ScreeningStage
+from src.models.screening import AIVerdict, Screening, ScreeningStage
 from src.models.user import User, UserRole
 from src.services.shortlist_service import rerank_campaign_screenings
 
@@ -110,6 +110,40 @@ def is_score_overridden(screening: Screening) -> bool:
     return bool(ov and ov.get("status") == "approved")
 
 
+def get_hitl_version(screening: Screening) -> int:
+    flags = _safe_dict(screening.flags)
+    raw = flags.get("hitl_version", 0)
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _check_and_bump_version(flags: dict[str, Any], expected_version: int | None) -> int:
+    raw = flags.get("hitl_version", 0)
+    try:
+        current = max(0, int(raw))
+    except (TypeError, ValueError):
+        current = 0
+    if expected_version is not None and expected_version != current:
+        raise HITLError(
+            409,
+            "CONCURRENT_MODIFICATION_CONFLICT",
+            "Hồ sơ vừa được cập nhật bởi phiên làm việc khác. Vui lòng tải lại dữ liệu mới nhất trước khi thao tác.",
+        )
+    next_version = current + 1
+    flags["hitl_version"] = next_version
+    return next_version
+
+
+def _derive_verdict_from_score(overall_score: float, *, knockout_passed: bool) -> AIVerdict:
+    if not knockout_passed or overall_score < 65.0:
+        return AIVerdict.NOT_FIT
+    if overall_score >= 80.0:
+        return AIVerdict.STRONG_MATCH
+    return AIVerdict.POTENTIAL_MATCH
+
+
 def compute_warning_flags(screening: Screening) -> list[str]:
     """Chuẩn hóa danh sách mã cờ cảnh báo để hiển thị badge và lọc trên Blind Shortlist Grid."""
     flags = _safe_dict(screening.flags)
@@ -124,23 +158,26 @@ def compute_warning_flags(screening: Screening) -> list[str]:
         codes.append("salary_exceeded")
     if has_pending_override(screening):
         codes.append("pending_override")
-    if flags.get("anomalies") and not any(c in codes for c in ("date_overlap", "employment_gap")):
+    anomalies = flags.get("anomalies") or []
+    has_other_anomaly = any(
+        isinstance(a, str)
+        and "chồng lấn thời gian" not in a.lower()
+        and "khoảng trống việc làm" not in a.lower()
+        for a in anomalies
+    )
+    if has_other_anomaly or (anomalies and not any(c in codes for c in ("date_overlap", "employment_gap"))):
         codes.append("anomaly_other")
     return codes
 
 
 def can_reveal_pii(screening: Screening, user: User, *, include_pii: bool = False) -> bool:
-    """Quy tắc Blind Mode:
-    - Khi hồ sơ dùng luồng Maker-Checker (có `hitl_status`), CHỈ mở PII khi `FINAL_SHORTLISTED`
-      (hoặc HR Manager/Admin bật `includePii=true`).
-    - Hồ sơ cũ chưa có `hitl_status`: giữ tương thích ngược (`is_shortlisted` hoặc Checker + `includePii`).
+    """Quy tắc Ẩn danh:
+    - Trước khi CV được HR Manager thông qua Shortlist (`FINAL_SHORTLISTED`),
+      cả HR Manager và Recruiter đều CHỈ được xem ở chế độ ẩn danh.
+    - Sau khi hồ sơ đã qua Final Gate (`FINAL_SHORTLISTED`), mới cho phép mở khóa PII và xem bản gốc PDF.
     """
-    flags = _safe_dict(screening.flags)
-    if "hitl_status" in flags:
-        if derive_hitl_status(screening) == HITLStatus.FINAL_SHORTLISTED:
-            return True
-        return include_pii and is_checker(user)
-    return bool(screening.is_shortlisted) or (include_pii and is_checker(user))
+    _ = (user, include_pii)
+    return derive_hitl_status(screening) == HITLStatus.FINAL_SHORTLISTED
 
 
 def calculate_weighted_overall(
@@ -223,12 +260,14 @@ async def apply_propose_review(
     actor: User,
     action: ProposeAction,
     reason: str | None = None,
+    is_auto: bool = False,
+    expected_version: int | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> Screening:
     """UC-06: Recruiter (Maker) sơ duyệt — Propose Shortlist hoặc Propose Reject để trình HR Manager."""
     current_status = derive_hitl_status(screening)
-    if current_status in (HITLStatus.FINAL_SHORTLISTED, HITLStatus.FINAL_REJECTED) and not is_checker(actor):
+    if current_status in (HITLStatus.FINAL_SHORTLISTED, HITLStatus.FINAL_REJECTED):
         raise HITLError(
             409,
             "SCREENING_ALREADY_FINALIZED",
@@ -251,22 +290,40 @@ async def apply_propose_review(
     )
 
     flags = _safe_dict(screening.flags)
+    existing_proposal = flags.get("proposal") if isinstance(flags.get("proposal"), dict) else None
+    if (
+        current_status == next_status
+        and existing_proposal
+        and existing_proposal.get("action") == action.value
+        and existing_proposal.get("proposed_by_id") == str(actor.id)
+        and (existing_proposal.get("reason") or "") == cleaned_reason
+    ):
+        raise HITLError(
+            409,
+            "DUPLICATE_PROPOSAL",
+            "Hồ sơ này đã ở trạng thái đề xuất tương ứng với cùng nội dung.",
+        )
+
+    _check_and_bump_version(flags, expected_version)
+    prev_stage = screening.stage
+
     flags["hitl_status"] = next_status.value
     flags["proposal"] = {
         "action": action.value,
         "proposed_by_id": str(actor.id),
         "proposed_by_name": actor.full_name,
+        "proposed_by_role": user_role_str(actor),
         "proposed_at": now.isoformat(),
         "reason": cleaned_reason or None,
+        "is_auto": is_auto,
     }
     screening.flags = flags
 
     # Maker chỉ đề xuất — KHÔNG chốt is_shortlisted=True hay mở khóa PII cho tới khi Checker duyệt
-    if current_status not in (HITLStatus.FINAL_SHORTLISTED, HITLStatus.FINAL_REJECTED):
-        screening.is_shortlisted = False
-        screening.is_rejected = False
-        if screening.stage in (ScreeningStage.NEW, ScreeningStage.SHORTLISTED, ScreeningStage.REJECTED):
-            screening.stage = ScreeningStage.SCREENED
+    screening.is_shortlisted = False
+    screening.is_rejected = False
+    if screening.stage in (ScreeningStage.NEW, ScreeningStage.SHORTLISTED, ScreeningStage.REJECTED):
+        screening.stage = ScreeningStage.SCREENED
 
     if cleaned_reason:
         screening.reviewer_notes = cleaned_reason
@@ -300,8 +357,17 @@ async def apply_propose_review(
         user=actor,
         action=action.value,
         screening_id=screening.id,
-        old_values={"hitl_status": current_status.value, "stage": screening.stage.value},
-        new_values={"hitl_status": next_status.value, "reason": feedback},
+        old_values={
+            "hitl_status": current_status.value,
+            "stage": prev_stage.value,
+            "overall_score": float(screening.overall_score),
+        },
+        new_values={
+            "hitl_status": next_status.value,
+            "stage": screening.stage.value,
+            "overall_score": float(screening.overall_score),
+            "reason": feedback,
+        },
         ip_address=ip_address,
         user_agent=user_agent,
     )
@@ -319,12 +385,13 @@ async def apply_draft_override(
     education_score: float,
     domain_score: float,
     reason: str,
+    expected_version: int | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> Screening:
     """UC-07: Recruiter (Maker) gửi yêu cầu Draft Override điểm kèm lý do giải trình."""
     current_status = derive_hitl_status(screening)
-    if current_status in (HITLStatus.FINAL_SHORTLISTED, HITLStatus.FINAL_REJECTED) and not is_checker(actor):
+    if current_status in (HITLStatus.FINAL_SHORTLISTED, HITLStatus.FINAL_REJECTED):
         raise HITLError(
             409,
             "SCREENING_ALREADY_FINALIZED",
@@ -363,13 +430,24 @@ async def apply_draft_override(
         "domain_score": round(float(domain_score), 2),
         "overall_score": proposed_overall,
     }
+    if all(
+        abs(proposed_scores[k] - original_scores[k]) < 1e-4
+        for k in ("skill_score", "experience_score", "education_score", "domain_score")
+    ):
+        raise HITLError(
+            422,
+            "OVERRIDE_SCORES_UNCHANGED",
+            "Điểm đề xuất phải thay đổi ít nhất 1 trụ cột so với điểm hiện tại.",
+        )
 
     now = utc_now()
     flags = _safe_dict(screening.flags)
+    _check_and_bump_version(flags, expected_version)
     flags["draft_override"] = {
         "status": "pending",
         "requested_by_id": str(actor.id),
         "requested_by_name": actor.full_name,
+        "requested_by_role": user_role_str(actor),
         "requested_at": now.isoformat(),
         "original_scores": original_scores,
         "proposed_scores": proposed_scores,
@@ -417,6 +495,7 @@ async def apply_override_decision(
     checker: User,
     decision: OverrideDecision,
     notes: str | None = None,
+    expected_version: int | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> Screening:
@@ -436,6 +515,15 @@ async def apply_override_decision(
             "Hồ sơ này không có đề xuất sửa điểm nào đang chờ duyệt.",
         )
 
+    # Separation of Duties (Checker != Maker)
+    requester_id = ov.get("requested_by_id")
+    if requester_id and str(checker.id) == str(requester_id):
+        raise HITLError(
+            403,
+            "SELF_APPROVAL_FORBIDDEN",
+            "Nguyên tắc phân tách nhiệm vụ (Maker-Checker): Người gửi đề xuất sửa điểm không được tự phê duyệt hoặc bác bỏ đề xuất của chính mình.",
+        )
+
     cleaned_notes = (notes or "").strip()
     if decision == OverrideDecision.REJECT and len(cleaned_notes) < 5:
         raise HITLError(
@@ -450,6 +538,7 @@ async def apply_override_decision(
     original = _safe_dict(ov.get("original_scores"))
 
     flags = _safe_dict(screening.flags)
+    _check_and_bump_version(flags, expected_version)
     ov["status"] = "approved" if decision == OverrideDecision.APPROVE else "rejected"
     ov["decided_by_id"] = str(checker.id)
     ov["decided_by_name"] = checker.full_name
@@ -478,6 +567,9 @@ async def apply_override_decision(
         screening.experience_score = new_exp
         screening.education_score = new_edu
         screening.overall_score = new_overall
+        screening.ai_verdict = _derive_verdict_from_score(
+            new_overall, knockout_passed=screening.knockout_passed
+        )
 
         bd["skill_score"] = new_skill
         bd["experience_score"] = new_exp
@@ -542,6 +634,7 @@ async def apply_final_gate_decision(
     checker: User,
     decision: FinalGateDecision,
     reason: str | None = None,
+    expected_version: int | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> Screening:
@@ -567,6 +660,44 @@ async def apply_final_gate_decision(
             "Hồ sơ đang có đề xuất sửa điểm chờ duyệt. Vui lòng duyệt hoặc bác bỏ đề xuất sửa điểm trước khi chốt kết quả cuối cùng.",
         )
 
+    prev_status = derive_hitl_status(screening)
+    if decision == FinalGateDecision.FINAL_SHORTLISTED and prev_status == HITLStatus.FINAL_SHORTLISTED:
+        raise HITLError(
+            409,
+            "ALREADY_FINAL_SHORTLISTED",
+            "Hồ sơ này đã được chốt phê duyệt Shortlist (FINAL_SHORTLISTED) trước đó.",
+        )
+    if decision == FinalGateDecision.FINAL_REJECTED and prev_status == HITLStatus.FINAL_REJECTED:
+        raise HITLError(
+            409,
+            "ALREADY_FINAL_REJECTED",
+            "Hồ sơ này đã được chốt loại (FINAL_REJECTED) trước đó.",
+        )
+    if (
+        decision == FinalGateDecision.RETURN_TO_PENDING
+        and prev_status in (HITLStatus.PENDING_REVIEW, HITLStatus.RETURNED_TO_PENDING)
+        and not has_pending_override(screening)
+    ):
+        raise HITLError(
+            409,
+            "INVALID_HITL_TRANSITION",
+            "Hồ sơ đang ở hàng đợi sơ duyệt, không thể trả lại (Return to Pending).",
+        )
+
+    flags = _safe_dict(screening.flags)
+    proposal = flags.get("proposal") if isinstance(flags.get("proposal"), dict) else None
+    if (
+        proposal
+        and proposal.get("proposed_by_id") == str(checker.id)
+        and not proposal.get("is_auto")
+        and user_role_str(checker) != UserRole.ADMIN.value
+    ):
+        raise HITLError(
+            403,
+            "SELF_APPROVAL_FORBIDDEN",
+            "Nguyên tắc phân tách nhiệm vụ (Maker-Checker): Người sơ duyệt (Maker) không được tự chốt phê duyệt cuối (Checker) trên cùng một hồ sơ.",
+        )
+
     cleaned_reason = (reason or "").strip()
     if decision in (FinalGateDecision.FINAL_REJECTED, FinalGateDecision.RETURN_TO_PENDING) and len(cleaned_reason) < 5:
         raise HITLError(
@@ -575,8 +706,8 @@ async def apply_final_gate_decision(
             "Vui lòng nhập lý do / phản hồi (tối thiểu 5 ký tự) khi loại hoặc trả lại hồ sơ.",
         )
 
+    _check_and_bump_version(flags, expected_version)
     now = utc_now()
-    prev_status = derive_hitl_status(screening)
     prev_stage = screening.stage
 
     if decision == FinalGateDecision.FINAL_SHORTLISTED:
@@ -601,7 +732,6 @@ async def apply_final_gate_decision(
         review_action = HITLAction.REQUEST_REASSESSMENT
         default_msg = "HR Manager đã trả lại hồ sơ để Recruiter thẩm định lại."
 
-    flags = _safe_dict(screening.flags)
     flags["hitl_status"] = next_status.value
     flags["final_decision"] = {
         "decision": decision.value,
@@ -635,16 +765,30 @@ async def apply_final_gate_decision(
         user=checker,
         action=decision.value,
         screening_id=screening.id,
-        old_values={"hitl_status": prev_status.value, "stage": prev_stage.value},
+        old_values={
+            "hitl_status": prev_status.value,
+            "stage": prev_stage.value,
+            "overall_score": float(screening.overall_score),
+        },
         new_values={
             "hitl_status": next_status.value,
             "stage": screening.stage.value,
             "is_shortlisted": screening.is_shortlisted,
+            "overall_score": float(screening.overall_score),
             "reason": feedback,
         },
         ip_address=ip_address,
         user_agent=user_agent,
     )
+    if decision == FinalGateDecision.FINAL_SHORTLISTED:
+        await record_pii_access_audit(
+            db,
+            user=checker,
+            screening=screening,
+            reason="final_shortlisted_pii_unlocked",
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
     await db.flush()
     return screening
 

@@ -70,6 +70,8 @@ class ScoreBreakdownOut(CamelModel):
     missing_mandatory_skills: list[str] = Field(default_factory=list)
     matched_preferred_skills: list[str] = Field(default_factory=list)
     evidence_quotes: list[str] = Field(default_factory=list)
+    verified_evidence_quotes: list[str] = Field(default_factory=list)
+    unverified_evidence_quotes: list[str] = Field(default_factory=list)
     score_overridden: bool = False
     original_ai_scores: PillarScoresOut | None = None
 
@@ -184,12 +186,25 @@ class ScreeningSummary(CamelModel):
     warning_flags: list[str] = Field(default_factory=list)
     attachment_count: int = 0
     hitl_status: HITLStatus = HITLStatus.PENDING_REVIEW
+    hitl_version: int = 0
     has_pending_override: bool = False
     proposed_score: float | None = None
     is_score_overridden: bool = False
     proposed_by_name: str | None = None
+    proposal_reason: str | None = None
     final_decided_by_name: str | None = None
+    final_reason: str | None = None
     returned_feedback: str | None = None
+    # Ngữ cảnh nhanh cho danh sách Pass vòng CV & chuẩn bị câu hỏi phỏng vấn (Flow 6)
+    current_title: str | None = None
+    total_experience_years: float = 0.0
+    highest_education: str | None = None
+    matched_mandatory_skills: list[str] = Field(default_factory=list)
+    missing_mandatory_skills: list[str] = Field(default_factory=list)
+    matched_preferred_skills: list[str] = Field(default_factory=list)
+    evidence_quote_count: int = 0
+    # Chỉ trả PII khi đã chốt FINAL_SHORTLISTED và tắt Blind Mode
+    candidate_pii: CandidatePIIOut | None = None
 
     created_at: datetime
     updated_at: datetime
@@ -214,8 +229,6 @@ class ScreeningDetail(ScreeningSummary):
     draft_override: DraftOverrideOut | None = None
     final_decision: HITLFinalDecisionOut | None = None
     hitl_history: list[HITLReviewOut] = Field(default_factory=list)
-    # Chỉ trả PII khi đã vào shortlist / chốt FINAL_SHORTLISTED (unbiased screening)
-    candidate_pii: CandidatePIIOut | None = None
 
 
 class ScreeningListResponse(CamelModel):
@@ -232,11 +245,60 @@ class ScreeningListResponse(CamelModel):
     pending_review_count: int = 0
     proposed_shortlist_count: int = 0
     proposed_reject_count: int = 0
+    awaiting_checker_count: int = 0
     pending_override_count: int = 0
     final_shortlisted_count: int = 0
     final_rejected_count: int = 0
     returned_count: int = 0
     anomaly_count: int = 0
+
+
+class InterviewFocusPointOut(CamelModel):
+    """Chủ đề trọng tâm để sinh câu hỏi phỏng vấn chuyên sâu theo từng ứng viên (handoff Flow 5 -> Flow 6)."""
+
+    kind: Literal["missing_skill", "anomaly", "strength_probe"]
+    topic: str
+    detail: str
+
+
+class PassedCVCandidateOut(CamelModel):
+    """Hồ sơ ứng viên đã Pass vòng CV (FINAL_SHORTLISTED), sẵn sàng đầu vào tạo câu hỏi phỏng vấn theo từng người."""
+
+    screening_id: str
+    candidate_id: str
+    resume_id: str
+    rank_position: int | None = None
+    masked_code: str
+    candidate_pii: CandidatePIIOut
+    overall_score: float
+    skill_score: float
+    experience_score: float
+    education_score: float
+    domain_score: float
+    verdict: AIVerdict
+    is_score_overridden: bool = False
+    current_title: str | None = None
+    total_experience_years: float = 0.0
+    highest_education: str | None = None
+    matched_mandatory_skills: list[str] = Field(default_factory=list)
+    missing_mandatory_skills: list[str] = Field(default_factory=list)
+    matched_preferred_skills: list[str] = Field(default_factory=list)
+    warning_flags: list[str] = Field(default_factory=list)
+    anomalies: list[str] = Field(default_factory=list)
+    evidence_quotes: list[str] = Field(default_factory=list)
+    ai_rationale: str = ""
+    final_decided_by_name: str | None = None
+    final_reason: str | None = None
+    interview_focus_points: list[InterviewFocusPointOut] = Field(default_factory=list)
+
+
+class PassedCVListResponse(CamelModel):
+    job_id: str
+    job_code: str
+    job_title: str
+    total_screened: int
+    passed_count: int
+    items: list[PassedCVCandidateOut]
 
 
 class BatchUploadItemResult(CamelModel):
@@ -275,6 +337,7 @@ class ProposeReviewRequest(CamelModel):
 
     action: ProposeAction
     reason: str | None = Field(default=None, max_length=2000)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class BulkProposeRequest(CamelModel):
@@ -293,6 +356,7 @@ class DraftOverrideRequest(CamelModel):
     education_score: float = Field(..., ge=0.0, le=100.0)
     domain_score: float = Field(..., ge=0.0, le=100.0)
     reason: str = Field(..., min_length=10, max_length=2000)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class OverrideDecisionRequest(CamelModel):
@@ -300,6 +364,7 @@ class OverrideDecisionRequest(CamelModel):
 
     decision: OverrideDecision
     notes: str | None = Field(default=None, max_length=2000)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class FinalDecisionRequest(CamelModel):
@@ -307,6 +372,7 @@ class FinalDecisionRequest(CamelModel):
 
     decision: FinalGateDecision
     reason: str | None = Field(default=None, max_length=2000)
+    expected_version: int | None = Field(default=None, ge=0)
 
 
 class BulkFinalDecisionRequest(CamelModel):

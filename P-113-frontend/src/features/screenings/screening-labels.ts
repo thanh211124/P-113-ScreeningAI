@@ -53,8 +53,8 @@ export const HITL_STATUS_META: Record<
       'border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-900 dark:bg-orange-950/50 dark:text-orange-300',
   },
   final_shortlisted: {
-    label: 'Đã chốt Shortlist (Final)',
-    shortLabel: 'Chốt Shortlist',
+    label: 'Pass vòng CV (Shortlist)',
+    shortLabel: 'Pass vòng CV',
     className:
       'border-emerald-300 bg-emerald-600/10 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
   },

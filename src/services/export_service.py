@@ -48,6 +48,22 @@ VERDICT_EXPORT_LABELS: dict[str, str] = {
     "uncertain": "Uncertain",
 }
 
+_FORMULA_TRIGGERS = ("=", "+", "-", "@", "\t", "\r", "\n")
+
+
+def sanitize_spreadsheet_cell(value: Any) -> Any:
+    """Chống CSV / Excel Formula Injection (CWE-1236) trên dữ liệu trích xuất từ CV hoặc người dùng nhập."""
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip()
+    if value.startswith(_FORMULA_TRIGGERS) or stripped.startswith(("=", "+", "-", "@")):
+        return f"'{value}"
+    return value
+
+
+def _sanitize_row(row: list[Any]) -> list[Any]:
+    return [sanitize_spreadsheet_cell(cell) for cell in row]
+
 
 def build_export_rows(
     screenings: list[Screening],
@@ -68,6 +84,9 @@ def build_export_rows(
         "Kết luận AI",
         "Trạng thái HITL",
         "Cờ cảnh báo",
+        "Chức danh & Kinh nghiệm",
+        "Kỹ năng khớp JD",
+        "Điểm thiếu / Cần hỏi sâu",
         "Ghi chú duyệt",
     ]
     if not blind_mode:
@@ -87,6 +106,22 @@ def build_export_rows(
         elif is_score_overridden(s):
             proposed_score = f"{float(s.overall_score):.1f} (Đã duyệt)"
 
+        bd = dict(s.score_breakdown) if isinstance(s.score_breakdown, dict) else {}
+        raw_pd = getattr(s.resume, "parsed_data", None) if s.resume else None
+        pd = dict(raw_pd) if isinstance(raw_pd, dict) else {}
+        title = pd.get("current_title") or (getattr(s.candidate, "current_title", None) if s.candidate else None) or ""
+        exp_years = float(
+            pd.get(
+                "total_experience_years",
+                getattr(s.candidate, "total_experience_years", 0.0) if s.candidate else 0.0,
+            )
+            or 0.0
+        )
+        profile_summary = f"{title} ({exp_years:g} năm KN)".strip() if title else (f"{exp_years:g} năm KN" if exp_years > 0 else "")
+        matched_skills = [str(x) for x in (bd.get("matched_mandatory_skills") or [])]
+        missing_skills = [str(x) for x in (bd.get("missing_mandatory_skills") or [])]
+        focus_items = [*(f"Thiếu: {m}" for m in missing_skills), *(FLAG_EXPORT_LABELS.get(c, c) for c in flags if c != "pending_override")]
+
         row: list[Any] = [
             s.rank_position if s.rank_position is not None else "",
             s.masked_code or "UNKNOWN",
@@ -100,15 +135,18 @@ def build_export_rows(
             VERDICT_EXPORT_LABELS.get(s.ai_verdict.value, s.ai_verdict.value),
             HITL_STATUS_EXPORT_LABELS.get(hitl_status.value, hitl_status.value),
             flag_text,
+            profile_summary,
+            ", ".join(matched_skills),
+            "; ".join(focus_items) if focus_items else "Đủ kỹ năng bắt buộc — đào sâu thực chiến",
             (s.reviewer_notes or "").replace("\n", " ").strip(),
         ]
         if not blind_mode:
-            unlocked = hitl_status == HITLStatus.FINAL_SHORTLISTED or bool(s.is_shortlisted)
+            unlocked = hitl_status == HITLStatus.FINAL_SHORTLISTED
             if unlocked and s.candidate is not None:
                 row.extend([s.candidate.full_name, s.candidate.email, s.candidate.phone or ""])
             else:
                 row.extend(["[ẨN DANH]", "[ẨN DANH]", "[ẨN DANH]"])
-        rows.append(row)
+        rows.append(_sanitize_row(row))
 
     return headers, rows
 
@@ -117,8 +155,8 @@ def render_csv_bytes(headers: list[str], rows: list[list[Any]]) -> bytes:
     """Sinh CSV UTF-8 có BOM để mở trực tiếp trên Microsoft Excel không lỗi tiếng Việt."""
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(headers)
-    writer.writerows(rows)
+    writer.writerow(_sanitize_row(headers))
+    writer.writerows(_sanitize_row(r) for r in rows)
     return ("\ufeff" + buf.getvalue()).encode("utf-8")
 
 
@@ -233,6 +271,8 @@ def _render_xlsx_stdlib(headers: list[str], rows: list[list[Any]], sheet_name: s
 
 def render_xlsx_bytes(headers: list[str], rows: list[list[Any]], *, sheet_name: str = "Shortlist") -> bytes:
     """Sinh file Excel .xlsx (ưu tiên openpyxl nếu đã cài, fallback sang OOXML stdlib)."""
+    safe_headers = _sanitize_row(headers)
+    safe_rows = [_sanitize_row(r) for r in rows]
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill
@@ -240,13 +280,13 @@ def render_xlsx_bytes(headers: list[str], rows: list[list[Any]], *, sheet_name: 
         wb = Workbook()
         ws = wb.active
         ws.title = (sheet_name or "Shortlist")[:31]
-        ws.append(headers)
+        ws.append(safe_headers)
         header_font = Font(bold=True, color="FFFFFF")
         header_fill = PatternFill(start_color="1E293B", end_color="1E293B", fill_type="solid")
         for cell in ws[1]:
             cell.font = header_font
             cell.fill = header_fill
-        for r in rows:
+        for r in safe_rows:
             ws.append(r)
         for col in ws.columns:
             max_len = max((len(str(c.value or "")) for c in col), default=10)
@@ -255,4 +295,4 @@ def render_xlsx_bytes(headers: list[str], rows: list[list[Any]], *, sheet_name: 
         wb.save(buf)
         return buf.getvalue()
     except ImportError:
-        return _render_xlsx_stdlib(headers, rows, sheet_name)
+        return _render_xlsx_stdlib(safe_headers, safe_rows, sheet_name)

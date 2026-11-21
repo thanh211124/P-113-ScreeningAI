@@ -48,6 +48,7 @@ interface HitlFinalGatePanelProps {
   detail: ScreeningDetail
   canCheck: boolean
   disabled?: boolean
+  onFinalized?: (decision: FinalGateDecision) => void
 }
 
 export default function HitlFinalGatePanel({
@@ -55,6 +56,7 @@ export default function HitlFinalGatePanel({
   detail,
   canCheck,
   disabled = false,
+  onFinalized,
 }: HitlFinalGatePanelProps) {
   const overrideMutation = useDecideDraftOverride(campaignId)
   const finalMutation = useSubmitFinalDecision(campaignId)
@@ -104,7 +106,7 @@ export default function HitlFinalGatePanel({
       {
         onSuccess: () => {
           if (decision === 'FINAL_SHORTLISTED') {
-            toast.success(`Đã chốt Shortlist cho ${detail.maskedCode} — thông tin liên hệ (PII) đã được mở khoá.`)
+            toast.success(`Đã chốt Pass vòng CV cho ${detail.maskedCode} — thông tin liên hệ (PII) đã được mở khoá.`)
           } else if (decision === 'FINAL_REJECTED') {
             toast.success(`Đã chốt Loại hồ sơ ${detail.maskedCode}.`)
           } else {
@@ -112,6 +114,7 @@ export default function HitlFinalGatePanel({
           }
           setConfirmGate(null)
           finalForm.reset({ decision: 'FINAL_SHORTLISTED', reason: '' })
+          onFinalized?.(decision)
         },
         onError: (err) => {
           setConfirmGate(null)
