@@ -8,6 +8,9 @@ export const ROUTES = {
   campaignNew: '/campaigns/new',
   campaignDetail: (id: string) => `/campaigns/${id}`,
   screening: '/screening',
+  interviews: '/interviews',
+  interviewForScreening: (campaignId: string, screeningId: string) =>
+    `/interviews?campaignId=${encodeURIComponent(campaignId)}&screeningId=${encodeURIComponent(screeningId)}`,
   screeningForCampaign: (campaignId: string, stage?: string) =>
     `/screening?campaignId=${encodeURIComponent(campaignId)}${stage ? `&stage=${encodeURIComponent(stage)}` : ''}`,
   reconciliation: '/reconciliation',

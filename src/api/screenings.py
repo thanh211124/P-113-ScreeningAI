@@ -104,6 +104,14 @@ from src.services.hitl_service import (
     record_pii_access_audit,
     withdraw_draft_override,
 )
+from src.services.pii_vault import (
+    access_contact,
+    contact_for_candidate,
+    protect_candidate,
+    protect_resume,
+    resolve_private_storage_key,
+    vault_mode,
+)
 from src.services.screening_service import STRONG_MATCH_THRESHOLD, evaluate_candidate, verify_evidence_quotes
 from src.services.shortlist_service import rerank_campaign_screenings
 from src.services.storage_service import StorageError, StorageService, get_storage_service
@@ -290,7 +298,7 @@ def _build_interview_focus_points(s: Screening) -> list[InterviewFocusPointOut]:
     return points
 
 
-def _to_summary(s: Screening, *, blind_mode: bool = False) -> ScreeningSummary:
+def _to_summary(s: Screening, *, blind_mode: bool = False, contact: dict | None = None) -> ScreeningSummary:
     flags = safe_dict(s.flags)
     bd = safe_dict(s.score_breakdown)
     pd = safe_dict(getattr(s.resume, "parsed_data", None) if s.resume else None)
@@ -317,14 +325,14 @@ def _to_summary(s: Screening, *, blind_mode: bool = False) -> ScreeningSummary:
 
     summary_pii: CandidatePIIOut | None = None
     if not blind_mode and hitl_status == HITLStatus.FINAL_SHORTLISTED and s.candidate is not None:
-        summary_pii = CandidatePIIOut(
+        summary_pii = CandidatePIIOut(**contact) if contact is not None else (None if vault_mode() else CandidatePIIOut(
             full_name=s.candidate.full_name,
             email=s.candidate.email,
             phone=getattr(s.candidate, "phone", None),
             address=getattr(s.candidate, "address", None),
             linkedin_url=getattr(s.candidate, "linkedin_url", None),
             github_url=getattr(s.candidate, "github_url", None),
-        )
+        ))
 
     current_title = pd.get("current_title") or (getattr(s.candidate, "current_title", None) if s.candidate else None)
     exp_years = float(
@@ -393,8 +401,9 @@ def _to_detail(
     *,
     reveal_pii: bool,
     hitl_history: list[HITLReview] | None = None,
+    contact: dict | None = None,
 ) -> ScreeningDetail:
-    summary = _to_summary(s, blind_mode=not reveal_pii)
+    summary = _to_summary(s, blind_mode=not reveal_pii, contact=contact)
     bd = safe_dict(s.score_breakdown)
     fl = safe_dict(s.flags)
     pd = safe_dict(s.resume.parsed_data if s.resume else {})
@@ -476,14 +485,14 @@ def _to_detail(
 
     pii_out: CandidatePIIOut | None = None
     if reveal_pii and s.candidate is not None:
-        pii_out = CandidatePIIOut(
+        pii_out = CandidatePIIOut(**contact) if contact is not None else (None if vault_mode() else CandidatePIIOut(
             full_name=s.candidate.full_name,
             email=s.candidate.email,
             phone=getattr(s.candidate, "phone", None),
             address=getattr(s.candidate, "address", None),
             linkedin_url=getattr(s.candidate, "linkedin_url", None),
             github_url=getattr(s.candidate, "github_url", None),
-        )
+        ))
 
     attachments_raw = s.resume.attachments if s.resume else []
     valid_attachments = [
@@ -545,6 +554,15 @@ def _to_detail(
         hitl_history=[_to_review_out(r) for r in (hitl_history or [])],
         candidate_pii=pii_out,
     )
+
+
+async def _detail_with_access(db, record, user, history=None, reason="legacy_detail"):
+    reveal = can_reveal_pii(record, user)
+    contact = None
+    if reveal:
+        contact, _ = await access_contact(db, record, user, reason, "legacy_detail")
+        await db.commit()
+    return _to_detail(record, reveal_pii=reveal, hitl_history=history, contact=contact)
 
 
 async def _get_screening(
@@ -846,7 +864,7 @@ async def upload_resumes_batch(
                     matched_resume_id=other_resume_id,
                     similarity_score=1.0,
                     detection_type="exact_hash",
-                    details={"job_id": str(job.id), "filename": filename},
+                    details={"job_id": str(job.id), "filename": "[PRIVATE]" if vault_mode() else filename},
                 )
             )
 
@@ -873,6 +891,11 @@ async def upload_resumes_batch(
         )
         db.add(screening)
         await db.flush()
+
+        # US-19: parsing/pairing/scoring above stays unchanged; protect only persistence.
+        await protect_candidate(db, candidate)
+        attachment_rows = list((await db.scalars(select(ResumeAttachment).where(ResumeAttachment.resume_id == resume.id))).all())
+        await protect_resume(db, resume, attachment_rows)
 
         existing_hashes[file_hash] = resume.id
         processed_count += 1
@@ -987,6 +1010,7 @@ def _filter_and_sort_screenings(
     has_pending_override_filter: bool | None = None,
     q: str | None = None,
     blind_mode: bool = True,
+    search_contacts: dict | None = None,
     sort_by: SortByField = "rank",
     sort_order: Literal["asc", "desc"] = "asc",
 ) -> list[Screening]:
@@ -1039,12 +1063,12 @@ def _filter_and_sort_screenings(
             else:
                 fname = (s.resume.original_filename if s.resume else "").lower()
                 full_name = (
-                    (s.candidate.full_name or "").lower()
+                    ((search_contacts or {}).get(s.id, {}).get("full_name") or s.candidate.full_name or "").lower()
                     if hs == HITLStatus.FINAL_SHORTLISTED and s.candidate is not None
                     else ""
                 )
                 email = (
-                    (s.candidate.email or "").lower()
+                    ((search_contacts or {}).get(s.id, {}).get("email") or s.candidate.email or "").lower()
                     if hs == HITLStatus.FINAL_SHORTLISTED and s.candidate is not None
                     else ""
                 )
@@ -1148,6 +1172,7 @@ async def list_passed_cv_candidates(
     for s in passed_rows:
         if s.candidate is None:
             continue
+        contact = await contact_for_candidate(db, s.candidate)
         await record_pii_access_audit(
             db,
             user=current_user,
@@ -1174,14 +1199,7 @@ async def list_passed_cv_candidates(
                 resume_id=str(s.resume_id),
                 rank_position=s.rank_position,
                 masked_code=s.candidate.masked_code,
-                candidate_pii=CandidatePIIOut(
-                    full_name=s.candidate.full_name,
-                    email=s.candidate.email,
-                    phone=getattr(s.candidate, "phone", None),
-                    address=getattr(s.candidate, "address", None),
-                    linkedin_url=getattr(s.candidate, "linkedin_url", None),
-                    github_url=getattr(s.candidate, "github_url", None),
-                ),
+                candidate_pii=CandidatePIIOut(**contact),
                 overall_score=float(s.overall_score),
                 skill_score=float(s.skill_score),
                 experience_score=float(s.experience_score),
@@ -1247,6 +1265,12 @@ async def list_screenings(
     can_view_unlocked = is_checker(current_user) or hitl_status == HITLStatus.FINAL_SHORTLISTED
     effective_blind = True if not can_view_unlocked else blind_mode
 
+    search_contacts = {}
+    if q and not effective_blind and vault_mode():
+        for item in all_rows:
+            if can_reveal_pii(item, current_user):
+                search_contacts[item.id] = await contact_for_candidate(db, item.candidate)
+
     filtered = _filter_and_sort_screenings(
         all_rows,
         verdict=verdict,
@@ -1261,6 +1285,7 @@ async def list_screenings(
         has_pending_override_filter=has_pending_override_param,
         q=q,
         blind_mode=effective_blind,
+        search_contacts=search_contacts,
         sort_by=sort_by,
         sort_order=sort_order,
     )
@@ -1269,8 +1294,16 @@ async def list_screenings(
     start = (page - 1) * size
     page_rows = filtered[start : start + size]
 
+    contacts = {}
+    if not effective_blind:
+        for row in page_rows:
+            if can_reveal_pii(row, current_user):
+                contacts[row.id], _ = await access_contact(db, row, current_user, "legacy_contact_view", "legacy_list")
+        if contacts:
+            await db.commit()
+
     return ScreeningListResponse(
-        items=[_to_summary(row, blind_mode=effective_blind) for row in page_rows],
+        items=[_to_summary(row, blind_mode=effective_blind, contact=contacts.get(row.id)) for row in page_rows],
         total=total,
         total_count=len(all_rows),
         page=page,
@@ -1306,6 +1339,11 @@ async def export_screenings(
     all_rows = await _load_campaign_screenings(db, job.id)
     can_view_unlocked = is_checker(current_user) or hitl_status == HITLStatus.FINAL_SHORTLISTED
     effective_blind = True if not can_view_unlocked else blind_mode
+    search_contacts = {}
+    if q and not effective_blind and vault_mode():
+        for item in all_rows:
+            if can_reveal_pii(item, current_user):
+                search_contacts[item.id] = await contact_for_candidate(db, item.candidate)
     filtered = _filter_and_sort_screenings(
         all_rows,
         verdict=verdict,
@@ -1320,11 +1358,17 @@ async def export_screenings(
         has_pending_override_filter=has_pending_override_param,
         q=q,
         blind_mode=effective_blind,
+        search_contacts=search_contacts,
         sort_by=sort_by,
         sort_order=sort_order,
     )
 
-    headers, rows = build_export_rows(filtered, blind_mode=effective_blind)
+    contacts = {}
+    if not effective_blind:
+        for item in filtered:
+            if can_reveal_pii(item, current_user):
+                contacts[item.id] = await contact_for_candidate(db, item.candidate)
+    headers, rows = build_export_rows(filtered, blind_mode=effective_blind, contacts=contacts)
 
     if not effective_blind:
         ip, ua = _request_meta(request)
@@ -1574,20 +1618,8 @@ async def get_screening_detail(
     record = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, record.id)
 
-    reveal = can_reveal_pii(record, current_user, include_pii=include_pii)
-    if reveal and include_pii:
-        ip, ua = _request_meta(request)
-        await record_pii_access_audit(
-            db,
-            user=current_user,
-            screening=record,
-            reason="manual_pii_reveal_in_xai_viewer",
-            ip_address=ip,
-            user_agent=ua,
-        )
-        await db.commit()
-
-    return _to_detail(record, reveal_pii=reveal, hitl_history=history)
+    return await _detail_with_access(db, record, current_user, history,
+                                     "manual_pii_reveal_in_xai_viewer" if include_pii else "legacy_detail")
 
 
 @router.get("/{target_id}/screenings/{screening_id}/hitl-history", response_model=list[HITLReviewOut])
@@ -1695,7 +1727,7 @@ async def get_original_resume_file(
     await db.commit()
 
     download_url = await storage.generate_presigned_download_url(
-        target_key,
+        await resolve_private_storage_key(db, record.resume.id, target_key),
         expires_in=expires_in,
         filename=target_name,
     )
@@ -1739,7 +1771,7 @@ async def propose_screening_review(
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
-    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+    return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
 
 
 @router.post("/{target_id}/screenings/{screening_id}/override-draft", response_model=ScreeningDetail)
@@ -1773,7 +1805,7 @@ async def submit_draft_override(
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
-    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+    return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
 
 
 @router.delete("/{target_id}/screenings/{screening_id}/override-draft", response_model=ScreeningDetail)
@@ -1800,7 +1832,7 @@ async def cancel_draft_override(
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
-    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+    return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
 
 
 @router.post("/{target_id}/screenings/{screening_id}/override-decision", response_model=ScreeningDetail)
@@ -1831,7 +1863,7 @@ async def decide_draft_override(
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
-    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+    return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
 
 
 @router.post("/{target_id}/screenings/{screening_id}/final-decision", response_model=ScreeningDetail)
@@ -1862,7 +1894,7 @@ async def submit_final_decision(
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
-    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+    return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
 
 
 @router.post("/{target_id}/screenings/{screening_id}/shortlist", response_model=ScreeningDetail)
@@ -1915,4 +1947,4 @@ async def toggle_shortlist(
     await db.commit()
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
-    return _to_detail(refreshed, reveal_pii=can_reveal_pii(refreshed, current_user), hitl_history=history)
+    return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")

@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 import sqlalchemy as sa
+from sqlalchemy.util.concurrency import await_only
 
 from alembic import op
 
@@ -22,10 +23,11 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     """Upgrade schema using the master V1 SQL migration."""
     migration_file = Path(__file__).resolve().parents[2] / "migrations" / "V1__init_schema.sql"
-    if migration_file.exists():
-        sql_content = migration_file.read_text(encoding="utf-8")
-        # Execute migration statements
-        op.execute(sa.text(sql_content))
+    sql_content = migration_file.read_text(encoding="utf-8")
+    # asyncpg supports multi-statement SQL through its raw connection,
+    # while SQLAlchemy's prepared statements accept only one statement.
+    raw_connection = op.get_bind().connection
+    await_only(raw_connection.driver_connection.execute(sql_content))
 
 
 def downgrade() -> None:

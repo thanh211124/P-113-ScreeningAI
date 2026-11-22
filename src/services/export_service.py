@@ -69,6 +69,7 @@ def build_export_rows(
     screenings: list[Screening],
     *,
     blind_mode: bool = True,
+    contacts: dict | None = None,
 ) -> tuple[list[str], list[list[Any]]]:
     """Chuẩn bị tiêu đề cột và dữ liệu từng dòng cho CSV / XLSX."""
     headers = [
@@ -143,7 +144,11 @@ def build_export_rows(
         if not blind_mode:
             unlocked = hitl_status == HITLStatus.FINAL_SHORTLISTED
             if unlocked and s.candidate is not None:
-                row.extend([s.candidate.full_name, s.candidate.email, s.candidate.phone or ""])
+                contact = (contacts or {}).get(s.id)
+                if contact is not None:
+                    row.extend([contact.get("full_name", ""), contact.get("email", ""), contact.get("phone") or ""])
+                else:
+                    row.extend([s.candidate.full_name, s.candidate.email, s.candidate.phone or ""])
             else:
                 row.extend(["[ẨN DANH]", "[ẨN DANH]", "[ẨN DANH]"])
         rows.append(_sanitize_row(row))

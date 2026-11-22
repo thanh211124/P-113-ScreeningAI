@@ -1,0 +1,36 @@
+import { Link, useSearchParams } from 'react-router'
+import { BriefcaseBusiness, MessageSquareText } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
+import EmptyState from '@/components/empty-state'
+import ErrorState from '@/components/error-state'
+import InterviewWorkspace from '@/features/interviews/interview-workspace'
+import { getErrorMessage } from '@/api/api-error'
+import { ROUTES } from '@/constants/routes'
+import { useCampaigns } from '@/hooks/use-campaigns'
+import { useInterviewCandidates } from '@/hooks/use-interviews'
+
+export default function InterviewsPage() {
+  const [params, setParams] = useSearchParams()
+  const campaigns = useCampaigns({ page: 1, size: 100 })
+  const requestedCampaign = params.get('campaignId') ?? ''
+  const campaignId = campaigns.data?.items.some((c) => c.id === requestedCampaign) ? requestedCampaign : campaigns.data?.items[0]?.id ?? ''
+  const rawPage = Number(params.get('page') ?? 1)
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
+  const candidates = useInterviewCandidates(campaignId, page)
+  const requestedScreening = params.get('screeningId') ?? ''
+  const selected = requestedScreening
+    ? candidates.data?.items.find((c) => c.screeningId === requestedScreening) ?? { screeningId: requestedScreening, maskedCode: 'Hồ sơ được chọn', rank: null, activeVersion: 0 }
+    : candidates.data?.items[0]
+  return <div className="space-y-5">
+    <header className="flex flex-wrap items-end justify-between gap-4 border-b pb-4"><div><h1 className="text-2xl font-semibold tracking-tight">Chuẩn bị phỏng vấn</h1><p className="mt-1 text-sm text-muted-foreground">Kế hoạch và câu hỏi cá nhân hóa cho ứng viên đã được HR chốt Shortlist.</p></div><Button variant="outline" asChild><Link to={ROUTES.screeningForCampaign(campaignId, 'shortlist')}>Về Shortlist đã chốt</Link></Button></header>
+    {campaigns.isLoading ? <Skeleton className="h-10 w-full" /> : campaigns.isError ? <ErrorState message={getErrorMessage(campaigns.error, 'Không tải được đợt tuyển dụng.')} onRetry={() => void campaigns.refetch()} /> : !campaignId ? <EmptyState icon={<BriefcaseBusiness className="size-6" />} title="Chưa có đợt tuyển dụng" description="Tạo đợt tuyển dụng và hoàn tất HR duyệt trước khi chuẩn bị phỏng vấn." /> : <>
+      <label className="block max-w-lg space-y-1 text-sm">Đợt tuyển dụng<select className="h-10 w-full rounded-md border bg-background px-3" value={campaignId} onChange={(e) => setParams({ campaignId: e.target.value })}>{campaigns.data?.items.map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}</select></label>
+      {candidates.isLoading ? <Skeleton className="h-72 w-full" /> : candidates.isError ? <ErrorState message={getErrorMessage(candidates.error, 'Không tải được danh sách vòng phỏng vấn.')} onRetry={() => void candidates.refetch()} /> : !selected ? <EmptyState icon={<MessageSquareText className="size-6" />} title="Chưa có hồ sơ qua Final Gate" description="Chỉ hồ sơ đã được HR Manager chốt Shortlist mới xuất hiện tại đây." /> : <div className="grid gap-5 lg:grid-cols-[230px_minmax(0,1fr)]">
+        <aside className="space-y-2"><h2 className="mb-3 text-sm font-medium">Ứng viên đã duyệt ({candidates.data?.total})</h2>{candidates.data?.items.map((candidate) => <Button key={candidate.screeningId} className="h-auto w-full justify-start py-3" variant={candidate.screeningId === selected.screeningId ? 'secondary' : 'outline'} onClick={() => setParams({ campaignId, screeningId: candidate.screeningId, page: String(page) })}><div className="text-left"><p>{candidate.maskedCode}</p><p className="mt-1 text-xs text-muted-foreground">Hạng {candidate.rank ?? '—'} · {candidate.activeVersion > 0 ? `Kế hoạch v${candidate.activeVersion}` : 'Đang chuẩn bị'}</p></div></Button>)}</aside>
+        <InterviewWorkspace key={`${campaignId}:${selected.screeningId}`} campaignId={campaignId} screeningId={selected.screeningId} maskedCode={selected.maskedCode} />
+      </div>}
+      {(candidates.data?.total ?? 0) > 100 && <div className="flex items-center gap-3"><Button variant="outline" disabled={page <= 1} onClick={() => setParams({ campaignId, page: String(page - 1) })}>Trang trước</Button><span className="text-sm">Trang {page}</span><Button variant="outline" disabled={page * 100 >= (candidates.data?.total ?? 0)} onClick={() => setParams({ campaignId, page: String(page + 1) })}>Trang sau</Button></div>}
+    </>}
+  </div>
+}

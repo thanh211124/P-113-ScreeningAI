@@ -1,16 +1,19 @@
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.api.auth import router as auth_router
 from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
+from src.api.interviews import router as interviews_router
 from src.api.routes import router
 from src.api.screenings import register_screening_error_handlers
 from src.api.screenings import router as screenings_router
 from src.config import get_settings
+from src.services.interview_errors import InterviewError
 from src.services.storage_service import get_storage_service
 
 logger = logging.getLogger(__name__)
@@ -53,8 +56,23 @@ app.include_router(campaigns_router, prefix="/api")
 app.include_router(campaigns_router, prefix="/api/v1")
 app.include_router(screenings_router, prefix="/api")
 app.include_router(screenings_router, prefix="/api/v1")
+app.include_router(interviews_router, prefix="/api")
+app.include_router(interviews_router, prefix="/api/v1")
 register_campaign_error_handlers(app)
 register_screening_error_handlers(app)
+
+
+@app.exception_handler(InterviewError)
+async def interview_error_handler(request: Request, exc: InterviewError):
+    return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+
+
+@app.middleware("http")
+async def private_api_responses(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/health")

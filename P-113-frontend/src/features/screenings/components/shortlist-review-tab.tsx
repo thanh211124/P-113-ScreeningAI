@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import {
   AlertTriangle,
   ArrowUpDown,
@@ -71,6 +72,7 @@ import {
   maskFilenameForBlindMode,
 } from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
+import { ROUTES } from '@/constants/routes'
 import { isAdmin, isHRManager } from '@/constants/roles'
 import { useAuth } from '@/hooks/use-auth'
 import { useDebounce } from '@/hooks/use-debounce'
@@ -1552,6 +1554,11 @@ export default function CampaignScreeningTab({
                             </>
                           )}
 
+                          {stage === 'shortlist' && (
+                            <Button variant="outline" size="sm" className="h-8 px-2.5 text-xs" asChild>
+                              <Link to={ROUTES.interviewForScreening(campaign.id, row.id)}>Chuẩn bị phỏng vấn</Link>
+                            </Button>
+                          )}
                           {(stage === 'shortlist' || stage === 'rejected') && (
                             <Button
                               type="button"

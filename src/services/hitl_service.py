@@ -247,7 +247,8 @@ async def record_pii_access_audit(
         action="PII_DE_ANONYMIZED",
         screening_id=screening.id,
         old_values={"masked_code": screening.masked_code},
-        new_values={"reason": reason, "hitl_status": derive_hitl_status(screening).value},
+        new_values={"eventType": "PII_UNMASK", "reason": reason, "hitl_status": derive_hitl_status(screening).value,
+                    "hitlVersion": get_hitl_version(screening)},
         ip_address=ip_address,
         user_agent=user_agent,
     )
@@ -781,14 +782,13 @@ async def apply_final_gate_decision(
         user_agent=user_agent,
     )
     if decision == FinalGateDecision.FINAL_SHORTLISTED:
-        await record_pii_access_audit(
-            db,
-            user=checker,
-            screening=screening,
-            reason="final_shortlisted_pii_unlocked",
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
+        _add_audit_log(db, user=checker, action="PII_DE_ANONYMIZED", screening_id=screening.id,
+                       new_values={"eventType": "PII_ELIGIBILITY_GRANTED", "hitl_status": next_status.value,
+                                   "reason": "final_shortlisted_pii_unlocked"},
+                       ip_address=ip_address, user_agent=user_agent)
+    from src.services.interview_jobs import on_final_decision
+
+    await on_final_decision(db, screening, checker.id)
     await db.flush()
     return screening
 
