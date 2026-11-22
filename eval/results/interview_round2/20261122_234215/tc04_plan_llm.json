@@ -1,0 +1,121 @@
+{
+  "screeningId": "10afeb34-1736-4309-b4f9-7fec81a3b604",
+  "maskedCode": "CAND-23DCCB",
+  "state": "ready",
+  "activeVersion": 1,
+  "sourceChanged": false,
+  "activePlan": {
+    "planId": "2bd1fe5c-cc17-47a4-a306-d8db0c2df7a9",
+    "revisionId": "cb46ff82-64c9-4e28-99b5-3d7b6f5c55f3",
+    "revisionNumber": 1,
+    "source": "ai",
+    "notes": "",
+    "agenda": [
+      {
+        "title": "Introduction and Role Overview",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Technical Skills and Experience Discussion",
+        "durationMinutes": 15
+      },
+      {
+        "title": "Project and Problem-Solving Exploration",
+        "durationMinutes": 10
+      },
+      {
+        "title": "Compensation and Expectations",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Candidate Questions and Closing",
+        "durationMinutes": 10
+      }
+    ],
+    "questions": [
+      {
+        "id": null,
+        "category": "technical_depth",
+        "rationale": "Đánh giá khả năng tối ưu hóa cơ sở dữ liệu và cải thiện hiệu suất hệ thống.",
+        "orderIndex": 0,
+        "questionText": "Bạn có thể chia sẻ chi tiết về cách bạn đã \"tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms\" không?",
+        "citationSource": "cv",
+        "contextCitation": "Tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích rõ ràng cách tối ưu hóa đã thực hiện.",
+          "excellent": "Cung cấp chi tiết các bước tối ưu hóa và kết quả đạt được.",
+          "acceptable": "Giải thích được một số bước tối ưu hóa cơ bản."
+        },
+        "targetSkillOrGap": "PostgreSQL optimization"
+      },
+      {
+        "id": null,
+        "category": "missing_skill",
+        "rationale": "Xác định mức độ quen thuộc của ứng viên với Docker, một kỹ năng còn thiếu theo JD.",
+        "orderIndex": 1,
+        "questionText": "Bạn đã từng làm việc với Docker chưa? Nếu có, bạn đã sử dụng Docker như thế nào trong các dự án của mình?",
+        "citationSource": "jd",
+        "contextCitation": "Đóng gói và triển khai ứng dụng bằng Docker.",
+        "evaluationRubric": {
+          "poor": "Chưa từng làm việc với Docker hoặc không có kiến thức cơ bản.",
+          "excellent": "Có kinh nghiệm sử dụng Docker trong các dự án thực tế.",
+          "acceptable": "Có kiến thức cơ bản về Docker nhưng chưa áp dụng nhiều."
+        },
+        "targetSkillOrGap": "Docker"
+      },
+      {
+        "id": null,
+        "category": "project_probe",
+        "rationale": "Hiểu rõ hơn về cách ứng viên áp dụng kỹ năng kỹ thuật trong các dự án thực tế.",
+        "orderIndex": 2,
+        "questionText": "Trong dự án xây dựng dịch vụ đối soát giao dịch ngân hàng, bạn đã sử dụng Python và Celery như thế nào để đảm bảo hiệu suất và độ tin cậy?",
+        "citationSource": "cv",
+        "contextCitation": "Xây dựng dịch vụ đối soát giao dịch ngân hàng bằng Python và Celery.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích rõ ràng cách sử dụng Python và Celery.",
+          "excellent": "Cung cấp chi tiết về cách sử dụng Python và Celery để đảm bảo hiệu suất và độ tin cậy.",
+          "acceptable": "Giải thích được cách sử dụng Python và Celery nhưng thiếu chi tiết."
+        },
+        "targetSkillOrGap": "Python and Celery"
+      },
+      {
+        "id": null,
+        "category": "technical_depth",
+        "rationale": "Đánh giá kinh nghiệm với các công nghệ ưu tiên theo JD.",
+        "orderIndex": 3,
+        "questionText": "Bạn có kinh nghiệm nào với Kubernetes hoặc Redis không? Nếu có, bạn đã sử dụng chúng như thế nào?",
+        "citationSource": "jd",
+        "contextCitation": "Có kinh nghiệm với Kubernetes, Redis.",
+        "evaluationRubric": {
+          "poor": "Không có kinh nghiệm với Kubernetes hoặc Redis.",
+          "excellent": "Có kinh nghiệm sâu rộng và đã sử dụng Kubernetes hoặc Redis trong các dự án thực tế.",
+          "acceptable": "Có kinh nghiệm cơ bản với Kubernetes hoặc Redis."
+        },
+        "targetSkillOrGap": "Kubernetes, Redis"
+      },
+      {
+        "id": null,
+        "category": "compensation_expectation",
+        "rationale": "Hiểu rõ hơn về kỳ vọng đãi ngộ của ứng viên để đảm bảo sự phù hợp với ngân sách công ty.",
+        "orderIndex": 4,
+        "questionText": "Bạn có thể chia sẻ về kỳ vọng đãi ngộ của mình cho vị trí này không?",
+        "citationSource": "none",
+        "contextCitation": null,
+        "evaluationRubric": {
+          "poor": "Không thể hiện rõ ràng kỳ vọng đãi ngộ.",
+          "excellent": "Chia sẻ rõ ràng và cụ thể về kỳ vọng đãi ngộ.",
+          "acceptable": "Có thể chia sẻ kỳ vọng đãi ngộ nhưng không cụ thể."
+        },
+        "targetSkillOrGap": "Compensation expectation"
+      }
+    ],
+    "durationMinutes": 45
+  },
+  "draft": null,
+  "job": {
+    "id": "a4d94e90-02ae-40de-a7b1-a2eb0f93e2bc",
+    "state": "succeeded",
+    "attempts": 1,
+    "errorCode": null
+  }
+}
