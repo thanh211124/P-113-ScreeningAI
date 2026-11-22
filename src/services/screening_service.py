@@ -231,6 +231,25 @@ def _select_evidence_quotes_deterministic(cv_data: ParsedCV, matched_skills: lis
     return quotes or cv_data.evidence_lines[: min(2, limit)]
 
 
+def verify_evidence_quotes(quotes: list[str], anonymized_text: str) -> tuple[list[str], list[str]]:
+    """Hậu kiểm trích dẫn AI (OPT-02 / US-16): phân tách câu trích dẫn khớp nguyên văn vs câu tóm lược/ảo giác."""
+    if not quotes:
+        return [], []
+    norm_text = re.sub(r"\s+", " ", (anonymized_text or "").strip()).lower()
+    verified: list[str] = []
+    unverified: list[str] = []
+    for raw_q in quotes:
+        q = (raw_q or "").strip()
+        if not q:
+            continue
+        norm_q = re.sub(r"\s+", " ", q).lower()
+        if len(norm_q) >= 4 and norm_q in norm_text:
+            verified.append(q)
+        else:
+            unverified.append(q)
+    return verified, unverified
+
+
 # -----------------------------------------------------------------------------
 # Stage 1: Deterministic Hard Knockout Gates (100% Pure Python)
 # -----------------------------------------------------------------------------
@@ -276,11 +295,9 @@ def run_hard_knockout_gates(
     if mandatory_skills and len(matched_mandatory) == 0:
         reasons.append(f"Thiếu toàn bộ kỹ năng bắt buộc của JD ({', '.join(mandatory_skills[:6])})")
 
-    # Gate 4: Chồng lấn thời gian làm việc nghiêm trọng (> 3 tháng)
-    if cv_data.date_overlap_detected:
-        reasons.append(
-            f"Phát hiện chồng lấn thời gian làm việc nghiêm trọng ({cv_data.date_overlap_months} tháng > 3 tháng)"
-        )
+    # Lưu ý: `date_overlap_detected` KHÔNG còn là Hard Knockout ở Stage 1 vì rất dễ gây oan
+    # (sinh viên làm nhiều dự án song song, đi làm part-time/freelance, hoặc CV 2 cột gộp ngày học & làm).
+    # Thay vào đó, cờ chồng lấn được giữ nguyên trong `flags` và chuyển cho Stage 2 AI đánh giá ngữ cảnh.
 
     return len(reasons) == 0, reasons, salary_exceeded
 
@@ -298,7 +315,8 @@ QUY TẮC BẮT BUỘC:
 3. `evidence_quotes`: Trích dẫn NGUYÊN VĂN (verbatim) 2-4 câu/ý quan trọng nhất từ CV chứng minh năng lực ứng viên.
 4. `ai_rationale`: Viết ngắn gọn, súc tích, khách quan bằng tiếng Việt (3-5 câu), nêu rõ điểm mạnh, kỹ năng còn thiếu và mức độ phù hợp ngữ cảnh/domain.
 5. Không tính điểm tổng (hệ thống Python sẽ tính điểm tổng theo trọng số cố định). Chỉ chấm 4 điểm thành phần (0-100): skill_score, experience_score, education_score, domain_score.
-6. Nếu chế độ là OJT/Fresher: tập trung vào nền tảng kỹ năng, học vấn, dự án cá nhân; không chấm thấp experience_score chỉ vì chưa đi làm chính thức."""
+6. Nếu chế độ là OJT/Fresher: tập trung vào nền tảng kỹ năng, học vấn, dự án cá nhân; không chấm thấp experience_score chỉ vì chưa đi làm chính thức.
+7. Nếu hệ thống gắn cờ `date_overlap_detected` hoặc `employment_gap_detected`: hãy đánh giá THEO NGỮ CẢNH CV (ví dụ: vừa học đại học vừa làm dự án/thực tập, làm part-time/freelance song song là hoàn toàn bình thường — KHÔNG tự động đánh rớt). Chỉ ghi chú nhẹ trong `ai_rationale` để HR xác minh khi phỏng vấn nếu thực sự có dấu hiệu mâu thuẫn hai công việc toàn thời gian."""
 
 
 def _build_llm_user_prompt(
@@ -327,6 +345,8 @@ def _build_llm_user_prompt(
         "masked_code": cv_data.masked_code,
         "verified_total_experience_years": cv_data.total_experience_years,
         "verified_highest_education": cv_data.highest_education,
+        "date_overlap_detected": cv_data.date_overlap_detected,
+        "date_overlap_months": cv_data.date_overlap_months,
         "employment_gap_detected": cv_data.employment_gap_detected,
         "max_employment_gap_years": cv_data.max_employment_gap_years,
     }
@@ -618,6 +638,8 @@ async def evaluate_candidate(
         confidence -= 0.12
     if cv_data.employment_gap_detected:
         confidence -= 0.05
+    if cv_data.date_overlap_detected:
+        confidence -= 0.08
     confidence_score = round(max(0.3, min(1.0, confidence)), 2)
 
     # Đảm bảo ai_rationale luôn kèm dẫn chứng nếu có
@@ -625,6 +647,10 @@ async def evaluate_candidate(
     if llm_out.evidence_quotes and "Dẫn chứng" not in rationale:
         quotes_str = " ; ".join(f'"{q}"' for q in llm_out.evidence_quotes[:3])
         rationale = f"{rationale}\nDẫn chứng từ CV: {quotes_str}"
+
+    verified_quotes, unverified_quotes = verify_evidence_quotes(
+        list(llm_out.evidence_quotes), cv_data.anonymized_text
+    )
 
     score_breakdown: dict[str, Any] = {
         "evaluation_engine": evaluation_engine,
@@ -641,6 +667,8 @@ async def evaluate_candidate(
         "missing_mandatory_skills": list(llm_out.missing_mandatory_skills),
         "matched_preferred_skills": det_matched_p,
         "evidence_quotes": list(llm_out.evidence_quotes),
+        "verified_evidence_quotes": verified_quotes,
+        "unverified_evidence_quotes": unverified_quotes,
     }
 
     flags: dict[str, Any] = {

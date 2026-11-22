@@ -1,5 +1,33 @@
 import { z } from 'zod'
 
+// US-21: schemas owned by the interview feature, shared through the existing form boundary.
+export const interviewPlanSchema = z.object({
+  durationMinutes: z.coerce.number().min(15).max(180),
+  agenda: z.array(z.object({ title: z.string().min(1), durationMinutes: z.coerce.number().min(1).max(180) })).min(1),
+  notes: z.string().max(5000),
+  questions: z.array(z.object({
+    id: z.string().nullable().optional(),
+    category: z.enum(['technical_depth', 'missing_skill', 'timeline_verification', 'document_clarification', 'project_probe', 'compensation_expectation']),
+    questionText: z.string().min(10).max(3000), rationale: z.string().min(5).max(2000),
+    targetSkillOrGap: z.string().min(1).max(100), contextCitation: z.string().nullable(),
+    citationSource: z.enum(['cv', 'jd', 'none']),
+    evaluationRubric: z.object({ poor: z.string().min(3), acceptable: z.string().min(3), excellent: z.string().min(3) }),
+    orderIndex: z.number().int().min(0).max(7),
+  })).min(5, 'Cần ít nhất 5 câu hỏi.').max(8, 'Tối đa 8 câu hỏi.'),
+}).superRefine((data, context) => {
+  if (data.agenda.reduce((sum, block) => sum + block.durationMinutes, 0) !== data.durationMinutes) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['agenda'], message: 'Tổng thời lượng agenda phải bằng thời lượng phỏng vấn.' })
+  }
+})
+
+export const interviewCompensationSchema = z.object({
+  direction: z.enum(['gross_to_net', 'net_to_gross']),
+  amount: z.string().min(1, 'Nhập số tiền.').refine((s) => Number.isFinite(Number(s)) && Number(s) >= 0, 'Số tiền không hợp lệ.'),
+  insuranceSalary: z.string().min(1).refine((s) => Number.isFinite(Number(s)) && Number(s) > 0, 'Nhập lương đóng bảo hiểm hợp lệ.'),
+  region: z.coerce.number().int().min(1).max(4), dependents: z.coerce.number().int().min(0).max(50),
+  calculationDate: z.string().min(1, 'Chọn ngày áp dụng.'),
+})
+
 export const loginSchema = z.object({
   email: z
     .string()
@@ -140,3 +168,62 @@ export function validateConfirmPassword(password: string, confirm: string): stri
   if (password !== confirm) return 'Mật khẩu xác nhận không khớp'
   return undefined
 }
+
+// ----------------------------------------------------------------------------
+// Flow 5 — HITL Maker-Checker (US-17 & US-18)
+// ----------------------------------------------------------------------------
+
+const scoreField = z.coerce
+  .number({ invalid_type_error: 'Điểm phải là số hợp lệ' })
+  .min(0, 'Điểm tối thiểu là 0')
+  .max(100, 'Điểm tối đa là 100')
+
+export const proposeReviewSchema = z
+  .object({
+    action: z.enum(['PROPOSE_SHORTLIST', 'PROPOSE_REJECT']),
+    reason: z.string().trim().max(2000, 'Lý do tối đa 2000 ký tự'),
+  })
+  .refine((data) => data.action !== 'PROPOSE_REJECT' || data.reason.length >= 5, {
+    message: 'Vui lòng nhập lý do giải trình (tối thiểu 5 ký tự) khi đề xuất loại',
+    path: ['reason'],
+  })
+
+export const draftOverrideSchema = z.object({
+  skillScore: scoreField,
+  experienceScore: scoreField,
+  educationScore: scoreField,
+  domainScore: scoreField,
+  reason: z
+    .string()
+    .trim()
+    .min(10, 'Lý do đề xuất sửa điểm cần tối thiểu 10 ký tự')
+    .max(2000, 'Lý do tối đa 2000 ký tự'),
+})
+
+export const overrideDecisionSchema = z
+  .object({
+    decision: z.enum(['approve', 'reject']),
+    notes: z.string().trim().max(2000, 'Ghi chú tối đa 2000 ký tự'),
+  })
+  .refine((data) => data.decision !== 'reject' || data.notes.length >= 5, {
+    message: 'Vui lòng nhập lý do (tối thiểu 5 ký tự) khi bác bỏ đề xuất sửa điểm',
+    path: ['notes'],
+  })
+
+export const finalDecisionSchema = z
+  .object({
+    decision: z.enum(['FINAL_SHORTLISTED', 'FINAL_REJECTED', 'RETURN_TO_PENDING']),
+    reason: z.string().trim().max(2000, 'Lý do tối đa 2000 ký tự'),
+  })
+  .refine(
+    (data) => data.decision === 'FINAL_SHORTLISTED' || data.reason.length >= 5,
+    {
+      message: 'Vui lòng nhập lý do / phản hồi (tối thiểu 5 ký tự) khi loại hoặc trả lại hồ sơ',
+      path: ['reason'],
+    },
+  )
+
+export type ProposeReviewFormInput = z.infer<typeof proposeReviewSchema>
+export type DraftOverrideFormInput = z.infer<typeof draftOverrideSchema>
+export type OverrideDecisionFormInput = z.infer<typeof overrideDecisionSchema>
+export type FinalDecisionFormInput = z.infer<typeof finalDecisionSchema>

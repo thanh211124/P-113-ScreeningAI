@@ -1,16 +1,22 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from src.api.auth import router as auth_router
 from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
+from src.api.interviews import router as interviews_router
 from src.api.routes import router
 from src.api.screenings import register_screening_error_handlers
 from src.api.screenings import router as screenings_router
 from src.config import get_settings
+from src.db.session import async_session_factory
+from src.services.interview_errors import InterviewError
+from src.services.screening_worker_service import run_screening_worker_loop
 from src.services.storage_service import get_storage_service
 
 logger = logging.getLogger(__name__)
@@ -25,8 +31,22 @@ async def lifespan(app: FastAPI):
             await get_storage_service().ensure_bucket_exists()
         except Exception as exc:  # noqa: BLE001 — không chặn khởi động dev server nếu MinIO chưa bật
             logger.warning("Object Storage bucket check skipped on startup: %s", exc)
-    yield
-    print("Shutting down...")
+
+    worker_stop = asyncio.Event()
+    worker_task: asyncio.Task[None] | None = None
+    if settings.embedded_screening_worker and settings.app_env != "test":
+        worker_task = asyncio.create_task(
+            run_screening_worker_loop(async_session_factory, stop_event=worker_stop),
+            name="cv-extraction-worker",
+        )
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            worker_stop.set()
+            worker_task.cancel()
+            await asyncio.gather(worker_task, return_exceptions=True)
+        print("Shutting down...")
 
 
 app = FastAPI(
@@ -53,8 +73,23 @@ app.include_router(campaigns_router, prefix="/api")
 app.include_router(campaigns_router, prefix="/api/v1")
 app.include_router(screenings_router, prefix="/api")
 app.include_router(screenings_router, prefix="/api/v1")
+app.include_router(interviews_router, prefix="/api")
+app.include_router(interviews_router, prefix="/api/v1")
 register_campaign_error_handlers(app)
 register_screening_error_handlers(app)
+
+
+@app.exception_handler(InterviewError)
+async def interview_error_handler(request: Request, exc: InterviewError):
+    return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+
+
+@app.middleware("http")
+async def private_api_responses(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.get("/health")

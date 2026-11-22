@@ -4,12 +4,12 @@
 
 -- 1. Initial Test Accounts (HR Manager & Senior Recruiter)
 -- Passwords:
--- hr_manager@enterprise.com -> Admin@2026 (sha256 hash below)
--- recruiter@enterprise.com  -> Recruiter@2026 (sha256 hash below)
+-- hr_manager@enterprise.com -> Admin@2026 (bcrypt hash below)
+-- recruiter@enterprise.com  -> Recruiter@2026 (bcrypt hash below)
 INSERT INTO users (id, email, hashed_password, full_name, role, department)
 VALUES
-    ('a0000000-0000-0000-0000-000000000001', 'hr_manager@enterprise.com', 'a1949176378417ec6e3e5c9a1d95079a0b22ae8080bc7102efb2518e932454a7', 'Nguyen Van Quan (HR Manager)', 'hr_manager', 'People & Operations'),
-    ('a0000000-0000-0000-0000-000000000002', 'recruiter@enterprise.com', 'f7c3bc1d808e04732adf679965ccc34ca7ae3441b17163c4618e77c77aa76077', 'Tran Thi Mai (Senior Recruiter)', 'recruiter', 'Talent Acquisition')
+    ('a0000000-0000-0000-0000-000000000001', 'hr_manager@enterprise.com', '$2b$10$mmICT5dlCc5p2OxGlVwaiuRxTDNMk6IKgwjiCUAE2Xnb3XvcSxNt2', 'Nguyen Van Quan (HR Manager)', 'hr_manager', 'People & Operations'),
+    ('a0000000-0000-0000-0000-000000000002', 'recruiter@enterprise.com', '$2b$10$7rZFGAmJrWOShXZ6tngax.kY9M1gJ0kQA6SwK3PTyTm5qk1rYqNzS', 'Tran Thi Mai (Senior Recruiter)', 'recruiter', 'Talent Acquisition')
 ON CONFLICT (email) DO NOTHING;
 
 -- 2. Standard Skills Taxonomy (ESCO & O*NET reference)

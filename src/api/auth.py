@@ -130,6 +130,21 @@ async def register(
     """Tạo tài khoản mới, trả về access token và lưu refresh token trong cookie."""
     clean_email = request.email.strip().lower()
 
+    # Prevent privilege escalation via self-registration:
+    # - ADMIN role can never be self-assigned via public register endpoint.
+    # - HR_MANAGER self-registration is blocked in production environment.
+    requested_role = request.role or UserRole.RECRUITER
+    if requested_role == UserRole.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="ADMIN_SELF_REGISTRATION_FORBIDDEN",
+        )
+    if requested_role == UserRole.HR_MANAGER and get_settings().app_env == "production":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="PRIVILEGED_ROLE_REGISTRATION_FORBIDDEN",
+        )
+
     # Check duplicate email
     existing = await db.execute(select(User).where(User.email == clean_email))
     if existing.scalar_one_or_none():
@@ -145,7 +160,7 @@ async def register(
         email=clean_email,
         hashed_password=password_hash,
         full_name=request.full_name.strip(),
-        role=request.role or UserRole.RECRUITER,
+        role=requested_role,
         is_active=True,
         is_verified=True,
     )

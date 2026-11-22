@@ -1,31 +1,32 @@
-# ---- Stage 1: Build ----
 FROM python:3.11-slim AS builder
 
-WORKDIR /app
+ENV VIRTUAL_ENV=/opt/venv
+RUN python -m venv "$VIRTUAL_ENV"
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir --user -r requirements.txt
+COPY requirements.runtime.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir -r /tmp/requirements.txt
 
-# ---- Stage 2: Production ----
+
 FROM python:3.11-slim
 
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
 WORKDIR /app
+RUN useradd --uid 10001 --create-home appuser \
+    && mkdir -p /app/data \
+    && chown appuser:appuser /app/data
 
-# Copy installed packages from builder
-COPY --from=builder /root/.local /root/.local
-ENV PATH=/root/.local/bin:$PATH
-
-# Security: run as non-root user
-RUN useradd -m appuser
-
-# Copy application code
-COPY . .
-
-# Create data directory with correct ownership
-RUN mkdir -p /app/data && chown -R appuser:appuser /app
+COPY --from=builder /opt/venv /opt/venv
+COPY --chown=appuser:appuser src/ ./src/
+COPY --chown=appuser:appuser prompts/ ./prompts/
+COPY --chown=appuser:appuser alembic/ ./alembic/
+COPY --chown=appuser:appuser migrations/ ./migrations/
+COPY --chown=appuser:appuser alembic.ini ./
 
 USER appuser
-
 EXPOSE 8000
 
 HEALTHCHECK --interval=30s --timeout=10s --retries=3 \
