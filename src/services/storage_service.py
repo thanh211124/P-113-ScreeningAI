@@ -173,6 +173,28 @@ class StorageService:
         s3_key = build_s3_key(campaign_id, file_hash, file_name)
         return await asyncio.to_thread(self._upload_sync, file_bytes, s3_key, content_type)
 
+    def _download_sync(self, s3_key: str) -> bytes:
+        client = self._get_client()
+        try:
+            resp = client.get_object(Bucket=self.bucket, Key=s3_key)
+            body = resp["Body"]
+            try:
+                return bytes(body.read())
+            finally:
+                body.close()
+        except (ClientError, BotoCoreError) as exc:
+            logger.error("Tải file từ Object Storage thất bại cho key='%s' (bucket='%s').", s3_key, self.bucket)
+            raise StorageError(
+                "STORAGE_DOWNLOAD_FAILED",
+                "Không thể tải file CV từ Object Storage (MinIO/S3).",
+            ) from exc
+
+    async def download_file_bytes(self, s3_key: str) -> bytes:
+        """Tải nội dung nhị phân của file từ MinIO/S3 vào RAM (dùng cho background extraction worker)."""
+        if not s3_key:
+            raise StorageError("STORAGE_KEY_MISSING", "Thiếu S3 key để tải file.")
+        return await asyncio.to_thread(self._download_sync, s3_key)
+
     def _presign_sync(self, s3_key: str, expires_in: int, filename: str | None) -> str:
         client = self._get_client()
         params: dict[str, Any] = {"Bucket": self.bucket, "Key": s3_key}

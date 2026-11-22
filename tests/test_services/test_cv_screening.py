@@ -150,8 +150,10 @@ async def test_stage1_knockout_short_circuits_without_invoking_llm():
 
     assert llm_calls == 0
     assert res.knockout_passed is False
-    # 4 lý do loại cứng: thiếu năm KN, vượt lương trần, thiếu sạch mandatory skills, date overlap > 3 tháng
-    assert len(res.knockout_reasons) == 4
+    # 3 lý do loại cứng: thiếu năm KN, vượt lương trần, thiếu sạch mandatory skills
+    # (chồng lấn thời gian chỉ còn là cảnh báo trong flags, không loại cứng tại Stage 1)
+    assert len(res.knockout_reasons) == 3
+    assert res.flags["date_overlap_detected"] is True
     assert res.skill_score == 0.0
     assert res.experience_score == 0.0
     assert res.education_score == 0.0
@@ -278,9 +280,11 @@ def test_unpack_cv_zip_and_parse_bytes():
 
 
 def test_screening_routes_registered_on_fastapi_app():
-    """Đảm bảo đủ 4 endpoint yêu cầu đã được mount vào FastAPI app và sinh OpenAPI hợp lệ."""
+    """Đảm bảo đủ các endpoint screening & async batch status đã được mount vào FastAPI app và sinh OpenAPI hợp lệ."""
     paths = set(app.openapi()["paths"].keys())
     assert "/api/campaigns/{target_id}/resumes/batch" in paths
+    assert "/api/campaigns/{target_id}/resumes/batches" in paths
+    assert "/api/campaigns/{target_id}/resumes/batches/{batch_id}" in paths
     assert "/api/campaigns/{target_id}/screenings" in paths
     assert "/api/campaigns/{target_id}/screenings/{screening_id}" in paths
     assert "/api/campaigns/{target_id}/screenings/{screening_id}/shortlist" in paths
@@ -377,3 +381,82 @@ def test_folder_zip_bundles_preserve_folder_match_method():
     assert len(bundles[0].attachments) == 1
     assert bundles[0].attachments[0].filename == "AWS_Cert.txt"
     assert bundles[0].attachments[0].match_method == "folder"
+
+
+@pytest.mark.asyncio
+async def test_date_overlap_is_warning_not_hard_knockout():
+    """Chồng lấn thời gian (> 3 tháng) chỉ là warning flag cho Stage 2 AI đánh giá, KHÔNG loại cứng ở Stage 1."""
+    job = _make_target_job(mode=ScoringMode.EXPERIENCED, min_exp=2.0, max_salary=40_000_000)
+    cv_text = """
+    Họ và tên: Nguyễn Minh F
+    Email: nguyenminhf@example.com
+    Mức lương mong muốn: 30 triệu VND
+
+    Kinh nghiệm làm việc:
+    - Công ty A (01/2021 - 12/2024): Backend Engineer Python, FastAPI, PostgreSQL
+    - Dự án Freelance B (06/2023 - 12/2023): Part-time Developer Python, Docker (chồng lấn 7 tháng)
+    """
+    parsed = parse_cv_text(cv_text, reference_date=datetime(2025, 1, 1, tzinfo=UTC))
+    assert parsed.date_overlap_detected is True
+    assert parsed.date_overlap_months == 7
+
+    llm_calls = 0
+
+    async def fake_llm(cv, *_args):
+        nonlocal llm_calls
+        llm_calls += 1
+        assert cv.date_overlap_detected is True
+        return (
+            CandidateEvaluationLLM(
+                skill_score=90.0,
+                experience_score=85.0,
+                education_score=80.0,
+                domain_score=85.0,
+                matched_mandatory_skills=["Python", "FastAPI", "PostgreSQL"],
+                missing_mandatory_skills=[],
+                evidence_quotes=["Backend Engineer Python, FastAPI, PostgreSQL"],
+                ai_rationale="Ứng viên phù hợp tốt; giai đoạn chồng lấn 7 tháng là dự án freelance song song nên hợp lệ.",
+            ),
+            {
+                "model": "gpt-4o-mini",
+                "prompt_tokens": 350,
+                "completion_tokens": 90,
+                "total_tokens": 440,
+                "estimated_cost_usd": 0.0001,
+            },
+        )
+
+    res = await evaluate_candidate(parsed, job, llm_evaluator=fake_llm)
+
+    assert llm_calls == 1
+    assert res.knockout_passed is True
+    assert res.knockout_reasons == []
+    assert res.verdict == AIVerdict.STRONG_MATCH
+    assert res.flags["date_overlap_detected"] is True
+    assert res.flags["date_overlap_months"] == 7
+    assert res.confidence_score < 0.92
+
+
+def test_two_column_education_dates_excluded_from_work_timeline():
+    """CV 2 cột gộp dòng học vấn (FPT University 09.2022 - 08.2026) cùng dự án không bị tính nhầm là chồng lấn."""
+    cv_text = """
+    NGUYEN THANH TUNG
+    Email: tung@example.com
+
+    PROFESSIONAL PROJECTS EDUCATION
+    Mobile E-commerce Website FPT University
+    9.2024 – 12.2024 09.2022 – 08.2026
+    Built backend API with Python, FastAPI, PostgreSQL.
+
+    AI Screening Agent Platform
+    01.2026 – 05.2026
+    Developed multi-stage screening pipeline with FastAPI and React.
+    """
+    parsed = parse_cv_text(cv_text, reference_date=datetime(2026, 6, 1, tzinfo=UTC))
+
+    # Niên khóa đại học 09.2022 - 08.2026 (48 tháng) phải bị loại khỏi work_timeline
+    assert len(parsed.work_timeline) == 2
+    assert parsed.date_overlap_detected is False
+    assert parsed.date_overlap_months == 0
+    # 4 tháng (9-12/2024) + 5 tháng (1-5/2026) = 9 tháng = 0.75 năm
+    assert parsed.total_experience_years == 0.75

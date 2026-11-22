@@ -978,6 +978,18 @@ def _parse_month_name(token: str) -> int:
     return _MONTH_MAP.get(key, 1)
 
 
+_EDU_LINE_HINT_RE = re.compile(
+    r"\b(university|college|academy|institute|school|bachelor|master|phd|gpa|major|"
+    r"đại học|cao đẳng|học viện|cử nhân|kỹ sư|sinh viên|học vấn|education)\b",
+    re.I,
+)
+_WORK_LINE_HINT_RE = re.compile(
+    r"\b(company|corp|ltd|jsc|inc|llc|công ty|engineer|developer|intern|project|"
+    r"dự án|experience|kinh nghiệm|freelance|part[- ]?time)\b",
+    re.I,
+)
+
+
 def parse_work_timeline(
     lines: list[str],
     *,
@@ -992,8 +1004,10 @@ def parse_work_timeline(
     now = reference_date or datetime.now(UTC)
     cur_year, cur_month = now.year, now.month
     intervals: list[WorkInterval] = []
+    prev_line = ""
 
     for line in lines:
+        line_intervals: list[WorkInterval] = []
         matched_on_line = False
         for m in _RANGE_MM_YYYY.finditer(line):
             sy, sm = int(m.group("sy")), int(m.group("sm"))
@@ -1001,7 +1015,7 @@ def parse_work_timeline(
             ey = cur_year if is_cur else int(m.group("ey"))
             em = cur_month if is_cur else int(m.group("em"))
             if 1970 <= sy <= cur_year + 1 and (ey, em) >= (sy, sm):
-                intervals.append(WorkInterval(sy, sm, ey, em, is_cur, m.group(0).strip()))
+                line_intervals.append(WorkInterval(sy, sm, ey, em, is_cur, m.group(0).strip()))
                 matched_on_line = True
 
         if not matched_on_line:
@@ -1011,7 +1025,7 @@ def parse_work_timeline(
                 ey = cur_year if is_cur else int(m.group("ey"))
                 em = cur_month if is_cur else _parse_month_name(m.group("em"))
                 if 1970 <= sy <= cur_year + 1 and (ey, em) >= (sy, sm):
-                    intervals.append(WorkInterval(sy, sm, ey, em, is_cur, m.group(0).strip()))
+                    line_intervals.append(WorkInterval(sy, sm, ey, em, is_cur, m.group(0).strip()))
                     matched_on_line = True
 
         if not matched_on_line:
@@ -1021,7 +1035,29 @@ def parse_work_timeline(
                 ey = cur_year if is_cur else int(m.group("ey"))
                 em = cur_month if is_cur else 12
                 if 1970 <= sy <= cur_year + 1 and ey >= sy:
-                    intervals.append(WorkInterval(sy, 1, ey, em, is_cur, m.group(0).strip()))
+                    line_intervals.append(WorkInterval(sy, 1, ey, em, is_cur, m.group(0).strip()))
+
+        if line_intervals:
+            is_edu_line = bool(_EDU_LINE_HINT_RE.search(line))
+            is_work_line = bool(_WORK_LINE_HINT_RE.search(line))
+            prev_is_edu = bool(_EDU_LINE_HINT_RE.search(prev_line))
+            prev_is_work = bool(_WORK_LINE_HINT_RE.search(prev_line))
+
+            if is_edu_line and not is_work_line:
+                # Dòng học vấn thuần (vd: "FPT University 09.2022 - 08.2026") -> bỏ qua
+                line_intervals = []
+            elif len(line_intervals) == 1 and prev_is_edu and not prev_is_work:
+                # Dòng chỉ chứa niên khóa nằm ngay dưới tên trường (vd: "FPT University\n09.2022 - 08.2026")
+                line_intervals = []
+            elif len(line_intervals) >= 2 and (is_edu_line or prev_is_edu):
+                # CV 2 cột bị gộp dòng (vd: "9.2024 – 12.2024  09.2022 – 08.2026" dưới "Project ... FPT University")
+                # Loại bỏ khoảng >= 36 tháng (niên khóa đại học 3-5 năm), giữ lại khoảng dự án/thực tập
+                line_intervals = [it for it in line_intervals if (it.end_index - it.start_index + 1) < 36]
+
+            intervals.extend(line_intervals)
+
+        if line.strip():
+            prev_line = line
 
     if not intervals:
         return [], 0.0, False, 0, False, 0.0, []

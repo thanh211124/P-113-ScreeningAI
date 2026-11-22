@@ -589,9 +589,14 @@ export interface BulkHITLResponse {
   results: BulkHITLItemResult[]
 }
 
+export type ExtractionItemStatus = 'queued' | 'processing' | 'processed' | 'duplicate' | 'failed'
+export type ExtractionBatchState = 'uploading' | 'queued' | 'processing' | 'completed' | 'completed_with_errors' | 'failed'
+
 export interface BatchUploadItemResult {
+  id?: string | null
   filename: string
-  status: 'processed' | 'duplicate' | 'failed'
+  status: ExtractionItemStatus
+  stageLabel?: string | null
   screeningId?: string | null
   maskedCode?: string | null
   overallScore?: number | null
@@ -604,13 +609,36 @@ export interface BatchUploadItemResult {
 }
 
 export interface BatchUploadResponse {
+  batchId: string
   jobId: string
+  status: Exclude<ExtractionBatchState, 'uploading'>
   totalFiles: number
+  queuedCount: number
+  processingCount: number
   processedCount: number
   duplicateCount: number
   failedCount: number
   autoShortlistedCount: number
+  progressPercent: number
   results: BatchUploadItemResult[]
+}
+
+export interface ExtractionBatchStatusResponse {
+  batchId: string
+  jobId: string
+  campaignTitle: string
+  status: Exclude<ExtractionBatchState, 'uploading'>
+  totalFiles: number
+  queuedCount: number
+  processingCount: number
+  processedCount: number
+  duplicateCount: number
+  failedCount: number
+  autoShortlistedCount: number
+  progressPercent: number
+  items: BatchUploadItemResult[]
+  createdAt: string
+  updatedAt: string
 }
 
 export interface ShortlistToggleInput {

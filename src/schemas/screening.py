@@ -302,8 +302,10 @@ class PassedCVListResponse(CamelModel):
 
 
 class BatchUploadItemResult(CamelModel):
+    id: str | None = None
     filename: str
-    status: Literal["processed", "duplicate", "failed"]
+    status: Literal["queued", "processing", "processed", "duplicate", "failed"]
+    stage_label: str | None = None
     screening_id: str | None = None
     masked_code: str | None = None
     overall_score: float | None = None
@@ -316,13 +318,38 @@ class BatchUploadItemResult(CamelModel):
 
 
 class BatchUploadResponse(CamelModel):
+    batch_id: str
     job_id: str
+    status: Literal["queued", "processing", "completed", "completed_with_errors", "failed"] = "queued"
     total_files: int
+    queued_count: int = 0
+    processing_count: int = 0
     processed_count: int
     duplicate_count: int
     failed_count: int
     auto_shortlisted_count: int
+    progress_percent: int = 0
     results: list[BatchUploadItemResult]
+
+
+class ExtractionBatchStatusResponse(CamelModel):
+    """Trạng thái thời gian thực của 1 batch trích xuất CV cho Google Drive-style Progress Widget."""
+
+    batch_id: str
+    job_id: str
+    campaign_title: str = ""
+    status: Literal["queued", "processing", "completed", "completed_with_errors", "failed"]
+    total_files: int
+    queued_count: int
+    processing_count: int
+    processed_count: int
+    duplicate_count: int
+    failed_count: int
+    auto_shortlisted_count: int
+    progress_percent: int
+    items: list[BatchUploadItemResult]
+    created_at: datetime
+    updated_at: datetime
 
 
 class ShortlistToggleRequest(CamelModel):

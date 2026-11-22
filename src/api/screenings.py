@@ -29,10 +29,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
-from src.api.campaigns import CampaignError, CampaignUser, _ensure_editable, _get_campaign, _load_skill_index
+from src.api.campaigns import CampaignError, CampaignUser, _ensure_editable, _get_campaign
 from src.config import get_settings
 from src.db.session import get_db
-from src.models.candidate import Candidate, Resume, ResumeAttachment, ResumeDuplicateLog, ResumeStatus
+from src.models.candidate import Resume, ResumeAttachment
+from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
 from src.models.hitl import HITLReview
 from src.models.screening import AIVerdict, Screening
 from src.schemas.screening import (
@@ -48,6 +49,7 @@ from src.schemas.screening import (
     CVParsedSummaryOut,
     DraftOverrideOut,
     DraftOverrideRequest,
+    ExtractionBatchStatusResponse,
     FinalDecisionRequest,
     HITLFinalDecisionOut,
     HITLProposalOut,
@@ -78,7 +80,6 @@ from src.services.cv_parser import (
     clean_anonymized_display_text,
     compute_file_hash,
     group_flat_files_into_bundles,
-    parse_cv_bundle,
     unpack_cv_zip_bundles,
 )
 from src.services.export_service import build_export_rows, render_csv_bytes, render_xlsx_bytes
@@ -107,12 +108,11 @@ from src.services.hitl_service import (
 from src.services.pii_vault import (
     access_contact,
     contact_for_candidate,
-    protect_candidate,
-    protect_resume,
     resolve_private_storage_key,
     vault_mode,
 )
-from src.services.screening_service import STRONG_MATCH_THRESHOLD, evaluate_candidate, verify_evidence_quotes
+from src.services.screening_service import STRONG_MATCH_THRESHOLD, verify_evidence_quotes
+from src.services.screening_worker_service import wake_screening_worker
 from src.services.shortlist_service import rerank_campaign_screenings
 from src.services.storage_service import StorageError, StorageService, get_storage_service
 
@@ -594,7 +594,67 @@ async def _get_screening(
 # -----------------------------------------------------------------------------
 
 
-@router.post("/{target_id}/resumes/batch", response_model=BatchUploadResponse, status_code=status.HTTP_201_CREATED)
+def _serialize_extraction_item(it: CVExtractionItem) -> BatchUploadItemResult:
+    verdict_val: AIVerdict | None = None
+    if it.verdict:
+        try:
+            verdict_val = AIVerdict(it.verdict)
+        except ValueError:
+            verdict_val = None
+    return BatchUploadItemResult(
+        id=str(it.id),
+        filename=it.filename,
+        status=it.status,  # type: ignore[arg-type]
+        stage_label=it.stage_label,
+        screening_id=str(it.screening_id) if it.screening_id else None,
+        masked_code=it.masked_code,
+        overall_score=it.overall_score,
+        verdict=verdict_val,
+        knockout_passed=it.knockout_passed,
+        is_shortlisted=it.is_shortlisted,
+        attachment_count=it.attachment_count,
+        error_code=it.error_code,
+        error_message=it.error_message,
+    )
+
+
+def _serialize_extraction_batch(
+    batch: CVExtractionBatch,
+    items: list[CVExtractionItem],
+    campaign_title: str = "",
+) -> ExtractionBatchStatusResponse:
+    queued_count = sum(1 for it in items if it.status == "queued")
+    processing_count = sum(1 for it in items if it.status == "processing")
+    processed_count = sum(1 for it in items if it.status == "processed")
+    duplicate_count = sum(1 for it in items if it.status == "duplicate")
+    failed_count = sum(1 for it in items if it.status == "failed")
+    total = max(batch.total_files, len(items))
+    done_count = processed_count + duplicate_count + failed_count
+    # Cho thêm 50% trọng số cho file đang processing để thanh tiến độ mượt như Google Drive
+    progress_pct = 100 if total == 0 else min(100, round(((done_count + processing_count * 0.4) / total) * 100))
+    if done_count >= total and total > 0:
+        progress_pct = 100
+
+    return ExtractionBatchStatusResponse(
+        batch_id=str(batch.id),
+        job_id=str(batch.job_id),
+        campaign_title=campaign_title,
+        status=batch.status,  # type: ignore[arg-type]
+        total_files=total,
+        queued_count=queued_count,
+        processing_count=processing_count,
+        processed_count=processed_count,
+        duplicate_count=duplicate_count,
+        failed_count=failed_count,
+        auto_shortlisted_count=batch.auto_shortlisted_count,
+        progress_percent=progress_pct,
+        items=[_serialize_extraction_item(it) for it in items],
+        created_at=batch.created_at,
+        updated_at=batch.updated_at,
+    )
+
+
+@router.post("/{target_id}/resumes/batch", response_model=BatchUploadResponse, status_code=status.HTTP_202_ACCEPTED)
 async def upload_resumes_batch(
     target_id: uuid.UUID,
     current_user: CampaignUser,
@@ -604,16 +664,14 @@ async def upload_resumes_batch(
     auto_shortlist: Annotated[bool, Query(alias="autoShortlist")] = True,
     min_shortlist_score: Annotated[float, Query(alias="minShortlistScore", ge=0.0, le=100.0)] = STRONG_MATCH_THRESHOLD,
 ) -> BatchUploadResponse:
-    """Upload batch CV (mảng file hoặc .zip) trực tiếp từ RAM lên MinIO/S3, ẩn danh hóa, chấm điểm 2 vòng và tạo shortlist."""
+    """Tiếp nhận batch CV, tải file thô lên Object Storage và đưa vào hàng đợi Background Worker (trả 202 ngay lập tức)."""
     job = await _get_campaign(db, target_id, current_user)
     _ensure_editable(job)
 
     if not files:
         raise CampaignError(422, "CV_FILES_REQUIRED", "Vui lòng chọn ít nhất 1 file CV (PDF/DOCX/TXT) hoặc file .zip.")
 
-    # 1. Thu thập toàn bộ file:
-    #    - ZIP có thư mục ứng viên -> gom trực tiếp theo thư mục (`folder`)
-    #    - File lẻ & ZIP phẳng -> chạy `group_flat_files_into_bundles` tự ghép chứng chỉ vào CV theo PII & tên file
+    # 1. Thu thập file & gom bundle (CV + chứng chỉ) trên RAM
     bundles: list[CandidateFileBundle] = []
     flat_files: list[tuple[str, bytes]] = []
     unmatched_certs: list[tuple[str, bytes]] = []
@@ -631,7 +689,6 @@ async def upload_resumes_batch(
                 if b.folder_name:
                     bundles.append(b)
                 else:
-                    # ZIP phẳng -> gộp chung với flat_files để ghép chéo nếu có file lẻ đi cùng
                     flat_files.append(b.primary_file)
                     for att in b.attachments:
                         flat_files.append((att.filename, att.content))
@@ -660,18 +717,26 @@ async def upload_resumes_batch(
     if not bundles and not unmatched_certs:
         raise CampaignError(422, "CV_FILES_REQUIRED", "Không tìm thấy file CV hợp lệ để xử lý.")
 
-    # 2. Tải từ điển kỹ năng chuẩn + danh sách file_hash đã có trong đợt (chống trùng lặp)
-    vocab, _ = await _load_skill_index(db)
+    # 2. Kiểm tra file_hash đã có trong đợt (cả Resume đã lưu lẫn item đang queued/processing)
     existing_hash_rows = (
         await db.execute(
-            select(Resume.file_hash, Resume.id)
+            select(Resume.file_hash)
             .join(Screening, Screening.resume_id == Resume.id)
             .where(Screening.job_id == job.id)
         )
-    ).all()
-    existing_hashes: dict[str, uuid.UUID] = {h: rid for h, rid in existing_hash_rows}
+    ).scalars().all()
+    queued_hash_rows = (
+        await db.execute(
+            select(CVExtractionItem.file_hash).where(
+                CVExtractionItem.job_id == job.id,
+                CVExtractionItem.status.in_(["queued", "processing"]),
+                CVExtractionItem.file_hash.is_not(None),
+            )
+        )
+    ).scalars().all()
+    existing_hashes: set[str] = {h for h in existing_hash_rows if h} | {h for h in queued_hash_rows if h}
 
-    # 3. Lọc trùng file_hash CV chính + chạy parse bundle (CV + chứng chỉ) & upload R2 song song
+    # 3. Chỉ upload file nhị phân lên R2/S3 song song (KHÔNG parse PDF / KHÔNG gọi LLM trong HTTP request)
     semaphore = asyncio.Semaphore(get_settings().cv_parse_concurrency)
     batch_seen_hashes: set[str] = set()
     work_items: list[tuple[CandidateFileBundle, str, bool]] = []
@@ -703,20 +768,13 @@ async def upload_resumes_batch(
             "matchConfidence": att.match_confidence,
         }
 
-    async def _process_one(bundle: CandidateFileBundle, file_hash: str, is_dup: bool) -> dict[str, Any]:
+    async def _stage_one(bundle: CandidateFileBundle, file_hash: str, is_dup: bool) -> dict[str, Any]:
         filename, content = bundle.primary_file
         if is_dup:
             return {"filename": filename, "status": "duplicate", "file_hash": file_hash}
         mime_type = _guess_mime(filename)
         async with semaphore:
             try:
-                parse_task = asyncio.to_thread(
-                    parse_cv_bundle,
-                    filename,
-                    content,
-                    bundle.attachments,
-                    known_skills=vocab,
-                )
                 primary_upload_task = storage.upload_resume_file(
                     file_bytes=content,
                     file_name=filename,
@@ -725,23 +783,17 @@ async def upload_resumes_batch(
                     file_hash=file_hash,
                 )
                 att_upload_tasks = [_upload_attachment(att) for att in bundle.attachments]
-
-                parsed_cv, upload_meta, *uploaded_attachments = await asyncio.gather(
-                    parse_task,
+                upload_meta, *uploaded_attachments = await asyncio.gather(
                     primary_upload_task,
                     *att_upload_tasks,
                 )
-
-                evaluation = await evaluate_candidate(parsed_cv, job)
                 return {
                     "filename": filename,
+                    "status": "queued",
+                    "s3_key": upload_meta["s3_key"],
                     "content_len": upload_meta["file_size"],
                     "mime_type": mime_type,
                     "file_hash": file_hash,
-                    "status": "ok",
-                    "parsed_cv": parsed_cv,
-                    "evaluation": evaluation,
-                    "s3_key": upload_meta["s3_key"],
                     "attachments": list(uploaded_attachments),
                 }
             except (CVParseError, StorageError) as exc:
@@ -751,217 +803,187 @@ async def upload_resumes_batch(
                     "error_code": exc.code,
                     "error_message": exc.message,
                 }
-            except Exception as exc:  # noqa: BLE001 — không để 1 hồ sơ lỗi làm hỏng cả batch
+            except Exception as exc:  # noqa: BLE001
                 return {
                     "filename": filename,
                     "status": "failed",
-                    "error_code": "CV_PROCESSING_ERROR",
-                    "error_message": f"Lỗi xử lý CV: {exc}",
+                    "error_code": "UPLOAD_STAGE_ERROR",
+                    "error_message": f"Lỗi tải file lên Object Storage: {exc}",
                 }
 
-    outcomes = await asyncio.gather(*(_process_one(*item) for item in work_items))
+    staged_outcomes = await asyncio.gather(*(_stage_one(*item) for item in work_items))
 
-    results: list[BatchUploadItemResult] = []
-    processed_screenings: list[tuple[int, Screening]] = []
-    processed_count = 0
-    duplicate_count = 0
-    failed_count = 0
+    # 4. Tạo bản ghi CVExtractionBatch & CVExtractionItem trong DB để Background Worker nhận xử lý
+    total_files = len(bundles) + len(unmatched_certs)
+    queued_count = sum(1 for o in staged_outcomes if o["status"] == "queued")
+    duplicate_count = sum(1 for o in staged_outcomes if o["status"] == "duplicate")
+    failed_count = sum(1 for o in staged_outcomes if o["status"] == "failed") + len(unmatched_certs)
 
-    # 4. Lưu kết quả vào PostgreSQL (Candidate + Resume + ResumeAttachment + Screening)
-    for item in outcomes:
-        filename = item["filename"]
-        if item["status"] == "duplicate":
-            duplicate_count += 1
-            results.append(
-                BatchUploadItemResult(
-                    filename=filename,
-                    status="duplicate",
-                    error_code="DUPLICATE_CV_HASH",
-                    error_message="File CV này đã được tải lên trong đợt tuyển dụng hiện tại.",
-                )
-            )
-            continue
+    initial_batch_status = (
+        "queued"
+        if queued_count > 0
+        else ("failed" if duplicate_count == 0 and failed_count > 0 else ("completed_with_errors" if failed_count > 0 else "completed"))
+    )
 
-        if item["status"] == "failed":
-            failed_count += 1
-            results.append(
-                BatchUploadItemResult(
-                    filename=filename,
-                    status="failed",
-                    error_code=item["error_code"],
-                    error_message=item["error_message"],
-                )
-            )
-            continue
-
-        parsed_cv = item["parsed_cv"]
-        evaluation = item["evaluation"]
-        s3_key = item["s3_key"]
-        file_hash = item["file_hash"]
-        attachments_meta = item["attachments"]
-
-        candidate = Candidate(
-            masked_code=parsed_cv.masked_code,
-            full_name=parsed_cv.pii.full_name,
-            email=parsed_cv.pii.email,
-            phone=parsed_cv.pii.phone,
-            gender=parsed_cv.pii.gender,
-            address=parsed_cv.pii.address,
-            current_title=parsed_cv.current_title,
-            total_experience_years=parsed_cv.total_experience_years,
-            highest_education=parsed_cv.highest_education,
-            linkedin_url=parsed_cv.pii.linkedin_url,
-            github_url=parsed_cv.pii.github_url,
-        )
-        db.add(candidate)
-        await db.flush()
-
-        parsed_payload = parsed_cv.to_parsed_data()
-        if attachments_meta:
-            parsed_payload["attachments"] = attachments_meta
-
-        resume = Resume(
-            candidate_id=candidate.id,
-            original_filename=filename[-255:],
-            storage_path=s3_key,
-            file_hash=file_hash,
-            file_size_bytes=item["content_len"],
-            mime_type=item["mime_type"],
-            ocr_raw_text=parsed_cv.raw_text,
-            anonymized_text=parsed_cv.anonymized_text,
-            parsed_data=parsed_payload,
-            status=ResumeStatus.PARSED,
-            token_usage=evaluation.token_usage,
-            uploaded_by_id=current_user.id,
-        )
-        db.add(resume)
-        await db.flush()
-
-        # Lưu từng chứng chỉ đính kèm vào bảng quan hệ `resume_attachments`
-        for att in attachments_meta:
-            db.add(
-                ResumeAttachment(
-                    resume_id=resume.id,
-                    original_filename=att["fileName"],
-                    storage_path=att["s3Key"],
-                    file_hash=att["fileHash"],
-                    file_size_bytes=att["fileSize"],
-                    mime_type=att["mimeType"],
-                    extracted_text=parsed_cv.attachment_texts.get(att["fileName"], ""),
-                    match_method=att["matchMethod"],
-                    match_confidence=att["matchConfidence"],
-                )
-            )
-
-        # Kiểm tra nếu file_hash trùng với CV ở đợt khác -> ghi nhận ResumeDuplicateLog (không chặn nộp)
-        other_resume_id = await db.scalar(
-            select(Resume.id).where(Resume.file_hash == file_hash, Resume.id != resume.id).limit(1)
-        )
-        if other_resume_id:
-            db.add(
-                ResumeDuplicateLog(
-                    source_resume_id=resume.id,
-                    matched_resume_id=other_resume_id,
-                    similarity_score=1.0,
-                    detection_type="exact_hash",
-                    details={"job_id": str(job.id), "filename": "[PRIVATE]" if vault_mode() else filename},
-                )
-            )
-
-        initial_flags = dict(evaluation.flags)
-        initial_flags.setdefault("hitl_status", HITLStatus.PENDING_REVIEW.value)
-        screening = Screening(
-            job_id=job.id,
-            candidate_id=candidate.id,
-            resume_id=resume.id,
-            stage=evaluation.stage,
-            overall_score=evaluation.overall_score,
-            skill_score=evaluation.skill_score,
-            experience_score=evaluation.experience_score,
-            education_score=evaluation.education_score,
-            deterministic_score=evaluation.deterministic_score,
-            semantic_score=evaluation.semantic_score,
-            score_breakdown=evaluation.score_breakdown,
-            ai_verdict=evaluation.verdict,
-            ai_rationale=evaluation.ai_rationale,
-            confidence_score=evaluation.confidence_score,
-            flags=initial_flags,
-            is_shortlisted=False,
-            is_rejected=evaluation.is_rejected,
-        )
-        db.add(screening)
-        await db.flush()
-
-        # US-19: parsing/pairing/scoring above stays unchanged; protect only persistence.
-        await protect_candidate(db, candidate)
-        attachment_rows = list((await db.scalars(select(ResumeAttachment).where(ResumeAttachment.resume_id == resume.id))).all())
-        await protect_resume(db, resume, attachment_rows)
-
-        existing_hashes[file_hash] = resume.id
-        processed_count += 1
-        result_idx = len(results)
-        results.append(
-            BatchUploadItemResult(
-                filename=filename,
-                status="processed",
-                screening_id=str(screening.id),
-                masked_code=candidate.masked_code,
-                overall_score=evaluation.overall_score,
-                verdict=evaluation.verdict,
-                knockout_passed=evaluation.knockout_passed,
-                is_shortlisted=False,
-                attachment_count=len(attachments_meta),
-            )
-        )
-        processed_screenings.append((result_idx, screening))
-
-    # Ghi nhận các chứng chỉ lẻ không tìm thấy CV khớp tên / PII trong batch
-    for cert_name, _ in unmatched_certs:
-        failed_count += 1
-        results.append(
-            BatchUploadItemResult(
-                filename=cert_name,
-                status="failed",
-                error_code="UNMATCHED_CERTIFICATE",
-                error_message="Không tìm thấy CV trùng tên người hoặc PII khớp với chứng chỉ này trong batch.",
-            )
-        )
-
-    # 5. Xếp hạng rank_position cho cả đợt & tự động đề xuất shortlist (PROPOSED_SHORTLIST) nếu bật
-    # Tuân thủ Maker-Checker: tuyệt đối KHÔNG tự gán is_shortlisted=True trước khi HR Manager chốt Final Gate
-    auto_shortlisted_count = 0
-    if processed_count > 0:
-        await rerank_campaign_screenings(db, job.id)
-        if auto_shortlist:
-            for _, scr in processed_screenings:
-                if (
-                    scr.knockout_passed
-                    and not scr.is_rejected
-                    and float(scr.overall_score) >= min_shortlist_score
-                ):
-                    await apply_propose_review(
-                        db,
-                        screening=scr,
-                        actor=current_user,
-                        action=ProposeAction.PROPOSE_SHORTLIST,
-                        reason=f"Đề xuất tự động khi tải lên (điểm ≥ {min_shortlist_score:g}).",
-                        is_auto=True,
-                    )
-                    auto_shortlisted_count += 1
-
-        for idx, scr in processed_screenings:
-            results[idx].is_shortlisted = bool(scr.is_shortlisted)
-
-    await db.commit()
-    return BatchUploadResponse(
-        job_id=str(job.id),
-        total_files=len(bundles) + len(unmatched_certs),
-        processed_count=processed_count,
+    batch = CVExtractionBatch(
+        job_id=job.id,
+        uploaded_by_id=current_user.id,
+        status=initial_batch_status,
+        auto_shortlist=auto_shortlist,
+        min_shortlist_score=min_shortlist_score,
+        total_files=total_files,
+        processed_count=0,
         duplicate_count=duplicate_count,
         failed_count=failed_count,
-        auto_shortlisted_count=auto_shortlisted_count,
-        results=results,
+        auto_shortlisted_count=0,
     )
+    db.add(batch)
+    await db.flush()
+
+    created_items: list[CVExtractionItem] = []
+    for o in staged_outcomes:
+        fname = o["filename"][-255:]
+        if o["status"] == "queued":
+            item_row = CVExtractionItem(
+                batch_id=batch.id,
+                job_id=job.id,
+                filename=fname,
+                s3_key=o["s3_key"],
+                file_hash=o["file_hash"],
+                file_size_bytes=o["content_len"],
+                mime_type=o["mime_type"],
+                attachments_meta=o["attachments"],
+                status="queued",
+                stage_label="Đang chờ worker xử lý...",
+                attachment_count=len(o["attachments"]),
+            )
+        elif o["status"] == "duplicate":
+            item_row = CVExtractionItem(
+                batch_id=batch.id,
+                job_id=job.id,
+                filename=fname,
+                file_hash=o.get("file_hash"),
+                status="duplicate",
+                stage_label="Trùng lặp",
+                error_code="DUPLICATE_CV_HASH",
+                error_message="File CV này đã được tải lên trong đợt tuyển dụng hiện tại.",
+            )
+        else:
+            item_row = CVExtractionItem(
+                batch_id=batch.id,
+                job_id=job.id,
+                filename=fname,
+                status="failed",
+                stage_label="Lỗi tải lên",
+                error_code=o.get("error_code") or "UPLOAD_STAGE_ERROR",
+                error_message=o.get("error_message") or "Không thể tải file lên Object Storage.",
+            )
+        db.add(item_row)
+        created_items.append(item_row)
+
+    for cert_name, _ in unmatched_certs:
+        item_row = CVExtractionItem(
+            batch_id=batch.id,
+            job_id=job.id,
+            filename=cert_name[-255:],
+            status="failed",
+            stage_label="Chưa khớp CV",
+            error_code="UNMATCHED_CERTIFICATE",
+            error_message="Không tìm thấy CV trùng tên người hoặc PII khớp với chứng chỉ này trong batch.",
+        )
+        db.add(item_row)
+        created_items.append(item_row)
+
+    await db.flush()
+    await db.commit()
+    if queued_count > 0:
+        wake_screening_worker()
+
+    done_now = duplicate_count + failed_count
+    progress_pct = 100 if total_files == 0 or done_now >= total_files else round((done_now / total_files) * 100)
+
+    return BatchUploadResponse(
+        batch_id=str(batch.id),
+        job_id=str(job.id),
+        status=batch.status,  # type: ignore[arg-type]
+        total_files=total_files,
+        queued_count=queued_count,
+        processing_count=0,
+        processed_count=0,
+        duplicate_count=duplicate_count,
+        failed_count=failed_count,
+        auto_shortlisted_count=0,
+        progress_percent=progress_pct,
+        results=[_serialize_extraction_item(it) for it in created_items],
+    )
+
+
+@router.get("/{target_id}/resumes/batches/{batch_id}", response_model=ExtractionBatchStatusResponse)
+async def get_extraction_batch_status(
+    target_id: uuid.UUID,
+    batch_id: uuid.UUID,
+    current_user: CampaignUser,
+    db: DB,
+) -> ExtractionBatchStatusResponse:
+    """Polling endpoint trả tiến độ thời gian thực của 1 batch trích xuất CV."""
+    job = await _get_campaign(db, target_id, current_user)
+    batch = await db.scalar(
+        select(CVExtractionBatch).where(
+            CVExtractionBatch.id == batch_id,
+            CVExtractionBatch.job_id == job.id,
+        )
+    )
+    if batch is None:
+        raise CampaignError(404, "EXTRACTION_BATCH_NOT_FOUND", "Không tìm thấy lô trích xuất CV.")
+
+    items = list(
+        (
+            await db.scalars(
+                select(CVExtractionItem)
+                .where(CVExtractionItem.batch_id == batch.id)
+                .order_by(CVExtractionItem.created_at, CVExtractionItem.id)
+            )
+        ).all()
+    )
+    return _serialize_extraction_batch(batch, items, campaign_title=job.title)
+
+
+@router.get("/{target_id}/resumes/batches", response_model=list[ExtractionBatchStatusResponse])
+async def list_extraction_batches(
+    target_id: uuid.UUID,
+    current_user: CampaignUser,
+    db: DB,
+    limit: Annotated[int, Query(ge=1, le=20)] = 5,
+) -> list[ExtractionBatchStatusResponse]:
+    """Lấy danh sách các lô trích xuất gần nhất của đợt tuyển dụng (hỗ trợ khôi phục Progress Widget)."""
+    job = await _get_campaign(db, target_id, current_user)
+    batches = list(
+        (
+            await db.scalars(
+                select(CVExtractionBatch)
+                .where(CVExtractionBatch.job_id == job.id)
+                .order_by(CVExtractionBatch.created_at.desc())
+                .limit(limit)
+            )
+        ).all()
+    )
+    if not batches:
+        return []
+    batch_ids = [b.id for b in batches]
+    all_items = list(
+        (
+            await db.scalars(
+                select(CVExtractionItem)
+                .where(CVExtractionItem.batch_id.in_(batch_ids))
+                .order_by(CVExtractionItem.created_at, CVExtractionItem.id)
+            )
+        ).all()
+    )
+    items_by_batch: dict[uuid.UUID, list[CVExtractionItem]] = {b.id: [] for b in batches}
+    for it in all_items:
+        items_by_batch.setdefault(it.batch_id, []).append(it)
+
+    return [_serialize_extraction_batch(b, items_by_batch.get(b.id, []), campaign_title=job.title) for b in batches]
 
 
 SortByField: TypeAlias = Literal[
@@ -987,7 +1009,8 @@ async def _load_campaign_screenings(
             joinedload(Screening.resume)
             .defer(Resume.ocr_raw_text)
             .defer(Resume.anonymized_text)
-            .selectinload(Resume.attachment_records),
+            .selectinload(Resume.attachment_records)
+            .defer(ResumeAttachment.extracted_text),
         )
         .where(Screening.job_id == job_id)
         .execution_options(populate_existing=True)

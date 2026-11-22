@@ -1,0 +1,484 @@
+"""Dedicated Background Worker Service cho trích xuất & chấm điểm CV bất đồng bộ.
+
+Kiến trúc Durable DB Queue:
+- API (`POST /resumes/batch`) chỉ upload file thô lên R2/S3 và enqueue vào `cv_extraction_batches` / `cv_extraction_items` -> trả 202 ngay lập tức.
+- Worker độc lập (`python -m src.workers.screening_worker` hoặc embedded task trong lifespan) claim từng item bằng
+  `SELECT ... FOR UPDATE SKIP LOCKED`, tải bytes từ R2/S3 vào RAM, bóc tách CV, ẩn danh PII, chấm điểm Stage 1 + Stage 2 AI,
+  lưu PostgreSQL và cập nhật tiến độ realtime cho từng file & toàn batch.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.api.campaigns import _load_skill_index
+from src.config import get_settings
+from src.models.base import utc_now
+from src.models.candidate import Candidate, Resume, ResumeAttachment, ResumeDuplicateLog, ResumeStatus
+from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
+from src.models.job import JobDescription
+from src.models.screening import Screening
+from src.models.user import User
+from src.services.cv_parser import CVParseError, MatchedAttachment, parse_cv_bundle
+from src.services.hitl_service import HITLStatus, ProposeAction, apply_propose_review
+from src.services.pii_vault import protect_candidate, protect_resume, vault_mode
+from src.services.screening_service import evaluate_candidate
+from src.services.shortlist_service import rerank_campaign_screenings
+from src.services.storage_service import StorageError, StorageService, get_storage_service
+
+logger = logging.getLogger(__name__)
+
+MAX_EXTRACTION_ATTEMPTS = 2
+LEASE_SECONDS = 180
+
+_WAKE_EVENT: asyncio.Event | None = None
+
+
+def wake_screening_worker() -> None:
+    """Đánh thức ngay lập tức embedded worker (0ms) khi API vừa enqueue batch mới."""
+    if _WAKE_EVENT is not None:
+        _WAKE_EVENT.set()
+
+
+async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None:
+    """Đồng bộ số lượng & trạng thái tổng của batch; khi tất cả item xong thì rerank & auto-propose."""
+    batch = await db.get(CVExtractionBatch, batch_id, with_for_update=True)
+    if batch is None:
+        return
+
+    items = list(
+        (await db.scalars(select(CVExtractionItem).where(CVExtractionItem.batch_id == batch_id))).all()
+    )
+    processed_count = sum(1 for it in items if it.status == "processed")
+    duplicate_count = sum(1 for it in items if it.status == "duplicate")
+    failed_count = sum(1 for it in items if it.status == "failed")
+    pending_count = sum(1 for it in items if it.status in ("queued", "processing"))
+
+    batch.processed_count = processed_count
+    batch.duplicate_count = duplicate_count
+    batch.failed_count = failed_count
+
+    if pending_count > 0:
+        batch.status = "processing"
+        return
+
+    # Tất cả item trong batch đã về trạng thái kết thúc
+    auto_shortlisted_count = 0
+    if processed_count > 0:
+        await rerank_campaign_screenings(db, batch.job_id)
+
+        if batch.auto_shortlist and batch.uploaded_by_id:
+            actor = await db.get(User, batch.uploaded_by_id)
+            if actor is not None:
+                screening_ids = [it.screening_id for it in items if it.status == "processed" and it.screening_id]
+                if screening_ids:
+                    screenings = list(
+                        (await db.scalars(select(Screening).where(Screening.id.in_(screening_ids)))).all()
+                    )
+                    for scr in screenings:
+                        if (
+                            scr.knockout_passed
+                            and not scr.is_rejected
+                            and float(scr.overall_score) >= float(batch.min_shortlist_score)
+                        ):
+                            try:
+                                await apply_propose_review(
+                                    db,
+                                    screening=scr,
+                                    actor=actor,
+                                    action=ProposeAction.PROPOSE_SHORTLIST,
+                                    reason=f"Đề xuất tự động khi tải lên (điểm ≥ {batch.min_shortlist_score:g}).",
+                                    is_auto=True,
+                                )
+                                auto_shortlisted_count += 1
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning("Auto-propose skipped for screening %s: %s", scr.id, exc)
+
+    batch.auto_shortlisted_count = auto_shortlisted_count
+    if processed_count == 0 and duplicate_count == 0 and failed_count > 0:
+        batch.status = "failed"
+    elif failed_count > 0:
+        batch.status = "completed_with_errors"
+    else:
+        batch.status = "completed"
+
+
+async def claim_next_extraction_item(
+    session_factory,
+    *,
+    batch_id: uuid.UUID | None = None,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str] | None:
+    """Claim 1 CVExtractionItem đang queued bằng FOR UPDATE SKIP LOCKED."""
+    now = utc_now()
+    async with session_factory() as db:
+        # Đánh fail các item bị treo lease quá số lần thử tối đa
+        expired_stmt = update(CVExtractionItem).where(
+            CVExtractionItem.status == "processing",
+            CVExtractionItem.lease_until < now,
+            CVExtractionItem.attempts >= MAX_EXTRACTION_ATTEMPTS,
+        )
+        if batch_id is not None:
+            expired_stmt = expired_stmt.where(CVExtractionItem.batch_id == batch_id)
+        await db.execute(
+            expired_stmt.values(
+                status="failed",
+                stage_label="Quá thời gian xử lý",
+                error_code="EXTRACTION_LEASE_EXHAUSTED",
+                error_message="Tiến trình trích xuất quá thời gian chờ. Vui lòng tải lại file này.",
+                lease_token=None,
+                lease_until=None,
+            )
+        )
+
+        item_stmt = select(CVExtractionItem).where(
+            or_(
+                CVExtractionItem.status == "queued",
+                and_(
+                    CVExtractionItem.status == "processing",
+                    CVExtractionItem.lease_until < now,
+                ),
+            ),
+            CVExtractionItem.attempts < MAX_EXTRACTION_ATTEMPTS,
+        )
+        if batch_id is not None:
+            item_stmt = item_stmt.where(CVExtractionItem.batch_id == batch_id)
+
+        item = (
+            await db.scalars(
+                item_stmt.order_by(CVExtractionItem.created_at, CVExtractionItem.id)
+                .with_for_update(skip_locked=True)
+                .limit(1)
+            )
+        ).first()
+        if item is None:
+            await db.commit()
+            return None
+
+        token = uuid.uuid4().hex
+        item.status = "processing"
+        item.stage_label = "Đang tải file & bóc tách CV..."
+        item.lease_token = token
+        item.lease_until = now + timedelta(seconds=LEASE_SECONDS)
+        item.attempts += 1
+
+        batch = await db.get(CVExtractionBatch, item.batch_id)
+        if batch is not None and batch.status == "queued":
+            batch.status = "processing"
+
+        claimed = (item.id, item.batch_id, item.job_id, token)
+        await db.commit()
+        return claimed
+
+
+async def process_one_extraction_item(
+    session_factory,
+    *,
+    storage: StorageService | None = None,
+    batch_id: uuid.UUID | None = None,
+) -> bool:
+    """Xử lý trọn vẹn 1 CVExtractionItem ngoài luồng HTTP request. Trả về True nếu đã claim được 1 item."""
+    claimed = await claim_next_extraction_item(session_factory, batch_id=batch_id)
+    if claimed is None:
+        return False
+
+    item_id, item_batch_id, job_id, token = claimed
+    storage_svc = storage or get_storage_service()
+
+    try:
+        # 1. Đọc metadata item, JD & từ điển kỹ năng từ DB (đóng transaction trước khi gọi R2/LLM)
+        async with session_factory() as db:
+            item = await db.get(CVExtractionItem, item_id)
+            job = await db.get(JobDescription, job_id)
+            batch = await db.get(CVExtractionBatch, item_batch_id)
+            if item is None or job is None or batch is None:
+                return True
+            filename = item.filename
+            s3_key = item.s3_key or ""
+            file_hash = item.file_hash or ""
+            file_size = item.file_size_bytes
+            mime_type = item.mime_type
+            attachments_meta: list[dict[str, Any]] = list(item.attachments_meta or [])
+            uploaded_by_id = batch.uploaded_by_id
+            vocab, _ = await _load_skill_index(db)
+
+        # 2. Tải file gốc & chứng chỉ đính kèm từ Object Storage (R2/S3) vào RAM
+        primary_bytes = await storage_svc.download_file_bytes(s3_key)
+        matched_attachments: list[MatchedAttachment] = []
+        for att in attachments_meta:
+            att_key = str(att.get("s3Key") or "")
+            if not att_key:
+                continue
+            att_bytes = await storage_svc.download_file_bytes(att_key)
+            matched_attachments.append(
+                MatchedAttachment(
+                    filename=str(att.get("fileName") or "attachment.pdf"),
+                    content=att_bytes,
+                    match_method=str(att.get("matchMethod") or "folder"),
+                    match_confidence=float(att.get("matchConfidence") or 1.0),
+                )
+            )
+
+        # 3. Parse CV + ẩn danh PII trong threadpool
+        parsed_cv = await asyncio.to_thread(
+            parse_cv_bundle,
+            filename,
+            primary_bytes,
+            matched_attachments,
+            known_skills=vocab,
+        )
+
+        # Cập nhật trạng thái stage để UI hiển thị realtime
+        async with session_factory() as db:
+            await db.execute(
+                update(CVExtractionItem)
+                .where(CVExtractionItem.id == item_id, CVExtractionItem.lease_token == token)
+                .values(stage_label="Đang chấm điểm AI Hybrid...")
+            )
+            await db.commit()
+
+        # 4. Stage 1 (Hard Gate) + Stage 2 (Async LLM Semantic Scoring)
+        evaluation = await evaluate_candidate(parsed_cv, job)
+
+        # 5. Lưu Candidate + Resume + ResumeAttachment + Screening vào PostgreSQL
+        async with session_factory() as db:
+            item = await db.get(CVExtractionItem, item_id, with_for_update=True)
+            if item is None or item.status != "processing" or item.lease_token != token:
+                return True
+
+            candidate = Candidate(
+                masked_code=parsed_cv.masked_code,
+                full_name=parsed_cv.pii.full_name,
+                email=parsed_cv.pii.email,
+                phone=parsed_cv.pii.phone,
+                gender=parsed_cv.pii.gender,
+                address=parsed_cv.pii.address,
+                current_title=parsed_cv.current_title,
+                total_experience_years=parsed_cv.total_experience_years,
+                highest_education=parsed_cv.highest_education,
+                linkedin_url=parsed_cv.pii.linkedin_url,
+                github_url=parsed_cv.pii.github_url,
+            )
+            db.add(candidate)
+            await db.flush()
+
+            parsed_payload = parsed_cv.to_parsed_data()
+            if attachments_meta:
+                parsed_payload["attachments"] = attachments_meta
+
+            resume = Resume(
+                candidate_id=candidate.id,
+                original_filename=filename[-255:],
+                storage_path=s3_key,
+                file_hash=file_hash,
+                file_size_bytes=file_size,
+                mime_type=mime_type,
+                ocr_raw_text=parsed_cv.raw_text,
+                anonymized_text=parsed_cv.anonymized_text,
+                parsed_data=parsed_payload,
+                status=ResumeStatus.PARSED,
+                token_usage=evaluation.token_usage,
+                uploaded_by_id=uploaded_by_id,
+            )
+            db.add(resume)
+            await db.flush()
+
+            for att in attachments_meta:
+                db.add(
+                    ResumeAttachment(
+                        resume_id=resume.id,
+                        original_filename=att["fileName"],
+                        storage_path=att["s3Key"],
+                        file_hash=att["fileHash"],
+                        file_size_bytes=att["fileSize"],
+                        mime_type=att["mimeType"],
+                        extracted_text=parsed_cv.attachment_texts.get(att["fileName"], ""),
+                        match_method=att["matchMethod"],
+                        match_confidence=att["matchConfidence"],
+                    )
+                )
+
+            other_resume_id = await db.scalar(
+                select(Resume.id).where(Resume.file_hash == file_hash, Resume.id != resume.id).limit(1)
+            )
+            if other_resume_id:
+                db.add(
+                    ResumeDuplicateLog(
+                        source_resume_id=resume.id,
+                        matched_resume_id=other_resume_id,
+                        similarity_score=1.0,
+                        detection_type="exact_hash",
+                        details={"job_id": str(job_id), "filename": "[PRIVATE]" if vault_mode() else filename},
+                    )
+                )
+
+            initial_flags = dict(evaluation.flags)
+            initial_flags.setdefault("hitl_status", HITLStatus.PENDING_REVIEW.value)
+            screening = Screening(
+                job_id=job_id,
+                candidate_id=candidate.id,
+                resume_id=resume.id,
+                stage=evaluation.stage,
+                overall_score=evaluation.overall_score,
+                skill_score=evaluation.skill_score,
+                experience_score=evaluation.experience_score,
+                education_score=evaluation.education_score,
+                deterministic_score=evaluation.deterministic_score,
+                semantic_score=evaluation.semantic_score,
+                score_breakdown=evaluation.score_breakdown,
+                ai_verdict=evaluation.verdict,
+                ai_rationale=evaluation.ai_rationale,
+                confidence_score=evaluation.confidence_score,
+                flags=initial_flags,
+                is_shortlisted=False,
+                is_rejected=evaluation.is_rejected,
+            )
+            db.add(screening)
+            await db.flush()
+
+            await protect_candidate(db, candidate)
+            attachment_rows = list(
+                (await db.scalars(select(ResumeAttachment).where(ResumeAttachment.resume_id == resume.id))).all()
+            )
+            await protect_resume(db, resume, attachment_rows)
+
+            item.status = "processed"
+            item.stage_label = "Hoàn tất"
+            item.screening_id = screening.id
+            item.masked_code = candidate.masked_code
+            item.overall_score = float(evaluation.overall_score)
+            item.verdict = evaluation.verdict.value
+            item.knockout_passed = evaluation.knockout_passed
+            item.is_shortlisted = False
+            item.error_code = None
+            item.error_message = None
+            item.lease_token = None
+            item.lease_until = None
+
+            await _refresh_batch_progress(db, item_batch_id)
+            await db.commit()
+
+    except (CVParseError, StorageError) as exc:
+        logger.warning("Extraction item %s failed (%s): %s", item_id, exc.code, exc.message)
+        await _mark_item_failed(session_factory, item_id, item_batch_id, token, exc.code, exc.message)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Unexpected error processing extraction item %s", item_id)
+        await _mark_item_failed(
+            session_factory,
+            item_id,
+            item_batch_id,
+            token,
+            "CV_PROCESSING_ERROR",
+            f"Lỗi xử lý CV: {exc}",
+        )
+
+    return True
+
+
+async def _mark_item_failed(
+    session_factory,
+    item_id: uuid.UUID,
+    batch_id: uuid.UUID,
+    token: str,
+    error_code: str,
+    error_message: str,
+) -> None:
+    async with session_factory() as db:
+        item = await db.get(CVExtractionItem, item_id, with_for_update=True)
+        if item is not None and item.lease_token == token:
+            item.status = "failed"
+            item.stage_label = "Thất bại"
+            item.error_code = error_code
+            item.error_message = error_message[:1000]
+            item.lease_token = None
+            item.lease_until = None
+            await _refresh_batch_progress(db, batch_id)
+            await db.commit()
+
+
+async def run_screening_worker_loop(
+    session_factory,
+    *,
+    stop_event: asyncio.Event | None = None,
+    poll_seconds: float | None = None,
+    concurrency: int | None = None,
+) -> None:
+    """Vòng lặp worker bất đồng bộ xử lý song song tối đa `concurrency` CV cùng lúc."""
+    global _WAKE_EVENT
+    settings = get_settings()
+    interval = poll_seconds if poll_seconds is not None else settings.screening_worker_poll_seconds
+    max_workers = max(1, concurrency if concurrency is not None else settings.cv_parse_concurrency)
+    active_tasks: set[asyncio.Task[bool]] = set()
+    wake_event = asyncio.Event()
+    _WAKE_EVENT = wake_event
+
+    logger.info("CV Extraction Background Worker started (concurrency=%d, poll=%.1fs)", max_workers, interval)
+
+    try:
+        while stop_event is None or not stop_event.is_set():
+            wake_event.clear()
+            try:
+                # Thu hồi các task đã xong
+                done_now = {t for t in active_tasks if t.done()}
+                for t in done_now:
+                    active_tasks.discard(t)
+                    if not t.cancelled() and t.exception() is not None:
+                        logger.error("Extraction worker task raised error: %s", t.exception())
+
+                # Kiểm tra nhanh xem còn item nào đang chờ không trước khi spawn thêm slot
+                if len(active_tasks) < max_workers:
+                    async with session_factory() as db:
+                        now = utc_now()
+                        queued_count = len(
+                            (
+                                await db.scalars(
+                                    select(CVExtractionItem.id)
+                                    .where(
+                                        or_(
+                                            CVExtractionItem.status == "queued",
+                                            and_(
+                                                CVExtractionItem.status == "processing",
+                                                CVExtractionItem.lease_until < now,
+                                            ),
+                                        ),
+                                        CVExtractionItem.attempts < MAX_EXTRACTION_ATTEMPTS,
+                                    )
+                                    .limit(max_workers - len(active_tasks))
+                                )
+                            ).all()
+                        )
+                    for _ in range(queued_count):
+                        active_tasks.add(asyncio.create_task(process_one_extraction_item(session_factory)))
+
+                if active_tasks:
+                    await asyncio.wait(active_tasks, timeout=interval, return_when=asyncio.FIRST_COMPLETED)
+                else:
+                    waiters: list[asyncio.Task[Any]] = [asyncio.create_task(wake_event.wait())]
+                    if stop_event is not None:
+                        waiters.append(asyncio.create_task(stop_event.wait()))
+                    try:
+                        await asyncio.wait(waiters, timeout=interval, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for w in waiters:
+                            if not w.done():
+                                w.cancel()
+                        await asyncio.gather(*waiters, return_exceptions=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.exception("Screening worker loop error; retrying in %.1fs", interval)
+                await asyncio.sleep(interval)
+    finally:
+        if _WAKE_EVENT is wake_event:
+            _WAKE_EVENT = None
+        for task in active_tasks:
+            task.cancel()
+        if active_tasks:
+            await asyncio.gather(*active_tasks, return_exceptions=True)
+        logger.info("CV Extraction Background Worker stopped.")

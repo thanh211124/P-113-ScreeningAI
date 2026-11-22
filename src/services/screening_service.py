@@ -295,11 +295,9 @@ def run_hard_knockout_gates(
     if mandatory_skills and len(matched_mandatory) == 0:
         reasons.append(f"Thiếu toàn bộ kỹ năng bắt buộc của JD ({', '.join(mandatory_skills[:6])})")
 
-    # Gate 4: Chồng lấn thời gian làm việc nghiêm trọng (> 3 tháng)
-    if cv_data.date_overlap_detected:
-        reasons.append(
-            f"Phát hiện chồng lấn thời gian làm việc nghiêm trọng ({cv_data.date_overlap_months} tháng > 3 tháng)"
-        )
+    # Lưu ý: `date_overlap_detected` KHÔNG còn là Hard Knockout ở Stage 1 vì rất dễ gây oan
+    # (sinh viên làm nhiều dự án song song, đi làm part-time/freelance, hoặc CV 2 cột gộp ngày học & làm).
+    # Thay vào đó, cờ chồng lấn được giữ nguyên trong `flags` và chuyển cho Stage 2 AI đánh giá ngữ cảnh.
 
     return len(reasons) == 0, reasons, salary_exceeded
 
@@ -317,7 +315,8 @@ QUY TẮC BẮT BUỘC:
 3. `evidence_quotes`: Trích dẫn NGUYÊN VĂN (verbatim) 2-4 câu/ý quan trọng nhất từ CV chứng minh năng lực ứng viên.
 4. `ai_rationale`: Viết ngắn gọn, súc tích, khách quan bằng tiếng Việt (3-5 câu), nêu rõ điểm mạnh, kỹ năng còn thiếu và mức độ phù hợp ngữ cảnh/domain.
 5. Không tính điểm tổng (hệ thống Python sẽ tính điểm tổng theo trọng số cố định). Chỉ chấm 4 điểm thành phần (0-100): skill_score, experience_score, education_score, domain_score.
-6. Nếu chế độ là OJT/Fresher: tập trung vào nền tảng kỹ năng, học vấn, dự án cá nhân; không chấm thấp experience_score chỉ vì chưa đi làm chính thức."""
+6. Nếu chế độ là OJT/Fresher: tập trung vào nền tảng kỹ năng, học vấn, dự án cá nhân; không chấm thấp experience_score chỉ vì chưa đi làm chính thức.
+7. Nếu hệ thống gắn cờ `date_overlap_detected` hoặc `employment_gap_detected`: hãy đánh giá THEO NGỮ CẢNH CV (ví dụ: vừa học đại học vừa làm dự án/thực tập, làm part-time/freelance song song là hoàn toàn bình thường — KHÔNG tự động đánh rớt). Chỉ ghi chú nhẹ trong `ai_rationale` để HR xác minh khi phỏng vấn nếu thực sự có dấu hiệu mâu thuẫn hai công việc toàn thời gian."""
 
 
 def _build_llm_user_prompt(
@@ -346,6 +345,8 @@ def _build_llm_user_prompt(
         "masked_code": cv_data.masked_code,
         "verified_total_experience_years": cv_data.total_experience_years,
         "verified_highest_education": cv_data.highest_education,
+        "date_overlap_detected": cv_data.date_overlap_detected,
+        "date_overlap_months": cv_data.date_overlap_months,
         "employment_gap_detected": cv_data.employment_gap_detected,
         "max_employment_gap_years": cv_data.max_employment_gap_years,
     }
@@ -637,6 +638,8 @@ async def evaluate_candidate(
         confidence -= 0.12
     if cv_data.employment_gap_detected:
         confidence -= 0.05
+    if cv_data.date_overlap_detected:
+        confidence -= 0.08
     confidence_score = round(max(0.3, min(1.0, confidence)), 2)
 
     # Đảm bảo ai_rationale luôn kèm dẫn chứng nếu có
