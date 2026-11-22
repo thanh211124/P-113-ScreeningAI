@@ -30,6 +30,20 @@ python eval/judge.py eval/results/<ts>/judge_input.jsonl
 python eval/cost_benchmark.py
 ```
 
+## Eval Vòng 2 — UC-09 / UC-22 / UC-08 (output thực tế, LLM thật)
+
+Báo cáo: [`results/interview_round2/REPORT.md`](results/interview_round2/REPORT.md) — 12 case, 11/12 PASS qua 3 lần chạy.
+
+```powershell
+# 1. Postgres LOCAL/tạm (script từ chối host khác localhost — không chạy trên Neon)
+$env:DATABASE_URL = "postgresql+asyncpg://postgres@127.0.0.1:55439/p113_interview_tests"
+alembic upgrade head
+# 2. Cần OPENAI_API_KEY (hoặc bộ INTERVIEW_LLM_* cùng nhà cung cấp) trong .env
+$env:EVAL_DATABASE_URL = $env:DATABASE_URL
+python eval/interview_round2/run_manual_cases.py
+# → eval/results/interview_round2/<timestamp>/cases.json + plan JSON + phiếu MD/PDF
+```
+
 ## Mở rộng
 
 - Thêm case vào `golden_dataset.yaml` theo category (safety, citation, injection...).

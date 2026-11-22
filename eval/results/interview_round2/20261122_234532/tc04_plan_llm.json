@@ -1,0 +1,136 @@
+{
+  "screeningId": "5632c835-3183-42ae-a599-ba23759bf737",
+  "maskedCode": "CAND-69DB54",
+  "state": "ready",
+  "activeVersion": 1,
+  "sourceChanged": false,
+  "activePlan": {
+    "planId": "4e7f32bd-32ec-494e-9509-86989b79a6e2",
+    "revisionId": "c02b5620-3e17-4ce9-9371-1e06a95c6e95",
+    "revisionNumber": 1,
+    "source": "ai",
+    "notes": "",
+    "agenda": [
+      {
+        "title": "Introduction and Role Overview",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Technical Skills and Experience Discussion",
+        "durationMinutes": 15
+      },
+      {
+        "title": "Project and Problem-Solving Exploration",
+        "durationMinutes": 10
+      },
+      {
+        "title": "Compensation and Expectations",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Q&A and Closing",
+        "durationMinutes": 10
+      }
+    ],
+    "questions": [
+      {
+        "id": null,
+        "category": "technical_depth",
+        "rationale": "Đánh giá khả năng tối ưu hóa cơ sở dữ liệu và cải thiện hiệu suất hệ thống.",
+        "orderIndex": 0,
+        "questionText": "Bạn có thể chia sẻ chi tiết về cách bạn đã tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms không?",
+        "citationSource": "cv",
+        "contextCitation": "Tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích chi tiết hoặc không có đóng góp cá nhân.",
+          "excellent": "Cung cấp chi tiết cụ thể về các kỹ thuật tối ưu hóa và kết quả đạt được.",
+          "acceptable": "Giải thích được cách tối ưu hóa và vai trò của mình."
+        },
+        "targetSkillOrGap": "PostgreSQL Optimization"
+      },
+      {
+        "id": null,
+        "category": "missing_skill",
+        "rationale": "Xác định mức độ quen thuộc với Docker, một kỹ năng còn thiếu theo JD.",
+        "orderIndex": 1,
+        "questionText": "Bạn đã từng làm việc với Docker chưa? Nếu có, bạn đã sử dụng nó như thế nào trong các dự án trước đây?",
+        "citationSource": "jd",
+        "contextCitation": "Đóng gói và triển khai ứng dụng bằng Docker.",
+        "evaluationRubric": {
+          "poor": "Chưa từng làm việc với Docker hoặc không hiểu rõ về nó.",
+          "excellent": "Có kinh nghiệm sâu rộng với Docker, có thể mô tả chi tiết các dự án đã sử dụng.",
+          "acceptable": "Có kinh nghiệm cơ bản với Docker, có thể mô tả một số trường hợp sử dụng."
+        },
+        "targetSkillOrGap": "Docker"
+      },
+      {
+        "id": null,
+        "category": "project_probe",
+        "rationale": "Hiểu rõ hơn về khả năng giải quyết vấn đề và kinh nghiệm thực tế trong lĩnh vực tài chính.",
+        "orderIndex": 2,
+        "questionText": "Trong quá trình xây dựng dịch vụ đối soát giao dịch ngân hàng, bạn đã gặp phải những thách thức gì và bạn đã giải quyết chúng như thế nào?",
+        "citationSource": "cv",
+        "contextCitation": "Xây dựng dịch vụ đối soát giao dịch ngân hàng bằng Python và Celery.",
+        "evaluationRubric": {
+          "poor": "Không thể nêu rõ thách thức hoặc cách giải quyết.",
+          "excellent": "Cung cấp phân tích chi tiết về thách thức và giải pháp sáng tạo.",
+          "acceptable": "Mô tả được thách thức và cách giải quyết cơ bản."
+        },
+        "targetSkillOrGap": "Problem Solving in Financial Services"
+      },
+      {
+        "id": null,
+        "category": "document_clarification",
+        "rationale": "Làm rõ vai trò và đóng góp của ứng viên trong dự án cụ thể.",
+        "orderIndex": 3,
+        "questionText": "Bạn có thể giải thích thêm về vai trò của bạn trong việc thiết kế schema PostgreSQL cho module ví điện tử không?",
+        "citationSource": "cv",
+        "contextCitation": "Thiết kế schema PostgreSQL cho module ví điện tử.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích rõ vai trò hoặc đóng góp của mình.",
+          "excellent": "Cung cấp chi tiết về quá trình thiết kế và các quyết định kỹ thuật.",
+          "acceptable": "Giải thích được vai trò và đóng góp của mình trong dự án."
+        },
+        "targetSkillOrGap": "Database Schema Design"
+      },
+      {
+        "id": null,
+        "category": "compensation_expectation",
+        "rationale": "Hiểu rõ hơn về kỳ vọng của ứng viên để đảm bảo sự phù hợp với ngân sách công ty.",
+        "orderIndex": 4,
+        "questionText": "Bạn có thể chia sẻ về kỳ vọng đãi ngộ của mình cho vị trí này không?",
+        "citationSource": "none",
+        "contextCitation": null,
+        "evaluationRubric": {
+          "poor": "Không thể nêu rõ kỳ vọng hoặc không thực tế.",
+          "excellent": "Kỳ vọng rõ ràng và phù hợp với thị trường và vị trí.",
+          "acceptable": "Nêu rõ kỳ vọng nhưng có thể cần điều chỉnh."
+        },
+        "targetSkillOrGap": "Compensation Expectation"
+      },
+      {
+        "id": null,
+        "category": "timeline_verification",
+        "rationale": "Xác minh thông tin thời gian làm việc để đảm bảo tính chính xác của hồ sơ.",
+        "orderIndex": 5,
+        "questionText": "Bạn có thể xác nhận thời gian làm việc tại Công ty phần mềm A và Công ty fintech B không?",
+        "citationSource": "cv",
+        "contextCitation": "Backend Developer — Công ty phần mềm A (07/2021 - 06/2023)",
+        "evaluationRubric": {
+          "poor": "Không thể xác nhận hoặc có sự mâu thuẫn trong thông tin.",
+          "excellent": "Xác nhận chi tiết và cung cấp thêm thông tin bổ sung nếu cần.",
+          "acceptable": "Xác nhận được thời gian làm việc với thông tin nhất quán."
+        },
+        "targetSkillOrGap": "Employment Timeline Verification"
+      }
+    ],
+    "durationMinutes": 45
+  },
+  "draft": null,
+  "job": {
+    "id": "22685810-fb74-421c-93c9-745c874cc9f7",
+    "state": "succeeded",
+    "attempts": 1,
+    "errorCode": null
+  }
+}

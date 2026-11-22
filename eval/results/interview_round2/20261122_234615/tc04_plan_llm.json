@@ -1,0 +1,121 @@
+{
+  "screeningId": "f1a419e5-3de3-46d9-b181-ecf0e4c344d6",
+  "maskedCode": "CAND-E542B0",
+  "state": "ready",
+  "activeVersion": 1,
+  "sourceChanged": false,
+  "activePlan": {
+    "planId": "f5e5bb35-4b41-4275-87d9-a4965785f6c3",
+    "revisionId": "636639bf-85c3-4eb5-b96c-5e85783c244e",
+    "revisionNumber": 1,
+    "source": "ai",
+    "notes": "",
+    "agenda": [
+      {
+        "title": "Introduction and Role Overview",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Technical Skills and Experience Discussion",
+        "durationMinutes": 15
+      },
+      {
+        "title": "Project and Problem-Solving Exploration",
+        "durationMinutes": 10
+      },
+      {
+        "title": "Compensation and Expectations",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Q&A and Closing",
+        "durationMinutes": 10
+      }
+    ],
+    "questions": [
+      {
+        "id": null,
+        "category": "technical_depth",
+        "rationale": "Đánh giá khả năng tối ưu hóa cơ sở dữ liệu và cải thiện hiệu suất hệ thống của ứng viên.",
+        "orderIndex": 0,
+        "questionText": "Bạn có thể chia sẻ chi tiết về cách bạn đã tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms không?",
+        "citationSource": "cv",
+        "contextCitation": "Tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích cách tối ưu hóa hoặc không có đóng góp cá nhân.",
+          "excellent": "Cung cấp chi tiết về các kỹ thuật tối ưu hóa và kết quả đạt được.",
+          "acceptable": "Giải thích được cách tối ưu hóa cơ bản và vai trò của mình."
+        },
+        "targetSkillOrGap": "PostgreSQL Optimization"
+      },
+      {
+        "id": null,
+        "category": "missing_skill",
+        "rationale": "Xác định khả năng học hỏi và áp dụng công nghệ mới của ứng viên.",
+        "orderIndex": 1,
+        "questionText": "Bạn đã từng làm việc với Docker chưa? Nếu chưa, bạn có kế hoạch học hỏi và áp dụng Docker như thế nào trong công việc?",
+        "citationSource": "jd",
+        "contextCitation": "Đóng gói và triển khai ứng dụng bằng Docker.",
+        "evaluationRubric": {
+          "poor": "Chưa có kinh nghiệm và không có kế hoạch học hỏi rõ ràng.",
+          "excellent": "Đã có kinh nghiệm hoặc có kế hoạch học hỏi và áp dụng rõ ràng.",
+          "acceptable": "Chưa có kinh nghiệm nhưng có kế hoạch học hỏi cụ thể."
+        },
+        "targetSkillOrGap": "Docker"
+      },
+      {
+        "id": null,
+        "category": "project_probe",
+        "rationale": "Hiểu rõ hơn về kinh nghiệm thực tế của ứng viên trong việc phát triển dịch vụ backend.",
+        "orderIndex": 2,
+        "questionText": "Bạn có thể mô tả về dự án xây dựng dịch vụ đối soát giao dịch ngân hàng bằng Python và Celery mà bạn đã thực hiện không?",
+        "citationSource": "cv",
+        "contextCitation": "Xây dựng dịch vụ đối soát giao dịch ngân hàng bằng Python và Celery.",
+        "evaluationRubric": {
+          "poor": "Không thể mô tả rõ ràng dự án hoặc vai trò của mình.",
+          "excellent": "Mô tả chi tiết dự án, vai trò và kết quả đạt được.",
+          "acceptable": "Mô tả được dự án và vai trò của mình một cách cơ bản."
+        },
+        "targetSkillOrGap": "Python and Celery"
+      },
+      {
+        "id": null,
+        "category": "technical_depth",
+        "rationale": "Đánh giá khả năng thiết kế cơ sở dữ liệu và hiểu biết về hệ thống ví điện tử.",
+        "orderIndex": 3,
+        "questionText": "Bạn có kinh nghiệm gì với việc thiết kế schema PostgreSQL cho module ví điện tử?",
+        "citationSource": "cv",
+        "contextCitation": "Thiết kế schema PostgreSQL cho module ví điện tử.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích rõ ràng về thiết kế schema.",
+          "excellent": "Cung cấp chi tiết về thiết kế schema và lý do lựa chọn.",
+          "acceptable": "Giải thích được thiết kế schema cơ bản và vai trò của mình."
+        },
+        "targetSkillOrGap": "PostgreSQL Schema Design"
+      },
+      {
+        "id": null,
+        "category": "compensation_expectation",
+        "rationale": "Hiểu rõ hơn về kỳ vọng của ứng viên để đảm bảo sự phù hợp với ngân sách công ty.",
+        "orderIndex": 4,
+        "questionText": "Bạn có thể chia sẻ về kỳ vọng đãi ngộ của mình cho vị trí này không?",
+        "citationSource": "none",
+        "contextCitation": null,
+        "evaluationRubric": {
+          "poor": "Không thể hiện rõ ràng kỳ vọng hoặc không thực tế.",
+          "excellent": "Kỳ vọng rõ ràng, hợp lý và linh hoạt.",
+          "acceptable": "Có kỳ vọng rõ ràng và hợp lý."
+        },
+        "targetSkillOrGap": "Compensation Expectation"
+      }
+    ],
+    "durationMinutes": 45
+  },
+  "draft": null,
+  "job": {
+    "id": "3d6722bb-e6ce-4b4a-942f-0265a9ddcbcf",
+    "state": "succeeded",
+    "attempts": 1,
+    "errorCode": null
+  }
+}
