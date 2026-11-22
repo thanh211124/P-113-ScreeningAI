@@ -10,11 +10,20 @@ interface TokenPayload {
 }
 
 export const tokenStorage = {
-  getAccessToken: () => localStorage.getItem(STORAGE_KEYS.accessToken),
+  getAccessToken: (): string | null => {
+    const sessionToken = sessionStorage.getItem(STORAGE_KEYS.accessToken)
+    if (sessionToken) return sessionToken
+    const localToken = localStorage.getItem(STORAGE_KEYS.accessToken)
+    if (localToken) {
+      sessionStorage.setItem(STORAGE_KEYS.accessToken, localToken)
+      return localToken
+    }
+    return null
+  },
 
   getUserId: (): string | number | null => {
     try {
-      const token = localStorage.getItem(STORAGE_KEYS.accessToken)
+      const token = tokenStorage.getAccessToken()
       if (!token) return null
       const payload = jwtDecode<TokenPayload>(token)
       return payload.userId ?? null
@@ -25,7 +34,7 @@ export const tokenStorage = {
 
   isTokenExpired: (): boolean => {
     try {
-      const token = localStorage.getItem(STORAGE_KEYS.accessToken)
+      const token = tokenStorage.getAccessToken()
       if (!token) return true
       const payload = jwtDecode<TokenPayload>(token)
       if (!payload.exp) return false
@@ -36,11 +45,17 @@ export const tokenStorage = {
   },
 
   set({ accessToken }: AuthTokens) {
+    sessionStorage.setItem(STORAGE_KEYS.accessToken, accessToken)
     localStorage.setItem(STORAGE_KEYS.accessToken, accessToken)
   },
 
   clear() {
-    localStorage.removeItem(STORAGE_KEYS.accessToken)
-    localStorage.removeItem(STORAGE_KEYS.user)
+    const currentSessionToken = sessionStorage.getItem(STORAGE_KEYS.accessToken)
+    sessionStorage.removeItem(STORAGE_KEYS.accessToken)
+    sessionStorage.removeItem(STORAGE_KEYS.user)
+    if (!currentSessionToken || localStorage.getItem(STORAGE_KEYS.accessToken) === currentSessionToken) {
+      localStorage.removeItem(STORAGE_KEYS.accessToken)
+      localStorage.removeItem(STORAGE_KEYS.user)
+    }
   },
 }

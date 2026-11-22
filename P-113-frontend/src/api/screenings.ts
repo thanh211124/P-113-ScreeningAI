@@ -4,7 +4,16 @@ import type {
   AutoShortlistInput,
   AutoShortlistResponse,
   BatchUploadResponse,
+  BulkFinalDecisionInput,
+  BulkHITLResponse,
+  BulkProposeInput,
+  DraftOverrideInput,
+  FinalDecisionInput,
+  HITLReviewItem,
   OriginalFileResponse,
+  OverrideDecisionInput,
+  PassedCVList,
+  ProposeReviewInput,
   ScreeningDetail,
   ScreeningList,
   ScreeningListParams,
@@ -51,6 +60,30 @@ export async function getScreenings(campaignId: string, params: ScreeningListPar
   return res.data
 }
 
+/** GET /api/campaigns/{campaignId}/screenings/passed-cv — Danh sách ứng viên Pass vòng CV chuẩn bị sinh câu hỏi phỏng vấn */
+export async function getPassedCVCandidates(campaignId: string): Promise<PassedCVList> {
+  const res = await api.get<PassedCVList>(`/campaigns/${campaignId}/screenings/passed-cv`)
+  return res.data
+}
+
+/** GET /api/campaigns/{campaignId}/screenings/export */
+export async function exportScreeningsFile(
+  campaignId: string,
+  params: Omit<ScreeningListParams, 'page' | 'size'> & {
+    format: 'csv' | 'xlsx'
+    blindMode?: boolean
+  },
+): Promise<{ blob: Blob; filename: string }> {
+  const res = await api.get<Blob>(`/campaigns/${campaignId}/screenings/export`, {
+    params,
+    responseType: 'blob',
+  })
+  const disposition = String(res.headers['content-disposition'] ?? '')
+  const match = disposition.match(/filename="?([^"]+)"?/i)
+  const fallbackName = `shortlist_${campaignId.slice(0, 8)}.${params.format}`
+  return { blob: res.data, filename: match?.[1] ?? fallbackName }
+}
+
 /** GET /api/campaigns/{campaignId}/screenings/{screeningId} */
 export async function getScreeningDetail(
   campaignId: string,
@@ -60,6 +93,15 @@ export async function getScreeningDetail(
   const res = await api.get<ScreeningDetail>(`/campaigns/${campaignId}/screenings/${screeningId}`, {
     params: includePii ? { includePii: true } : undefined,
   })
+  return res.data
+}
+
+/** GET /api/campaigns/{campaignId}/screenings/{screeningId}/hitl-history */
+export async function getScreeningHitlHistory(
+  campaignId: string,
+  screeningId: string,
+): Promise<HITLReviewItem[]> {
+  const res = await api.get<HITLReviewItem[]>(`/campaigns/${campaignId}/screenings/${screeningId}/hitl-history`)
   return res.data
 }
 
@@ -92,5 +134,83 @@ export async function getOriginalResumeFile(
   const res = await api.get<OriginalFileResponse>(`/campaigns/${campaignId}/screenings/${screeningId}/original-file`, {
     params: s3Key ? { s3Key, expiresIn } : { expiresIn },
   })
+  return res.data
+}
+
+/** UC-06 (US-17): POST /api/campaigns/{campaignId}/screenings/{screeningId}/propose */
+export async function proposeScreeningReview(
+  campaignId: string,
+  screeningId: string,
+  input: ProposeReviewInput,
+): Promise<ScreeningDetail> {
+  const res = await api.post<ScreeningDetail>(`/campaigns/${campaignId}/screenings/${screeningId}/propose`, input)
+  return res.data
+}
+
+/** UC-06 (US-17): POST /api/campaigns/{campaignId}/screenings/bulk-propose */
+export async function bulkProposeScreenings(
+  campaignId: string,
+  input: BulkProposeInput,
+): Promise<BulkHITLResponse> {
+  const res = await api.post<BulkHITLResponse>(`/campaigns/${campaignId}/screenings/bulk-propose`, input)
+  return res.data
+}
+
+/** UC-07 (US-17): POST /api/campaigns/{campaignId}/screenings/{screeningId}/override-draft */
+export async function submitDraftOverride(
+  campaignId: string,
+  screeningId: string,
+  input: DraftOverrideInput,
+): Promise<ScreeningDetail> {
+  const res = await api.post<ScreeningDetail>(
+    `/campaigns/${campaignId}/screenings/${screeningId}/override-draft`,
+    input,
+  )
+  return res.data
+}
+
+/** UC-07 (US-17): DELETE /api/campaigns/{campaignId}/screenings/{screeningId}/override-draft */
+export async function withdrawDraftOverride(
+  campaignId: string,
+  screeningId: string,
+): Promise<ScreeningDetail> {
+  const res = await api.delete<ScreeningDetail>(
+    `/campaigns/${campaignId}/screenings/${screeningId}/override-draft`,
+  )
+  return res.data
+}
+
+/** UC-12 (US-18): POST /api/campaigns/{campaignId}/screenings/{screeningId}/override-decision */
+export async function decideDraftOverride(
+  campaignId: string,
+  screeningId: string,
+  input: OverrideDecisionInput,
+): Promise<ScreeningDetail> {
+  const res = await api.post<ScreeningDetail>(
+    `/campaigns/${campaignId}/screenings/${screeningId}/override-decision`,
+    input,
+  )
+  return res.data
+}
+
+/** UC-13 (US-18): POST /api/campaigns/{campaignId}/screenings/{screeningId}/final-decision */
+export async function submitFinalDecision(
+  campaignId: string,
+  screeningId: string,
+  input: FinalDecisionInput,
+): Promise<ScreeningDetail> {
+  const res = await api.post<ScreeningDetail>(
+    `/campaigns/${campaignId}/screenings/${screeningId}/final-decision`,
+    input,
+  )
+  return res.data
+}
+
+/** UC-13 (US-18): POST /api/campaigns/{campaignId}/screenings/bulk-final-decision */
+export async function bulkFinalDecisionScreenings(
+  campaignId: string,
+  input: BulkFinalDecisionInput,
+): Promise<BulkHITLResponse> {
+  const res = await api.post<BulkHITLResponse>(`/campaigns/${campaignId}/screenings/bulk-final-decision`, input)
   return res.data
 }

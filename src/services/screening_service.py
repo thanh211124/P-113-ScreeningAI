@@ -231,6 +231,25 @@ def _select_evidence_quotes_deterministic(cv_data: ParsedCV, matched_skills: lis
     return quotes or cv_data.evidence_lines[: min(2, limit)]
 
 
+def verify_evidence_quotes(quotes: list[str], anonymized_text: str) -> tuple[list[str], list[str]]:
+    """Hậu kiểm trích dẫn AI (OPT-02 / US-16): phân tách câu trích dẫn khớp nguyên văn vs câu tóm lược/ảo giác."""
+    if not quotes:
+        return [], []
+    norm_text = re.sub(r"\s+", " ", (anonymized_text or "").strip()).lower()
+    verified: list[str] = []
+    unverified: list[str] = []
+    for raw_q in quotes:
+        q = (raw_q or "").strip()
+        if not q:
+            continue
+        norm_q = re.sub(r"\s+", " ", q).lower()
+        if len(norm_q) >= 4 and norm_q in norm_text:
+            verified.append(q)
+        else:
+            unverified.append(q)
+    return verified, unverified
+
+
 # -----------------------------------------------------------------------------
 # Stage 1: Deterministic Hard Knockout Gates (100% Pure Python)
 # -----------------------------------------------------------------------------
@@ -626,6 +645,10 @@ async def evaluate_candidate(
         quotes_str = " ; ".join(f'"{q}"' for q in llm_out.evidence_quotes[:3])
         rationale = f"{rationale}\nDẫn chứng từ CV: {quotes_str}"
 
+    verified_quotes, unverified_quotes = verify_evidence_quotes(
+        list(llm_out.evidence_quotes), cv_data.anonymized_text
+    )
+
     score_breakdown: dict[str, Any] = {
         "evaluation_engine": evaluation_engine,
         "skill_score": skill_score,
@@ -641,6 +664,8 @@ async def evaluate_candidate(
         "missing_mandatory_skills": list(llm_out.missing_mandatory_skills),
         "matched_preferred_skills": det_matched_p,
         "evidence_quotes": list(llm_out.evidence_quotes),
+        "verified_evidence_quotes": verified_quotes,
+        "unverified_evidence_quotes": unverified_quotes,
     }
 
     flags: dict[str, Any] = {

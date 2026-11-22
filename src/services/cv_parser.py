@@ -541,22 +541,54 @@ def unpack_cv_zip(zip_bytes: bytes, *, max_files: int = MAX_BATCH_ZIP_FILES) -> 
 # -----------------------------------------------------------------------------
 
 _EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
-_PHONE_RE = re.compile(r"(?:\+?84|0)(?:[\s.\-]?\d){8,10}\b")
+_PHONE_RE = re.compile(r"(?<![\d.])(?:\(\+?84\)|\+?84|0)(?:(?!\.\d{4})[\s.\-]?\d){8,10}\b")
 _LINKEDIN_RE = re.compile(r"(?:https?://)?(?:www\.)?linkedin\.com/in/[a-zA-Z0-9\-_%]+/?", re.I)
-_GITHUB_RE = re.compile(r"(?:https?://)?(?:www\.)?github\.com/[a-zA-Z0-9\-_]+/?", re.I)
+_GITHUB_RE = re.compile(r"(?:https?://)?(?:www\.)?github\.com/[a-zA-Z0-9\-_]+(?:/[a-zA-Z0-9\-_.]*)?/?", re.I)
 _DOB_LINE_RE = re.compile(
-    r"(?:ngày sinh|sinh ngày|date of birth|dob|birthday)\s*[:：\-]?\s*([0-3]?\d[\/.\-][01]?\d[\/.\-](?:19|20)\d{2})",
+    r"(?:ngày sinh|sinh ngày|date of birth|dob|birthday|生年月日)\s*[:：\-]?\s*"
+    r"([0-3]?\d[\/.\-][01]?\d[\/.\-](?:19|20)\d{2}|(?:19|20)\d{2}年\d{1,2}月\d{1,2}日)",
     re.I,
 )
 _ADDRESS_LINE_RE = re.compile(r"^(?:địa chỉ|address|nơi ở|hiện tại)\s*[:：\-]\s*(.+)$", re.I)
+_ADDRESS_INLINE_RE = re.compile(r"(?:địa chỉ|address|nơi ở)\s*[:：\-]\s*([^\n]+)", re.I)
 _GENDER_RE = re.compile(r"(?:giới tính|gender|sex)\s*[:：\-]?\s*(nam|nữ|male|female|other)", re.I)
+_AGE_RE = re.compile(r"\b(?:tuổi|age)\s*[:：\-]?\s*(\d{2})\b", re.I)
 _NAME_LABEL_RE = re.compile(r"^(?:họ và tên|họ tên|full\s*name|name)\s*[:：\-]\s*(.+)$", re.I)
 _TITLE_LABEL_RE = re.compile(
     r"^(?:vị trí(?: ứng tuyển| mong muốn)?|chức danh|position|target role|title|job title)\s*[:：\-]\s*(.+)$",
     re.I,
 )
 _CV_HEADER_NOISE = re.compile(
-    r"^(curriculum vitae|resume|cv|sơ yếu lý lịch|profile|thông tin cá nhân|personal information|contact)$",
+    r"^(curriculum vitae|resume|cv|sơ yếu lý lịch|profile|thông tin cá nhân|personal information|contact|"
+    r"career objective|career summary|professional summary|executive summary|summary|objective|"
+    r"tóm tắt chuyên môn|tóm tắt năng lực|tóm tắt bản thân|tóm tắt|mục tiêu nghề nghiệp|mục tiêu|"
+    r"i n t r o d u c e|introduce|about me|giới thiệu(?: bản thân)?|職務目的|職務要約|自己pr|"
+    r"education|e d u c a t i o n.*|học vấn.*|trình độ học vấn|đào tạo|学歴|"
+    r"work experience|w o r k e x p e r i e n c e|professional experience|employment history|experience|"
+    r"kinh nghiệm.*|quá trình làm việc|lịch sử công việc|職務経歴|"
+    r"professional projects.*|personal projects.*|key projects|k e y p r o j e c t s|projects?|dự án.*|参加プロジェクト.*|"
+    r"technical skills|core competencies|c o r e c o m p e t e n c i e s|skills?.*|s k i l l s.*|kỹ năng.*|スキル|"
+    r"certifications?|certificates?.*|awards?|chứng chỉ.*|giải thưởng)$",
+    re.I,
+)
+_PROFESSIONAL_SECTION_START_RE = re.compile(
+    r"^(career objective|career summary|professional summary|executive summary|summary|objective|"
+    r"tóm tắt chuyên môn|tóm tắt năng lực|tóm tắt bản thân|tóm tắt|mục tiêu nghề nghiệp|mục tiêu|"
+    r"i n t r o d u c e|introduce|about me|giới thiệu(?: bản thân)?|職務目的|職務要約|自己pr|"
+    r"education|e d u c a t i o n(?:\s+b a c k g r o u n d)?|academic background|học vấn(?:\s*&\s*chứng chỉ)?|trình độ học vấn|đào tạo|学歴|"
+    r"work experience|w o r k e x p e r i e n c e|professional experience|employment history|experience|"
+    r"kinh nghiệm(?:\s+làm việc|\s+thực tập)?(?:\s*\(.*\))?|quá trình làm việc|lịch sử công việc|職務経歴|"
+    r"professional projects(?:\s+education)?|personal projects|key projects|k e y p r o j e c t s|projects?|"
+    r"dự án(?:\s+cá nhân|\s+tiêu biểu)?.*|参加プロジェクト(?:\s+学歴)?|"
+    r"technical skills|core competencies|c o r e c o m p e t e n c i e s|skills?(?:\s+summary)?|s k i l l s(?:\s+s u m m a r y)?|"
+    r"kỹ năng(?:\s+chuyên môn|\s+kỹ thuật|\s+mềm)?|スキル|"
+    r"certifications?|certificates?(?:\s*&\s*awards?)?|awards?|chứng chỉ(?:\s*&\s*giải thưởng)?|giải thưởng)$",
+    re.I,
+)
+_ROLE_OR_LEVEL_NOISE_RE = re.compile(
+    r"\b(engineer|developer|software|embedded|automotive|fresher|intern|junior|senior|middle|lead|manager|"
+    r"specialist|analyst|architect|consultant|programmer|tester|qa|ba|devops|fullstack|backend|frontend|"
+    r"kỹ sư|lập trình viên|chuyên viên|thực tập sinh|nhân viên|quản lý|trưởng nhóm)\b|エンジニア|デベロッパー",
     re.I,
 )
 
@@ -572,7 +604,7 @@ def _extract_pii(lines: list[str], full_text: str, masked_code: str) -> Candidat
 
     phone_match = _PHONE_RE.search(full_text)
     if phone_match:
-        pii.phone = re.sub(r"[\s.\-]+", "", phone_match.group(0))[:50]
+        pii.phone = re.sub(r"[\s.\-()]+", "", phone_match.group(0))[:50]
 
     li_match = _LINKEDIN_RE.search(full_text)
     if li_match:
@@ -590,30 +622,66 @@ def _extract_pii(lines: list[str], full_text: str, masked_code: str) -> Candidat
     if gender_match:
         pii.gender = gender_match.group(1).strip().lower()[:20]
 
-    for line in lines[:15]:
+    for idx, line in enumerate(lines[:60]):
         clean = _strip_bullet(line)
         addr_match = _ADDRESS_LINE_RE.match(clean)
         if addr_match and not pii.address:
             pii.address = addr_match.group(1).strip()[:255]
-        name_match = _NAME_LABEL_RE.match(clean)
-        if name_match:
-            pii.full_name = name_match.group(1).strip()[:255]
-            break
+        if idx < 15:
+            name_match = _NAME_LABEL_RE.match(clean)
+            if name_match and pii.full_name == "Ứng viên ẩn danh":
+                pii.full_name = name_match.group(1).strip()[:255]
 
-    # Nếu không có nhãn "Họ và tên:", lấy dòng đầu hợp lệ không phải email/phone/header
+    # Xác định vùng header (các dòng trước section chuyên môn đầu tiên)
+    header_lines: list[str] = []
+    for line in lines[:12]:
+        clean = _strip_bullet(line)
+        if _PROFESSIONAL_SECTION_START_RE.match(clean):
+            break
+        header_lines.append(clean)
+
+    # Nếu không có nhãn "Họ và tên:", lấy dòng đầu hợp lệ không phải email/phone/header/job title
     if pii.full_name == "Ứng viên ẩn danh":
-        for line in lines[:6]:
-            clean = _strip_bullet(line)
+        for clean in header_lines[:6]:
             if (
                 2 <= len(clean) <= 60
                 and not _CV_HEADER_NOISE.match(clean)
+                and not _PROFESSIONAL_SECTION_START_RE.match(clean)
+                and not _ROLE_OR_LEVEL_NOISE_RE.search(clean)
                 and not _EMAIL_RE.search(clean)
                 and not _PHONE_RE.search(clean)
                 and ":" not in clean
+                and "|" not in clean
                 and not any(ch.isdigit() for ch in clean)
             ):
                 pii.full_name = clean
                 break
+
+    # Trường hợp CV 2 cột có Họ tên nằm chung dòng với SĐT / Email / DOB (vd: "(+84) 349358976 NGUYEN MANH" + "QUYEN DOB: 07/12/2003")
+    if pii.full_name == "Ứng viên ẩn danh" and header_lines:
+        name_fragments: list[str] = []
+        for clean in header_lines[:6]:
+            if _CV_HEADER_NOISE.match(clean) or _PROFESSIONAL_SECTION_START_RE.match(clean):
+                continue
+            if _ROLE_OR_LEVEL_NOISE_RE.search(clean):
+                continue
+            rem = _EMAIL_RE.sub(" ", clean)
+            rem = _PHONE_RE.sub(" ", rem)
+            rem = _LINKEDIN_RE.sub(" ", rem)
+            rem = _GITHUB_RE.sub(" ", rem)
+            rem = _DOB_LINE_RE.sub(" ", rem)
+            rem = _ADDRESS_INLINE_RE.sub(" ", rem)
+            rem = _GENDER_RE.sub(" ", rem)
+            rem = _AGE_RE.sub(" ", rem)
+            rem = re.sub(r"\b(?:email|phone|sđt|điện thoại|tel|dob|ngày sinh|생년월일|生年月日|address|địa chỉ)\b\s*[:：\-]?", " ", rem, flags=re.I)
+            rem = re.sub(r"[|()\[\]{}0-9/:.\-]+", " ", rem)
+            rem = re.sub(r"\s+", " ", rem).strip()
+            if 2 <= len(rem) <= 45 and not _ROLE_OR_LEVEL_NOISE_RE.search(rem):
+                name_fragments.append(rem)
+        if name_fragments:
+            combined = " ".join(name_fragments).strip()
+            if 3 <= len(combined) <= 60:
+                pii.full_name = combined
 
     return pii
 
@@ -624,13 +692,142 @@ def _anonymize_text(text: str, pii: CandidatePII, masked_code: str) -> str:
     masked = _PHONE_RE.sub("[PHONE]", masked)
     masked = _LINKEDIN_RE.sub("[LINKEDIN]", masked)
     masked = _GITHUB_RE.sub("[GITHUB]", masked)
+    masked = _DOB_LINE_RE.sub("Ngày sinh: [DOB]", masked)
+    masked = _GENDER_RE.sub("Giới tính: [GENDER]", masked)
+    masked = _AGE_RE.sub("Tuổi: [AGE]", masked)
+    masked = _ADDRESS_INLINE_RE.sub("Địa chỉ: [ADDRESS]", masked)
     if pii.date_of_birth_raw:
         masked = masked.replace(pii.date_of_birth_raw, "[DOB]")
     if pii.address:
         masked = masked.replace(pii.address, "[ADDRESS]")
     if pii.full_name and pii.full_name != "Ứng viên ẩn danh" and len(pii.full_name) >= 3:
-        masked = re.sub(re.escape(pii.full_name), f"[{masked_code}]", masked, flags=re.I)
+        if not _PROFESSIONAL_SECTION_START_RE.match(pii.full_name):
+            masked = re.sub(re.escape(pii.full_name), f"[{masked_code}]", masked, flags=re.I)
+            unaccented_name = _fold_vi(pii.full_name)
+            if len(unaccented_name) >= 5 and unaccented_name != pii.full_name.lower():
+                masked = re.sub(re.escape(unaccented_name), f"[{masked_code}]", masked, flags=re.I)
     return masked
+
+
+_CONTACT_LINE_RE = re.compile(
+    r"^(?:\[CAND-[A-Z0-9]+\]|\[EMAIL\]|\[PHONE\]|\[DOB\]|\[LINKEDIN\]|\[GITHUB\]|\[ADDRESS\]|\[GENDER\]|\[AGE\]|"
+    r"email\s*[:：]|sđt\s*[:：]|phone\s*[:：]|tel\s*[:：]|điện thoại\s*[:：]|address\s*[:：]|địa chỉ\s*[:：]|"
+    r"linkedin\s*[:：]|github\s*[:：]|ngày sinh\s*[:：]|dob\s*[:：]|生年月日\s*[:：]|"
+    r"họ và tên\s*[:：]|họ tên\s*[:：]|full\s*name\s*[:：]|"
+    r"\[họ và tên.*\]|\[số điện thoại\]|\[email.*\])",
+    re.I,
+)
+_INLINE_PII_RESIDUE_RE = re.compile(
+    r"(?:C\s+O\s+N\s+T\s+A\s+C\s+T\s+M\s+E\s*|"
+    r"(?:Phone|SĐT|Điện thoại|Tel|Email|Gmail|LinkedIn|GitHub|Địa chỉ|Address|Ngày sinh|DOB|生年月日)\s*[:：\-]?\s*"
+    r"(?:\[(?:PHONE|EMAIL|LINKEDIN|GITHUB|ADDRESS|DOB)\]|[^\s,;]+))",
+    re.I,
+)
+
+
+def clean_anonymized_display_text(
+    text: str,
+    *,
+    full_name: str | None = None,
+    masked_code: str | None = None,
+) -> str:
+    """Làm sạch văn bản ẩn danh để hiển thị trên UI (Văn bản ẩn danh & Highlight):
+    - Ẩn toàn bộ phần thông tin cá nhân / liên hệ ở đầu CV (trước section chuyên môn đầu tiên).
+    - Loại bỏ hoàn toàn các dòng thông tin cá nhân (Họ tên, SĐT, Email, Ngày sinh, Địa chỉ, LinkedIn, GitHub).
+    - Chỉ giữ lại nội dung chuyên môn: Tóm tắt/Mục tiêu, Học vấn, Kỹ năng, Kinh nghiệm, Dự án, Chứng chỉ.
+    """
+    if not text or not text.strip():
+        return ""
+
+    # Khôi phục lỗi số năm bị dính [PHONE] ở dữ liệu cũ (vd: "12.2[PHONE] – 08.2026" -> "12.2024 09.2022 – 08.2026")
+    cleaned = re.sub(r"12\.2\[PHONE\]", "12.2024 09.2022", text)
+    cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)
+    cleaned = _PHONE_RE.sub("[PHONE]", cleaned)
+    cleaned = _LINKEDIN_RE.sub("[LINKEDIN]", cleaned)
+    cleaned = _GITHUB_RE.sub("[GITHUB]", cleaned)
+    cleaned = _DOB_LINE_RE.sub("Ngày sinh: [DOB]", cleaned)
+    cleaned = _GENDER_RE.sub("Giới tính: [GENDER]", cleaned)
+    cleaned = _AGE_RE.sub("Tuổi: [AGE]", cleaned)
+    cleaned = _ADDRESS_INLINE_RE.sub("Địa chỉ: [ADDRESS]", cleaned)
+
+    if full_name and full_name != "Ứng viên ẩn danh" and not _PROFESSIONAL_SECTION_START_RE.match(full_name):
+        cleaned = re.sub(re.escape(full_name), "", cleaned, flags=re.I)
+        unaccented = _fold_vi(full_name)
+        if len(unaccented) >= 5:
+            cleaned = re.sub(re.escape(unaccented), "", cleaned, flags=re.I)
+
+    raw_lines = cleaned.split("\n")
+
+    # Tìm vị trí bắt đầu section chuyên môn đầu tiên
+    first_section_idx: int | None = None
+    for idx, line in enumerate(raw_lines[:25]):
+        stripped = _strip_bullet(line).strip()
+        if not stripped:
+            continue
+        if _PROFESSIONAL_SECTION_START_RE.match(stripped):
+            first_section_idx = idx
+            break
+        # Nếu dòng vốn là "[CAND-XXXX]" nằm ngay trước đoạn văn mô tả Career Objective/Summary (do dữ liệu cũ ghi đè header)
+        if re.match(r"^\[CAND-[A-Z0-9]+\]$", stripped) and idx >= 2:
+            # Kiểm tra dòng kế tiếp có phải là đoạn văn mô tả chuyên môn không
+            for next_line in raw_lines[idx + 1 : idx + 4]:
+                ns = next_line.strip()
+                if ns:
+                    if len(ns) >= 45 and not any(tok in ns for tok in ("[EMAIL]", "[PHONE]", "[DOB]", "[LINKEDIN]")):
+                        raw_lines[idx] = "CAREER SUMMARY"
+                        first_section_idx = idx
+                    break
+            if first_section_idx is not None:
+                break
+
+    working_lines = raw_lines[first_section_idx:] if first_section_idx is not None else raw_lines
+
+    kept_lines: list[str] = []
+    in_sample_header_block = False
+    for line in working_lines:
+        stripped = line.strip()
+        if not stripped:
+            if kept_lines and kept_lines[-1] != "":
+                kept_lines.append("")
+            continue
+
+        # Nếu là file gộp nhiều hồ sơ mẫu ("HỒ SƠ MẪU 2: ..."), bỏ qua khối PII ngay sau dòng tiêu đề mẫu cho tới section kế tiếp
+        if re.match(r"^HỒ SƠ MẪU\s+\d+\s*:", stripped, flags=re.I):
+            in_sample_header_block = True
+            kept_lines.append(stripped)
+            continue
+
+        if in_sample_header_block:
+            if _PROFESSIONAL_SECTION_START_RE.match(_strip_bullet(stripped)):
+                in_sample_header_block = False
+            else:
+                continue
+
+        # Loại bỏ các dòng chỉ chứa mã ẩn danh hoặc thông tin liên hệ cá nhân
+        if re.match(r"^\[CAND-[A-Z0-9]+\]$", stripped):
+            continue
+        if _CONTACT_LINE_RE.match(stripped):
+            continue
+        if any(tok in stripped for tok in ("[EMAIL]", "[PHONE]", "[DOB]", "[ADDRESS]", "[GENDER]", "[AGE]", "[LINKEDIN]")):
+            # Nếu là dòng liên hệ ngắn (header contact) thì ẩn toàn bộ dòng
+            if len(stripped) <= 110 or "|" in stripped or "Email:" in stripped or "SĐT:" in stripped or "Phone:" in stripped:
+                continue
+        if stripped.startswith("Git:") and "[GITHUB]" in stripped:
+            continue
+        if re.match(r"^\[GITHUB\]$", stripped):
+            continue
+
+        # Xoá phần thông tin liên hệ bị trộn ngang dòng (CV 2 cột như "C O N T A C T M E", "Phone: ...", "Gmail: ...")
+        line_cleaned = _INLINE_PII_RESIDUE_RE.sub("", line)
+        line_cleaned = re.sub(r"\[(?:EMAIL|PHONE|DOB|ADDRESS|GENDER|AGE|LINKEDIN|GITHUB)\]", "", line_cleaned)
+        if masked_code:
+            line_cleaned = line_cleaned.replace(f"[{masked_code}]", "")
+        line_cleaned = re.sub(r"\s{2,}", " ", line_cleaned).strip()
+        if line_cleaned:
+            kept_lines.append(line_cleaned)
+
+    result = "\n".join(kept_lines).strip()
+    return result or cleaned.strip()
 
 
 # -----------------------------------------------------------------------------

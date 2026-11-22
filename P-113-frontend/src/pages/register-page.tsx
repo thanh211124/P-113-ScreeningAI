@@ -5,6 +5,7 @@ import { SignupForm } from '@/features/auth/components/signup-form'
 import type { SignupFieldErrors } from '@/features/auth/components/signup-form'
 import { useAuth } from '@/hooks/use-auth'
 import { isApiError } from '@/api/api-error'
+import { ROLES, type UserRole } from '@/constants/roles'
 import { ROUTES } from '@/constants/routes'
 import { signupSchema } from '@/lib/validation'
 
@@ -48,14 +49,15 @@ export default function RegisterPage() {
     setFieldErrors({})
     setIsLoading(true)
 
-    const role = (formData.get('role') as string) || 'recruiter'
+    const rawRole = (formData.get('role') as string) || ROLES.RECRUITER
+    const role: UserRole = rawRole === ROLES.HR_MANAGER ? ROLES.HR_MANAGER : ROLES.RECRUITER
 
     try {
       await register({
         fullName: result.data.fullName,
         email: result.data.email,
         password: result.data.password,
-        role: role as any,
+        role,
       })
       toast.success('Tạo tài khoản thành công!')
       navigate(ROUTES.home, { replace: true })

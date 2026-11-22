@@ -11,6 +11,7 @@ import SettingsPage from '@/pages/settings-page'
 import CampaignsPage from '@/pages/campaigns-page'
 import CampaignCreatePage from '@/pages/campaign-create-page'
 import CampaignDetailPage from '@/pages/campaign-detail-page'
+import ScreeningHubPage from '@/pages/screening-hub-page'
 import NotFoundPage from '@/pages/not-found-page'
 import { ROUTES } from '@/constants/routes'
 
@@ -44,6 +45,7 @@ export const router = createBrowserRouter([
           { path: 'campaigns', element: <CampaignsPage /> },
           { path: 'campaigns/new', element: <CampaignCreatePage /> },
           { path: 'campaigns/:id', element: <CampaignDetailPage /> },
+          { path: 'screening', element: <ScreeningHubPage /> },
           { path: '*', element: <NotFoundPage /> },
         ],
       },

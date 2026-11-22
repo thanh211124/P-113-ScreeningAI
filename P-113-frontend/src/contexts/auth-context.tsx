@@ -49,9 +49,33 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIsInitializing(false)
     }
 
+    async function syncIfTokenChanged() {
+      const tokenUserId = tokenStorage.getUserId()
+      if (!tokenUserId) {
+        if (user !== null) {
+          queryClient.clear()
+          setUser(null)
+        }
+        return
+      }
+      if (user && String(user.id) !== String(tokenUserId)) {
+        try {
+          const currentUser = await getCurrentUser()
+          setUser(currentUser)
+          void queryClient.invalidateQueries()
+        } catch {
+          // ignore transient error
+        }
+      }
+    }
+
     window.addEventListener(AUTH_EXPIRED_EVENT, handleExpired)
-    return () => window.removeEventListener(AUTH_EXPIRED_EVENT, handleExpired)
-  }, [])
+    window.addEventListener('focus', syncIfTokenChanged)
+    return () => {
+      window.removeEventListener(AUTH_EXPIRED_EVENT, handleExpired)
+      window.removeEventListener('focus', syncIfTokenChanged)
+    }
+  }, [user])
 
   const completeLogin = useCallback(async (response: AuthResponse): Promise<AuthResponse> => {
     try {
