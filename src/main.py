@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 
@@ -13,7 +14,9 @@ from src.api.routes import router
 from src.api.screenings import register_screening_error_handlers
 from src.api.screenings import router as screenings_router
 from src.config import get_settings
+from src.db.session import async_session_factory
 from src.services.interview_errors import InterviewError
+from src.services.screening_worker_service import run_screening_worker_loop
 from src.services.storage_service import get_storage_service
 
 logger = logging.getLogger(__name__)
@@ -28,8 +31,22 @@ async def lifespan(app: FastAPI):
             await get_storage_service().ensure_bucket_exists()
         except Exception as exc:  # noqa: BLE001 — không chặn khởi động dev server nếu MinIO chưa bật
             logger.warning("Object Storage bucket check skipped on startup: %s", exc)
-    yield
-    print("Shutting down...")
+
+    worker_stop = asyncio.Event()
+    worker_task: asyncio.Task[None] | None = None
+    if settings.embedded_screening_worker and settings.app_env != "test":
+        worker_task = asyncio.create_task(
+            run_screening_worker_loop(async_session_factory, stop_event=worker_stop),
+            name="cv-extraction-worker",
+        )
+    try:
+        yield
+    finally:
+        if worker_task is not None:
+            worker_stop.set()
+            worker_task.cancel()
+            await asyncio.gather(worker_task, return_exceptions=True)
+        print("Shutting down...")
 
 
 app = FastAPI(

@@ -1,6 +1,7 @@
 from src.models.base import Base, TimestampMixin, utc_now
 from src.models.campaign import JDSourceType, ScoringMode
 from src.models.candidate import Candidate, Resume, ResumeAttachment, ResumeDuplicateLog, ResumeStatus
+from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
 from src.models.hitl import AuditLog, HITLAction, HITLReview
 from src.models.interview import InterviewPlan, InterviewQuestion, ManagerPreference
 from src.models.interview_workflow import (

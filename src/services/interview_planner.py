@@ -1,13 +1,95 @@
 """LLM adapter, injectable at the worker boundary for deterministic tests."""
 
 import json
+import logging
+import re
+from difflib import SequenceMatcher
+from pathlib import Path
 
 from openai import AsyncOpenAI
 
 from src.config import get_settings
 from src.interview_config import get_interview_settings
 from src.schemas.interview import PlanContent
-from src.services.interview_context import validate_grounding
+from src.services.interview_context import find_grounding_issues, normalize, validate_grounding
+
+logger = logging.getLogger(__name__)
+
+
+def _compact_with_map(text: str) -> tuple[str, list[int]]:
+    """Loại bỏ khoảng trắng & dấu câu để khớp nguyên văn bất chấp ngắt dòng PDF (đặc biệt tiếng Nhật/CJK)."""
+    chars: list[str] = []
+    idx_map: list[int] = []
+    for idx, ch in enumerate(text):
+        if ch.isspace() or ch in "•·▪●-–—.,;:()[]{}\"'「」『』、。":
+            continue
+        chars.append(ch.casefold())
+        idx_map.append(idx)
+    return "".join(chars), idx_map
+
+
+def _find_verbatim_slice(citation: str, source: str) -> str | None:
+    """Tìm đúng chuỗi con nguyên văn tương ứng trong `source` nếu citation chỉ lệch ngắt dòng/dấu câu nhẹ."""
+    if not citation or not source:
+        return None
+    norm_cit = normalize(citation)
+    if len(norm_cit) >= 4 and norm_cit in normalize(source):
+        return citation
+
+    # 1. Khớp chính xác sau khi bỏ khoảng trắng & dấu câu (xử lý lỗi PDF ngắt dòng tiếng Nhật/Anh)
+    comp_cit, _ = _compact_with_map(citation)
+    if len(comp_cit) >= 6:
+        comp_src, idx_map = _compact_with_map(source)
+        pos = comp_src.find(comp_cit)
+        if pos != -1:
+            start = idx_map[pos]
+            end = idx_map[pos + len(comp_cit) - 1] + 1
+            return source[start:end].strip()
+
+        # 1b. CV 2 cột bị chèn chữ cột phải vào giữa câu (vd: "...簡単なショッピ GPA: 3.14\nング...")
+        # -> lấy đúng đoạn chung liên tiếp dài nhất (>= 12 ký tự) nằm nguyên văn trong source
+        match = SequenceMatcher(None, comp_cit, comp_src, autojunk=False).find_longest_match(
+            0, len(comp_cit), 0, len(comp_src)
+        )
+        if match.size >= 12 and match.size >= min(12, int(len(comp_cit) * 0.35)):
+            start = idx_map[match.b]
+            end = idx_map[match.b + match.size - 1] + 1
+            return source[start:end].strip()
+
+    # 2. Khớp dòng/câu gần nhất trong source nếu độ tương đồng cao (>= 0.55)
+    segments = [seg.strip() for seg in re.split(r"[\n;]+", source) if len(seg.strip()) >= 12]
+    best_seg: str | None = None
+    best_score = 0.0
+    for seg in segments:
+        score = SequenceMatcher(None, norm_cit, normalize(seg)).ratio()
+        if score > best_score:
+            best_score = score
+            best_seg = seg
+    if best_seg and best_score >= 0.55:
+        return best_seg[:220].strip()
+    return None
+
+
+def _snap_citations_to_source(content: PlanContent, context: dict) -> None:
+    """Chuẩn hóa lại trích dẫn bị lệch ngắt dòng/dấu câu sang đúng chuỗi con nguyên văn trong cv/jd."""
+    cv_src = str(context.get("cv", ""))
+    jd_src = str(context.get("jd", ""))
+    for q in content.questions:
+        if not q.context_citation or q.citation_source == "none":
+            continue
+        primary_key = q.citation_source
+        secondary_key = "jd" if primary_key == "cv" else "cv"
+        primary_src = cv_src if primary_key == "cv" else jd_src
+        secondary_src = jd_src if primary_key == "cv" else cv_src
+
+        matched = _find_verbatim_slice(q.context_citation, primary_src)
+        if matched:
+            q.context_citation = matched
+            continue
+        swapped = _find_verbatim_slice(q.context_citation, secondary_src)
+        if swapped:
+            q.context_citation = swapped
+            q.citation_source = secondary_key
 
 
 async def generate_interview_plan(context: dict) -> PlanContent:
@@ -18,19 +100,56 @@ async def generate_interview_plan(context: dict) -> PlanContent:
     model = interview_settings.llm_model or settings.model_generate
     if not api_key or api_key.startswith("your-"):
         raise RuntimeError("INTERVIEW_LLM_NOT_CONFIGURED")
-    from pathlib import Path
 
     prompt = (Path(__file__).resolve().parents[2] / "prompts" / "interview_planner.md").read_text(encoding="utf-8")
+    system_content = prompt + "\nSchema JSON:\n" + json.dumps(PlanContent.model_json_schema())
+    user_content = json.dumps(context, ensure_ascii=False)
+
     kwargs = {"api_key": api_key, "timeout": interview_settings.llm_timeout_seconds, "max_retries": 0}
     if base_url:
         kwargs["base_url"] = base_url
+
     async with AsyncOpenAI(**kwargs) as client:
+        messages = [
+            {"role": "system", "content": system_content},
+            {"role": "user", "content": user_content},
+        ]
         result = await client.chat.completions.create(
-            model=model, temperature=0,
-            messages=[{"role": "system", "content": prompt + "\nSchema JSON:\n" + json.dumps(PlanContent.model_json_schema())},
-                      {"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
+            model=model,
+            temperature=0,
+            messages=messages,
             response_format={"type": "json_object"},
         )
-    content = PlanContent.model_validate_json(result.choices[0].message.content or "{}")
+        raw_reply = result.choices[0].message.content or "{}"
+        content = PlanContent.model_validate_json(raw_reply)
+        _snap_citations_to_source(content, context)
+
+        issues = find_grounding_issues(content, context)
+        if issues:
+            # 1 lượt tự sửa (self-repair) kèm đúng danh sách câu bị lỗi trích dẫn
+            logger.info("Interview plan grounding issues (%d): %s", len(issues), " | ".join(issues))
+            repair_instruction = (
+                "JSON bạn vừa trả về bị từ chối bởi bộ kiểm duyệt grounding vì các lỗi sau:\n"
+                + "\n".join(f"- {msg}" for msg in issues)
+                + "\n\nHãy giữ nguyên cấu trúc JSON hợp lệ và CHỈ sửa các câu bị lỗi: "
+                "mỗi `contextCitation` PHẢI là chuỗi con nguyên văn (copy exact substring, KHÔNG dịch sang tiếng Việt nếu nguồn là tiếng Anh) "
+                "nằm đúng trong trường `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
+            )
+            repair_result = await client.chat.completions.create(
+                model=model,
+                temperature=0,
+                messages=[
+                    *messages,
+                    {"role": "assistant", "content": raw_reply},
+                    {"role": "user", "content": repair_instruction},
+                ],
+                response_format={"type": "json_object"},
+            )
+            content = PlanContent.model_validate_json(repair_result.choices[0].message.content or "{}")
+            _snap_citations_to_source(content, context)
+            remaining = find_grounding_issues(content, context)
+            if remaining:
+                logger.warning("Interview plan still invalid after self-repair: %s", " | ".join(remaining))
+
     validate_grounding(content, context)
     return content

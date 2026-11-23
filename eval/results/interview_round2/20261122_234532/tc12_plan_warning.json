@@ -1,0 +1,15 @@
+{
+  "screeningId": "059051b1-5fcc-44e4-b531-e7b5f0344ca8",
+  "maskedCode": "CAND-4A5214",
+  "state": "failed",
+  "activeVersion": 0,
+  "sourceChanged": false,
+  "activePlan": null,
+  "draft": null,
+  "job": {
+    "id": "84e843bf-87cf-4ff7-b204-6917deeeb903",
+    "state": "failed",
+    "attempts": 3,
+    "errorCode": "INTERVIEW_PLAN_SCHEMA_INVALID"
+  }
+}

@@ -71,8 +71,10 @@ _db_url, _connect_args = get_async_database_url(settings.database_url)
 engine = create_async_engine(
     _db_url,
     echo=settings.app_env == "development" and settings.log_level == "DEBUG",
-    pool_pre_ping=True,
-    pool_recycle=300,
+    pool_size=10,
+    max_overflow=10,
+    pool_pre_ping=False,
+    pool_recycle=240,
     connect_args=_connect_args,
 )
 

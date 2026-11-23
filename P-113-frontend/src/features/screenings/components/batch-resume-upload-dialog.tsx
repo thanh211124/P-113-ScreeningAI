@@ -1,19 +1,16 @@
 import { useMemo, useRef, useState } from 'react'
 import {
-  AlertCircle,
   ArrowLeft,
   Award,
-  CheckCircle2,
-  Copy,
   FileArchive,
   FileText,
   Plus,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -28,15 +25,11 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
-import VerdictBadge from '@/features/screenings/components/verdict-badge'
+import { useExtractionQueue } from '@/contexts/extraction-queue-context'
 import { formatBytes } from '@/features/screenings/screening-labels'
-import { getErrorMessage } from '@/api/api-error'
-import { useUploadResumesBatch } from '@/hooks/use-screenings'
 import { cn } from '@/lib/utils'
-import type { BatchUploadResponse } from '@/types/api'
 
 const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md', '.zip']
 const ACCEPT_ATTR = '.pdf,.docx,.txt,.md,.zip,application/pdf,application/zip'
@@ -44,7 +37,7 @@ const ACCEPT_ATTR = '.pdf,.docx,.txt,.md,.zip,application/pdf,application/zip'
 const CERT_HINT_RE =
   /(?:^|[^a-z0-9])(cert|certificate|chung[_-\s]?chi|degree|diploma|bang[_-\s]?(?:cap|dai[_-\s]?hoc|cu[_-\s]?nhan|tot[_-\s]?nghiep|diem)|ielts|toeic|toefl|jlpt|aws|gcp|azure|transcript)(?:[^a-z0-9]|$)/i
 
-type UploadStep = 'select' | 'staging' | 'done'
+type UploadStep = 'select' | 'staging'
 
 function getFileExtension(name: string): string {
   const dot = name.lastIndexOf('.')
@@ -79,13 +72,11 @@ export default function BatchResumeUploadDialog({
   const [step, setStep] = useState<UploadStep>('select')
   const [files, setFiles] = useState<File[]>([])
   const [isDragging, setIsDragging] = useState(false)
-  const [autoShortlist, setAutoShortlist] = useState(true)
+  const [autoShortlist, setAutoShortlist] = useState(false)
   const [minScore, setMinScore] = useState('80')
-  const [uploadPercent, setUploadPercent] = useState(0)
-  const [batchResult, setBatchResult] = useState<BatchUploadResponse | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  const upload = useUploadResumesBatch(campaignId)
+  const { enqueueExtraction } = useExtractionQueue()
 
   const totalSize = useMemo(() => files.reduce((sum, f) => sum + f.size, 0), [files])
 
@@ -104,7 +95,6 @@ export default function BatchResumeUploadDialog({
       toast.warning(`Bỏ qua ${rejected.length} file không hỗ trợ: ${rejected.slice(0, 3).join(', ')}`)
     }
     if (valid.length > 0) {
-      setBatchResult(null)
       setFiles((prev) => {
         const keys = new Set(prev.map((p) => `${p.name}:${p.size}`))
         const next = [...prev]
@@ -132,46 +122,28 @@ export default function BatchResumeUploadDialog({
   function resetState() {
     setFiles([])
     setStep('select')
-    setUploadPercent(0)
-    setBatchResult(null)
   }
 
   function handleOpenChange(next: boolean) {
-    if (upload.isPending) return
     setOpen(next)
     if (!next) resetState()
   }
 
-  function handleSubmit() {
+  function handleExtract() {
     if (files.length === 0) return
     const parsedScore = Math.max(0, Math.min(100, Number(minScore) || 80))
-    setUploadPercent(0)
-    setBatchResult(null)
+    const batchFiles = [...files]
 
-    upload.mutate(
-      {
-        files,
-        options: {
-          autoShortlist,
-          minShortlistScore: parsedScore,
-          onUploadProgress: setUploadPercent,
-        },
-      },
-      {
-        onSuccess: (res) => {
-          setBatchResult(res)
-          setFiles([])
-          setStep('done')
-          toast.success(
-            `Đã xử lý ${res.processedCount}/${res.totalFiles} hồ sơ` +
-              (res.autoShortlistedCount > 0 ? ` · ${res.autoShortlistedCount} vào Shortlist` : ''),
-          )
-        },
-        onError: (err) => {
-          toast.error(getErrorMessage(err, 'Tải lên batch CV thất bại.'))
-        },
-      },
-    )
+    // Đóng modal ngay lập tức & chuyển tiến trình sang Google Drive-style floating widget ở góc dưới phải
+    setOpen(false)
+    resetState()
+
+    enqueueExtraction({
+      campaignId,
+      files: batchFiles,
+      autoShortlist,
+      minShortlistScore: parsedScore,
+    })
   }
 
   return (
@@ -186,8 +158,8 @@ export default function BatchResumeUploadDialog({
         <DialogHeader>
           <DialogTitle>Tải lên CV hàng loạt (Batch Screening)</DialogTitle>
           <DialogDescription>
-            Hỗ trợ tải lẫn cả CV và chứng chỉ/bằng cấp (file lẻ hoặc .zip). Hệ thống tự động ghép chứng chỉ vào đúng CV
-            theo tên người, PII hoặc thư mục, xử lý 100% trong RAM và chấm điểm AI Hybrid.
+            Hỗ trợ tải lẫn cả CV và chứng chỉ/bằng cấp (file lẻ hoặc .zip). Sau khi bấm Trích xuất, hệ thống sẽ xử lý
+            ngầm bằng Background Worker và hiển thị tiến độ trực tiếp ở góc dưới bên phải màn hình.
           </DialogDescription>
         </DialogHeader>
 
@@ -209,12 +181,9 @@ export default function BatchResumeUploadDialog({
           {[
             { id: 'select', num: 1, label: 'Chọn file' },
             { id: 'staging', num: 2, label: `Kiểm tra danh sách (${files.length})` },
-            { id: 'done', num: 3, label: 'Kết quả sàng lọc' },
           ].map((s, idx) => {
             const active = step === s.id
-            const completed =
-              (s.id === 'select' && (step === 'staging' || step === 'done')) ||
-              (s.id === 'staging' && step === 'done')
+            const completed = s.id === 'select' && step === 'staging'
             return (
               <div key={s.id} className="flex items-center gap-2">
                 {idx > 0 && <span className="text-muted-foreground">→</span>}
@@ -248,11 +217,11 @@ export default function BatchResumeUploadDialog({
               onDrop={(e) => {
                 e.preventDefault()
                 setIsDragging(false)
-                if (!upload.isPending && e.dataTransfer.files.length > 0) {
+                if (e.dataTransfer.files.length > 0) {
                   addFiles(e.dataTransfer.files)
                 }
               }}
-              onClick={() => !upload.isPending && inputRef.current?.click()}
+              onClick={() => inputRef.current?.click()}
               className={cn(
                 'flex cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed p-10 text-center transition-colors',
                 isDragging
@@ -263,12 +232,12 @@ export default function BatchResumeUploadDialog({
               <Upload className="size-8 text-muted-foreground" />
               <div className="text-sm font-medium">Kéo thả file CV / Chứng chỉ vào đây hoặc bấm để chọn file</div>
               <p className="text-xs text-muted-foreground">
-                Định dạng hỗ trợ: .pdf, .docx, .txt, .md, .zip — Bạn sẽ được xem lại & loại bỏ file trước khi tải lên
+                Định dạng hỗ trợ: .pdf, .docx, .txt, .md, .zip — Bạn sẽ được xem lại & loại bỏ file trước khi trích xuất
               </p>
             </div>
           )}
 
-          {/* STEP 2: STAGING PHASE (REVIEW & REMOVE FILES BEFORE UPLOAD) */}
+          {/* STEP 2: STAGING PHASE (REVIEW & REMOVE FILES BEFORE EXTRACT) */}
           {step === 'staging' && (
             <div className="space-y-4">
               {/* Staging Toolbar */}
@@ -289,7 +258,6 @@ export default function BatchResumeUploadDialog({
                     size="sm"
                     className="h-7 px-2.5 text-xs"
                     onClick={() => inputRef.current?.click()}
-                    disabled={upload.isPending}
                   >
                     <Plus className="mr-1 size-3.5" /> Thêm file
                   </Button>
@@ -302,7 +270,6 @@ export default function BatchResumeUploadDialog({
                       setFiles([])
                       setStep('select')
                     }}
-                    disabled={upload.isPending}
                   >
                     <Trash2 className="mr-1 size-3.5" /> Xoá tất cả
                   </Button>
@@ -370,7 +337,6 @@ export default function BatchResumeUploadDialog({
                               size="icon"
                               className="size-7 text-muted-foreground hover:text-destructive"
                               onClick={() => removeFile(idx)}
-                              disabled={upload.isPending}
                               title="Xoá file này khỏi danh sách"
                             >
                               <X className="size-4" />
@@ -390,10 +356,9 @@ export default function BatchResumeUploadDialog({
                     id="auto-shortlist-switch"
                     checked={autoShortlist}
                     onCheckedChange={setAutoShortlist}
-                    disabled={upload.isPending}
                   />
                   <Label htmlFor="auto-shortlist-switch" className="cursor-pointer text-sm">
-                    Tự động đưa ứng viên đạt ngưỡng vào Shortlist
+                    Tự động chuyển sang tab &ldquo;Chờ HR duyệt&rdquo; nếu đạt ngưỡng
                   </Label>
                 </div>
                 {autoShortlist && (
@@ -408,106 +373,11 @@ export default function BatchResumeUploadDialog({
                       max={100}
                       value={minScore}
                       onChange={(e) => setMinScore(e.target.value)}
-                      disabled={upload.isPending}
                       className="h-8 w-20 text-center"
                     />
                   </div>
                 )}
               </div>
-
-              {/* Upload & AI Processing progress */}
-              {upload.isPending && (
-                <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
-                  <div className="flex items-center justify-between text-xs font-medium">
-                    <span className="flex items-center gap-2">
-                      <Spinner className="size-3.5" />
-                      {uploadPercent < 100
-                        ? `Đang tải file lên Object Storage (${uploadPercent}%)...`
-                        : 'Đang bóc tách, ghép chứng chỉ, ẩn danh PII & chấm điểm AI Hybrid...'}
-                    </span>
-                    <span>{uploadPercent}%</span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className="h-full bg-primary transition-all duration-300"
-                      style={{ width: `${Math.max(10, uploadPercent)}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* STEP 3: DONE / RESULT SUMMARY */}
-          {step === 'done' && batchResult && (
-            <div className="space-y-3">
-              <Alert>
-                <CheckCircle2 className="size-4 text-emerald-600" />
-                <AlertDescription className="flex flex-wrap items-center gap-2 text-xs">
-                  <span>
-                    Tổng: <strong>{batchResult.totalFiles}</strong>
-                  </span>
-                  <span>·</span>
-                  <span className="text-emerald-700 dark:text-emerald-400">
-                    Thành công: <strong>{batchResult.processedCount}</strong>
-                  </span>
-                  {batchResult.duplicateCount > 0 && (
-                    <>
-                      <span>·</span>
-                      <span className="text-amber-700 dark:text-amber-400">
-                        Trùng lặp: <strong>{batchResult.duplicateCount}</strong>
-                      </span>
-                    </>
-                  )}
-                  {batchResult.failedCount > 0 && (
-                    <>
-                      <span>·</span>
-                      <span className="text-rose-700 dark:text-rose-400">
-                        Lỗi / Chưa khớp: <strong>{batchResult.failedCount}</strong>
-                      </span>
-                    </>
-                  )}
-                </AlertDescription>
-              </Alert>
-
-              <ScrollArea className="max-h-56 rounded-md border p-2">
-                <ul className="space-y-1.5 text-xs">
-                  {batchResult.results.map((item, idx) => (
-                    <li
-                      key={`${item.filename}-${idx}`}
-                      className="flex items-center justify-between gap-2 rounded border bg-background px-2.5 py-1.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        {item.status === 'processed' && <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600" />}
-                        {item.status === 'duplicate' && <Copy className="size-3.5 shrink-0 text-amber-600" />}
-                        {item.status === 'failed' && <AlertCircle className="size-3.5 shrink-0 text-rose-600" />}
-                        <span className="truncate font-medium">{item.filename}</span>
-                        {item.status === 'processed' && (
-                          <Badge variant="secondary" className="text-[10px]">
-                            Đã mã hoá ẩn danh
-                          </Badge>
-                        )}
-                        {(item.attachmentCount ?? 0) > 0 && (
-                          <Badge variant="outline" className="text-[10px]">
-                            +{item.attachmentCount} chứng chỉ
-                          </Badge>
-                        )}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2">
-                        {item.status === 'processed' && item.verdict && (
-                          <>
-                            <span className="font-semibold">{(item.overallScore ?? 0).toFixed(1)}</span>
-                            <VerdictBadge verdict={item.verdict} compact />
-                          </>
-                        )}
-                        {item.status !== 'processed' && (
-                          <span className="text-muted-foreground">{item.errorMessage || item.errorCode}</span>
-                        )}
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </ScrollArea>
             </div>
           )}
         </div>
@@ -521,26 +391,13 @@ export default function BatchResumeUploadDialog({
 
           {step === 'staging' && (
             <>
-              <Button
-                variant="outline"
-                onClick={() => setStep('select')}
-                disabled={upload.isPending}
-              >
+              <Button variant="outline" onClick={() => setStep('select')}>
                 <ArrowLeft className="mr-1.5 size-4" /> Quay lại
               </Button>
-              <Button onClick={handleSubmit} disabled={upload.isPending || files.length === 0}>
-                {upload.isPending ? <Spinner className="size-4" /> : <Upload className="size-4" />}
-                Xác nhận tải lên & Sàng lọc ({files.length} file)
+              <Button onClick={handleExtract} disabled={files.length === 0}>
+                <Sparkles className="mr-1.5 size-4" />
+                Trích xuất & Sàng lọc ({files.length} file)
               </Button>
-            </>
-          )}
-
-          {step === 'done' && (
-            <>
-              <Button variant="outline" onClick={resetState}>
-                Tải thêm lô mới
-              </Button>
-              <Button onClick={() => handleOpenChange(false)}>Hoàn tất</Button>
             </>
           )}
         </DialogFooter>

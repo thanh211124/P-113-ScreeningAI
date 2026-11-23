@@ -69,6 +69,11 @@ class Settings(BaseSettings):
     max_cv_batch_size: int = Field(default=100, ge=1, le=200)
     cv_parse_concurrency: int = Field(default=5, ge=1, le=20)
     max_jd_file_size_mb: int = Field(default=10, ge=1, le=50)
+    # Dedicated Background CV Extraction Worker
+    # - True: tự khởi chạy worker loop bất đồng bộ trong FastAPI lifespan (tiện cho dev / 1 container)
+    # - False: chạy process worker độc lập qua `python -m src.workers.screening_worker`
+    embedded_screening_worker: bool = True
+    screening_worker_poll_seconds: float = Field(default=5.0, ge=0.2, le=30.0)
 
     # JD parser (UC-02): "auto" = rule-based + AI (LLM) khi có OPENAI_API_KEY, tự lùi về
     # rule-based nếu thiếu key / lỗi mạng; "rule_based" = tắt AI (test, chạy offline).

@@ -8,6 +8,7 @@ import type {
   BulkHITLResponse,
   BulkProposeInput,
   DraftOverrideInput,
+  ExtractionBatchStatusResponse,
   FinalDecisionInput,
   HITLReviewItem,
   OriginalFileResponse,
@@ -50,6 +51,26 @@ export async function uploadResumesBatch(
       const pct = Math.min(100, Math.round((event.loaded * 100) / event.total))
       options.onUploadProgress(pct)
     },
+  })
+  return res.data
+}
+
+/** GET /api/campaigns/{campaignId}/resumes/batches/{batchId} */
+export async function getExtractionBatchStatus(
+  campaignId: string,
+  batchId: string,
+): Promise<ExtractionBatchStatusResponse> {
+  const res = await api.get<ExtractionBatchStatusResponse>(`/campaigns/${campaignId}/resumes/batches/${batchId}`)
+  return res.data
+}
+
+/** GET /api/campaigns/{campaignId}/resumes/batches */
+export async function listExtractionBatches(
+  campaignId: string,
+  limit = 5,
+): Promise<ExtractionBatchStatusResponse[]> {
+  const res = await api.get<ExtractionBatchStatusResponse[]>(`/campaigns/${campaignId}/resumes/batches`, {
+    params: { limit },
   })
   return res.data
 }
