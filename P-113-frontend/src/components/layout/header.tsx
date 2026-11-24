@@ -1,12 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
-import {
-  FileCheck2,
-  LogOut,
-  Settings,
-  Shield,
-  UserCheck,
-} from 'lucide-react'
+import { FileCheck2, LogOut, Shield, UserCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -15,6 +9,15 @@ import { useAuth } from '@/hooks/use-auth'
 import { NAV_ITEMS } from '@/constants/nav'
 import { ROUTES } from '@/constants/routes'
 import { cn } from '@/lib/utils'
+
+function getInitials(fullName?: string | null, email?: string | null): string {
+  const source = (fullName || email || 'U').trim()
+  const parts = source.split(/\s+/).filter(Boolean)
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase()
+  }
+  return source.charAt(0).toUpperCase()
+}
 
 export default function Header() {
   const { user, isAuthenticated, logout } = useAuth()
@@ -40,40 +43,42 @@ export default function Header() {
   }
 
   return (
-    <header className="shrink-0 border-b border-border/80 bg-background/85 backdrop-blur-md sticky top-0 z-30">
-      <nav className="mx-auto flex h-14 max-w-7xl items-center gap-4 sm:gap-6 px-4">
+    <header className="sticky top-0 z-30 shrink-0 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-950/90 backdrop-blur-md">
+      <nav
+        aria-label="Điều hướng chính"
+        className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4"
+      >
+        {/* Left: Brand Identity */}
         <Link
           to={ROUTES.home}
-          className="flex items-center gap-2.5 font-semibold text-base tracking-tight hover:opacity-90 transition-opacity"
+          className="flex flex-shrink-0 items-center gap-2.5 text-base tracking-tight hover:opacity-90 transition-opacity"
         >
-          <div className="size-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-sm shadow-emerald-600/30">
+          <div className="size-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-sm shadow-emerald-600/25">
             <FileCheck2 className="size-4.5" />
           </div>
-          <span className="font-bold tracking-tight">
+          <span className="font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
             Screening<span className="text-emerald-600 dark:text-emerald-400 font-extrabold">AI</span>
-          </span>
-          <span className="hidden sm:inline-block text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-muted text-muted-foreground border border-border">
-            BO-01
           </span>
         </Link>
 
+        {/* Center: Primary Navigation Links */}
         {isAuthenticated && (
-          <ul className="hidden md:flex items-center gap-1.5 text-sm">
+          <ul className="hidden lg:flex flex-1 items-center justify-center gap-1 sm:gap-2">
             {NAV_ITEMS.map((item) => (
-              <li key={item.to}>
+              <li key={item.to} className="flex-shrink-0">
                 <NavLink
                   to={item.to}
                   end={item.end}
                   className={({ isActive }) =>
                     cn(
-                      'flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-all',
+                      'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium whitespace-nowrap transition-colors',
                       isActive
-                        ? 'bg-secondary text-secondary-foreground shadow-xs font-semibold'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-muted/50',
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 ring-1 ring-inset ring-emerald-200/80 dark:ring-emerald-500/30 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/70',
                     )
                   }
                 >
-                  <item.icon className="size-4" />
+                  <item.icon className="size-4 flex-shrink-0" />
                   <span>{item.label}</span>
                 </NavLink>
               </li>
@@ -81,60 +86,47 @@ export default function Header() {
           </ul>
         )}
 
-        <div className="ml-auto flex items-center gap-2 sm:gap-3">
+        {/* Right: User Profile & Actions */}
+        <div className="flex flex-shrink-0 items-center gap-2">
           {isAuthenticated ? (
             <>
-              {/* Settings Link */}
-              <NavLink
-                to={ROUTES.settings}
-                className={({ isActive }) =>
-                  cn(
-                    'flex size-8 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground',
-                    isActive && 'bg-secondary text-secondary-foreground font-semibold',
-                  )
-                }
-                title="Cài đặt tài khoản"
-              >
-                <Settings className="size-4" />
-              </NavLink>
-
-              {/* User badge with role representation */}
-              <div className="hidden lg:flex items-center gap-2 text-xs bg-muted/40 px-2.5 py-1 rounded-full border border-border/50">
-                <div className="size-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[10px]">
-                  {user?.fullName?.charAt(0) || user?.email?.charAt(0) || 'U'}
+              <div className="hidden sm:flex items-center gap-2 rounded-full border border-slate-200/90 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/80 pl-1.5 pr-2.5 py-1 shadow-2xs">
+                <div className="size-6 flex-shrink-0 rounded-full bg-emerald-600/10 dark:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 flex items-center justify-center font-semibold text-[11px]">
+                  {getInitials(user?.fullName, user?.email)}
                 </div>
-                <span className="max-w-[140px] truncate font-medium text-foreground">
+                <span className="text-sm font-medium text-slate-800 dark:text-slate-100 whitespace-nowrap">
                   {user?.fullName || user?.email}
                 </span>
 
                 {isHRManager && (
-                  <span className="flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/30">
-                    <Shield className="size-3" /> HR Manager
+                  <span className="inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-blue-50 dark:bg-blue-500/15 px-2 py-0.5 text-[11px] font-medium text-blue-700 dark:text-blue-300 ring-1 ring-inset ring-blue-200/80 dark:ring-blue-500/30 whitespace-nowrap">
+                    <Shield className="size-3 flex-shrink-0" />
+                    HR Manager
                   </span>
                 )}
                 {isRecruiter && (
-                  <span className="flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
-                    <UserCheck className="size-3" /> Recruiter
+                  <span className="inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 ring-1 ring-inset ring-emerald-200/80 dark:ring-emerald-500/30 whitespace-nowrap">
+                    <UserCheck className="size-3 flex-shrink-0" />
+                    Recruiter
                   </span>
                 )}
                 {isAdminUser && (
-                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
-                    ADMIN
+                  <span className="inline-flex flex-shrink-0 items-center rounded-full bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-200/80 dark:ring-amber-500/30 whitespace-nowrap">
+                    Admin
                   </span>
                 )}
               </div>
 
-              {/* Logout Button */}
               <Button
                 variant="ghost"
                 size="sm"
                 disabled={loggingOut}
                 onClick={() => void handleLogout()}
-                className="text-muted-foreground hover:text-destructive size-8 sm:w-auto sm:px-2.5 sm:gap-1.5"
+                className="h-9 px-2.5 gap-1.5 text-slate-600 dark:text-slate-300 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50/80 dark:hover:bg-rose-500/10 whitespace-nowrap"
                 title="Đăng xuất"
               >
-                {loggingOut ? <Spinner className="size-4" /> : <LogOut className="size-4" />}
-                <span className="hidden sm:inline text-xs">Đăng xuất</span>
+                {loggingOut ? <Spinner className="size-4" /> : <LogOut className="size-4 flex-shrink-0" />}
+                <span className="hidden md:inline text-sm font-medium">Đăng xuất</span>
               </Button>
             </>
           ) : (
@@ -150,6 +142,33 @@ export default function Header() {
           <ModeToggle />
         </div>
       </nav>
+
+      {/* Secondary Horizontal Nav Row for Mobile / Tablet Viewports */}
+      {isAuthenticated && (
+        <div className="lg:hidden border-t border-slate-200/70 dark:border-slate-800/70 bg-slate-50/70 dark:bg-slate-900/50">
+          <ul className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {NAV_ITEMS.map((item) => (
+              <li key={item.to} className="flex-shrink-0">
+                <NavLink
+                  to={item.to}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    cn(
+                      'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors',
+                      isActive
+                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 ring-1 ring-inset ring-emerald-200/80 dark:ring-emerald-500/30 font-semibold'
+                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100/80 dark:hover:bg-slate-800/70',
+                    )
+                  }
+                >
+                  <item.icon className="size-4 flex-shrink-0" />
+                  <span>{item.label}</span>
+                </NavLink>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </header>
   )
 }

@@ -7,10 +7,10 @@ import logging
 import uuid
 from datetime import timedelta
 
-from sqlalchemy import and_, or_, select, update
-from sqlalchemy.dialects.postgresql import insert
 from openai import APIStatusError
 from pydantic import ValidationError
+from sqlalchemy import and_, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 
 from src.interview_config import get_interview_settings
 from src.models.base import utc_now
@@ -21,6 +21,58 @@ from src.services.interview_errors import InterviewError
 from src.services.interview_planner import generate_interview_plan
 
 logger = logging.getLogger(__name__)
+
+_WAKE_EVENT: asyncio.Event | None = None
+
+
+def wake_interview_worker() -> None:
+    """Đánh thức ngay lập tức embedded interview worker khi có job mới."""
+    if _WAKE_EVENT is not None:
+        _WAKE_EVENT.set()
+
+
+async def run_interview_worker_loop(
+    session_factory,
+    *,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Vòng lặp nền xử lý InterviewGenerationJob (dùng chung cho embedded lifespan & standalone worker)."""
+    global _WAKE_EVENT
+
+    settings = get_interview_settings()
+    wake_event = asyncio.Event()
+    _WAKE_EVENT = wake_event
+    ticks = 0
+    logger.info("Interview Plan Background Worker started (poll=%.1fs)", settings.poll_seconds)
+
+    try:
+        while stop_event is None or not stop_event.is_set():
+            wake_event.clear()
+            try:
+                if ticks % 20 == 0:
+                    await reconcile_final_screenings(session_factory)
+                processed = await process_one(session_factory)
+                ticks += 1
+                if not processed:
+                    waiters: list[asyncio.Task[object]] = [asyncio.create_task(wake_event.wait())]
+                    if stop_event is not None:
+                        waiters.append(asyncio.create_task(stop_event.wait()))
+                    try:
+                        await asyncio.wait(waiters, timeout=settings.poll_seconds, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        for w in waiters:
+                            if not w.done():
+                                w.cancel()
+                        await asyncio.gather(*waiters, return_exceptions=True)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                logger.error("Interview worker database operation failed; retrying without logging private data.")
+                await asyncio.sleep(settings.poll_seconds)
+    finally:
+        if _WAKE_EVENT is wake_event:
+            _WAKE_EVENT = None
+        logger.info("Interview Plan Background Worker stopped.")
 
 
 def generation_error_code(exc: Exception) -> str:
@@ -58,6 +110,7 @@ async def on_final_decision(db, screening, actor_id):
         generation_key=f"initial:{screening.id}:{version}:{PROMPT_VERSION}", mode="initial", state="pending", attempts=0,
         requested_version=0, available_at=utc_now(), created_by_id=actor_id,
     ).on_conflict_do_nothing(index_elements=["generation_key"]))
+    wake_interview_worker()
 
 
 async def reconcile_final_screenings(session_factory):

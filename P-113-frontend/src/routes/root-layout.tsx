@@ -24,7 +24,7 @@ export default function RootLayout() {
     <div className="h-screen w-full flex flex-col overflow-hidden bg-background">
       <Header />
       <div id="main-scroll-container" className="flex-1 overflow-y-auto overflow-x-hidden no-scrollbar flex flex-col justify-between">
-        <main className="mx-auto w-full max-w-7xl px-4 py-8 flex-1">
+        <main className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 flex-1">
           <Outlet />
         </main>
         <Footer />
