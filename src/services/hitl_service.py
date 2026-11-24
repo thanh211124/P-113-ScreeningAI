@@ -13,10 +13,12 @@ Kiến trúc lưu trữ tương thích 100% với schema V1 trên Neon PostgreSQ
 from __future__ import annotations
 
 import enum
+import math
 import uuid
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Integer, cast, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -136,6 +138,47 @@ def _check_and_bump_version(flags: dict[str, Any], expected_version: int | None)
     return next_version
 
 
+async def _atomic_update_hitl_flags(
+    db: AsyncSession,
+    *,
+    screening: Screening,
+    flags: dict[str, Any],
+    expected_version: int | None,
+) -> int:
+    """Optimistic locking nguyên tử ở tầng DB (chống Race Condition giữa các phiên đồng thời).
+
+    - Kiểm tra `expected_version` và tăng `flags["hitl_version"]`.
+    - Thực thi câu lệnh nguyên tử `UPDATE screenings SET flags = :flags WHERE id = :id AND
+      COALESCE((flags->>'hitl_version')::int, 0) = :current` trên PostgreSQL AsyncSession.
+    - Nếu `rowcount == 0`, phiên làm việc khác đã commit trước -> raise 409 CONCURRENT_MODIFICATION_CONFLICT.
+    """
+    current = get_hitl_version(screening)
+    next_version = _check_and_bump_version(flags, expected_version)
+    if isinstance(db, AsyncSession) or getattr(db, "supports_atomic_version", False):
+        db_version_expr = func.coalesce(
+            cast(Screening.flags["hitl_version"].astext, Integer),
+            0,
+        )
+        stmt = (
+            update(Screening)
+            .where(
+                Screening.id == screening.id,
+                db_version_expr == current,
+            )
+            .values(flags=flags)
+            .execution_options(synchronize_session=False)
+        )
+        result = await db.execute(stmt)
+        if getattr(result, "rowcount", None) == 0:
+            raise HITLError(
+                409,
+                "CONCURRENT_MODIFICATION_CONFLICT",
+                "Hồ sơ vừa được cập nhật bởi phiên làm việc khác. Vui lòng tải lại dữ liệu mới nhất trước khi thao tác.",
+            )
+    screening.flags = flags
+    return next_version
+
+
 def _derive_verdict_from_score(overall_score: float, *, knockout_passed: bool) -> AIVerdict:
     if not knockout_passed or overall_score < 65.0:
         return AIVerdict.NOT_FIT
@@ -180,6 +223,19 @@ def can_reveal_pii(screening: Screening, user: User, *, include_pii: bool = Fals
     return derive_hitl_status(screening) == HITLStatus.FINAL_SHORTLISTED
 
 
+def _to_decimal_weight(value: Any, name: str) -> Decimal:
+    try:
+        fval = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Trọng số '{name}' không hợp lệ: {value!r}") from exc
+    if not math.isfinite(fval) or fval < 0.0:
+        raise ValueError(f"Trọng số '{name}' phải là số hữu hạn không âm (nhận được {fval}).")
+    try:
+        return Decimal(str(fval))
+    except InvalidOperation as exc:
+        raise ValueError(f"Trọng số '{name}' không hợp lệ: {value!r}") from exc
+
+
 def calculate_weighted_overall(
     *,
     skill_score: float,
@@ -188,22 +244,30 @@ def calculate_weighted_overall(
     domain_score: float,
     weights: dict[str, Any] | None,
 ) -> float:
-    """Tính điểm tổng có trọng số hoàn toàn bằng Python (No LLM arithmetic)."""
+    """Tính điểm tổng có trọng số hoàn toàn bằng Python với độ chính xác Decimal (No LLM arithmetic).
+
+    Yêu cầu các trọng số đều không âm và có tổng bằng 1.0 (sai số cho phép 1e-4).
+    """
     w = _safe_dict(weights)
-    w_skill = float(w.get("skill_weight", 0.40))
-    w_exp = float(w.get("experience_weight", 0.30))
-    w_edu = float(w.get("education_weight", 0.15))
-    w_domain = float(w.get("domain_weight", 0.15))
+    w_skill = _to_decimal_weight(w.get("skill_weight", 0.40), "skill_weight")
+    w_exp = _to_decimal_weight(w.get("experience_weight", 0.30), "experience_weight")
+    w_edu = _to_decimal_weight(w.get("education_weight", 0.15), "education_weight")
+    w_domain = _to_decimal_weight(w.get("domain_weight", 0.15), "domain_weight")
+
     total_w = w_skill + w_exp + w_edu + w_domain
-    if total_w <= 0:
-        total_w = 1.0
+    if total_w <= Decimal("0") or abs(total_w - Decimal("1")) > Decimal("0.0001"):
+        raise ValueError(
+            f"Tổng trọng số điểm phải bằng 1.0 (hiện tại: {float(total_w):.4f})."
+        )
+
     score = (
-        w_skill * skill_score
-        + w_exp * experience_score
-        + w_edu * education_score
-        + w_domain * domain_score
+        w_skill * Decimal(str(float(skill_score)))
+        + w_exp * Decimal(str(float(experience_score)))
+        + w_edu * Decimal(str(float(education_score)))
+        + w_domain * Decimal(str(float(domain_score)))
     ) / total_w
-    return round(max(0.0, min(100.0, score)), 2)
+    clamped = max(Decimal("0"), min(Decimal("100"), score))
+    return float(clamped.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def _add_audit_log(
@@ -305,7 +369,6 @@ async def apply_propose_review(
             "Hồ sơ này đã ở trạng thái đề xuất tương ứng với cùng nội dung.",
         )
 
-    _check_and_bump_version(flags, expected_version)
     prev_stage = screening.stage
 
     flags["hitl_status"] = next_status.value
@@ -318,7 +381,12 @@ async def apply_propose_review(
         "reason": cleaned_reason or None,
         "is_auto": is_auto,
     }
-    screening.flags = flags
+    await _atomic_update_hitl_flags(
+        db,
+        screening=screening,
+        flags=flags,
+        expected_version=expected_version,
+    )
 
     # Maker chỉ đề xuất — KHÔNG chốt is_shortlisted=True hay mở khóa PII cho tới khi Checker duyệt
     screening.is_shortlisted = False
@@ -409,13 +477,16 @@ async def apply_draft_override(
 
     bd = _safe_dict(screening.score_breakdown)
     weights = _safe_dict(bd.get("weights_used"))
-    proposed_overall = calculate_weighted_overall(
-        skill_score=skill_score,
-        experience_score=experience_score,
-        education_score=education_score,
-        domain_score=domain_score,
-        weights=weights,
-    )
+    try:
+        proposed_overall = calculate_weighted_overall(
+            skill_score=skill_score,
+            experience_score=experience_score,
+            education_score=education_score,
+            domain_score=domain_score,
+            weights=weights,
+        )
+    except ValueError as exc:
+        raise HITLError(422, "INVALID_SCORING_WEIGHTS", str(exc)) from exc
 
     original_scores = {
         "skill_score": round(float(screening.skill_score), 2),
@@ -443,7 +514,6 @@ async def apply_draft_override(
 
     now = utc_now()
     flags = _safe_dict(screening.flags)
-    _check_and_bump_version(flags, expected_version)
     flags["draft_override"] = {
         "status": "pending",
         "requested_by_id": str(actor.id),
@@ -460,7 +530,12 @@ async def apply_draft_override(
     }
     if "hitl_status" not in flags:
         flags["hitl_status"] = current_status.value
-    screening.flags = flags
+    await _atomic_update_hitl_flags(
+        db,
+        screening=screening,
+        flags=flags,
+        expected_version=expected_version,
+    )
 
     db.add(
         HITLReview(
@@ -539,14 +614,18 @@ async def apply_override_decision(
     original = _safe_dict(ov.get("original_scores"))
 
     flags = _safe_dict(screening.flags)
-    _check_and_bump_version(flags, expected_version)
     ov["status"] = "approved" if decision == OverrideDecision.APPROVE else "rejected"
     ov["decided_by_id"] = str(checker.id)
     ov["decided_by_name"] = checker.full_name
     ov["decided_at"] = now.isoformat()
     ov["decision_notes"] = cleaned_notes or None
     flags["draft_override"] = ov
-    screening.flags = flags
+    await _atomic_update_hitl_flags(
+        db,
+        screening=screening,
+        flags=flags,
+        expected_version=expected_version,
+    )
 
     if decision == OverrideDecision.APPROVE:
         bd = _safe_dict(screening.score_breakdown)
@@ -707,29 +786,28 @@ async def apply_final_gate_decision(
             "Vui lòng nhập lý do / phản hồi (tối thiểu 5 ký tự) khi loại hoặc trả lại hồ sơ.",
         )
 
-    _check_and_bump_version(flags, expected_version)
     now = utc_now()
     prev_stage = screening.stage
 
     if decision == FinalGateDecision.FINAL_SHORTLISTED:
         next_status = HITLStatus.FINAL_SHORTLISTED
-        screening.stage = ScreeningStage.SHORTLISTED
-        screening.is_shortlisted = True
-        screening.is_rejected = False
+        next_stage = ScreeningStage.SHORTLISTED
+        next_shortlisted = True
+        next_rejected = False
         review_action = HITLAction.APPROVE_SHORTLIST
         default_msg = "HR Manager đã chốt phê duyệt Shortlist và mở khóa thông tin ứng viên."
     elif decision == FinalGateDecision.FINAL_REJECTED:
         next_status = HITLStatus.FINAL_REJECTED
-        screening.stage = ScreeningStage.REJECTED
-        screening.is_shortlisted = False
-        screening.is_rejected = True
+        next_stage = ScreeningStage.REJECTED
+        next_shortlisted = False
+        next_rejected = True
         review_action = HITLAction.REJECT
         default_msg = "HR Manager đã chốt loại hồ sơ."
     else:
         next_status = HITLStatus.RETURNED_TO_PENDING
-        screening.stage = ScreeningStage.SCREENED
-        screening.is_shortlisted = False
-        screening.is_rejected = False
+        next_stage = ScreeningStage.SCREENED
+        next_shortlisted = False
+        next_rejected = False
         review_action = HITLAction.REQUEST_REASSESSMENT
         default_msg = "HR Manager đã trả lại hồ sơ để Recruiter thẩm định lại."
 
@@ -741,7 +819,15 @@ async def apply_final_gate_decision(
         "decided_at": now.isoformat(),
         "reason": cleaned_reason or None,
     }
-    screening.flags = flags
+    await _atomic_update_hitl_flags(
+        db,
+        screening=screening,
+        flags=flags,
+        expected_version=expected_version,
+    )
+    screening.stage = next_stage
+    screening.is_shortlisted = next_shortlisted
+    screening.is_rejected = next_rejected
     screening.reviewed_by_id = checker.id
     screening.reviewed_at = now
     if cleaned_reason:
@@ -807,6 +893,7 @@ async def withdraw_draft_override(
     *,
     screening: Screening,
     actor: User,
+    expected_version: int | None = None,
     ip_address: str | None = None,
     user_agent: str | None = None,
 ) -> Screening:
@@ -830,7 +917,12 @@ async def withdraw_draft_override(
     current_status = derive_hitl_status(screening)
     flags = _safe_dict(screening.flags)
     flags.pop("draft_override", None)
-    screening.flags = flags
+    await _atomic_update_hitl_flags(
+        db,
+        screening=screening,
+        flags=flags,
+        expected_version=expected_version,
+    )
 
     db.add(
         HITLReview(

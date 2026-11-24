@@ -542,6 +542,7 @@ def unpack_cv_zip(zip_bytes: bytes, *, max_files: int = MAX_BATCH_ZIP_FILES) -> 
 
 _EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<![\d.])(?:\(\+?84\)|\+?84|0)(?:(?!\.\d{4})[\s.\-]?\d){8,10}\b")
+_INTL_PHONE_RE = re.compile(r"(?<!\d)\+[1-9]\d{0,2}[\s.\-]?(?:\(\d{1,4}\)[\s.\-]?)?(?:\d[\s.\-]?){7,12}\b")
 _LINKEDIN_RE = re.compile(r"(?:https?://)?(?:www\.)?linkedin\.com/in/[a-zA-Z0-9\-_%]+/?", re.I)
 _GITHUB_RE = re.compile(r"(?:https?://)?(?:www\.)?github\.com/[a-zA-Z0-9\-_]+(?:/[a-zA-Z0-9\-_.]*)?/?", re.I)
 _DOB_LINE_RE = re.compile(
@@ -602,7 +603,7 @@ def _extract_pii(lines: list[str], full_text: str, masked_code: str) -> Candidat
     else:
         pii.email = f"{masked_code.lower()}@anonymous.local"
 
-    phone_match = _PHONE_RE.search(full_text)
+    phone_match = _PHONE_RE.search(full_text) or _INTL_PHONE_RE.search(full_text)
     if phone_match:
         pii.phone = re.sub(r"[\s.\-()]+", "", phone_match.group(0))[:50]
 
@@ -686,10 +687,238 @@ def _extract_pii(lines: list[str], full_text: str, masked_code: str) -> Candidat
     return pii
 
 
+_COMMON_SINGLE_TOKEN_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "an",
+        "as",
+        "at",
+        "ba",
+        "be",
+        "bi",
+        "bo",
+        "by",
+        "ca",
+        "co",
+        "da",
+        "de",
+        "do",
+        "en",
+        "go",
+        "ha",
+        "he",
+        "hi",
+        "ho",
+        "in",
+        "is",
+        "it",
+        "la",
+        "le",
+        "lo",
+        "long",
+        "ly",
+        "ma",
+        "me",
+        "mi",
+        "my",
+        "na",
+        "no",
+        "of",
+        "on",
+        "or",
+        "sa",
+        "so",
+        "ta",
+        "to",
+        "tu",
+        "up",
+        "us",
+        "va",
+        "vi",
+        "vu",
+        "we",
+        "ai",
+        "ui",
+        "ux",
+        "qa",
+        "pm",
+        "hr",
+        "pr",
+        "db",
+        "os",
+        "io",
+        "ci",
+        "cd",
+        "js",
+        "ts",
+        "py",
+        "sql",
+        "api",
+        "app",
+        "dev",
+        "web",
+        "net",
+        "pro",
+        "max",
+        "min",
+        "int",
+        "str",
+        "var",
+        "let",
+        "new",
+        "old",
+        "end",
+        "key",
+        "log",
+        "map",
+        "set",
+        "run",
+        "use",
+        "can",
+        "may",
+        "van",
+        "son",
+        "nam",
+        "bac",
+        "anh",
+        "chi",
+        "em",
+        "thi",
+        "tai",
+        "cho",
+        "voi",
+        "cua",
+        "cac",
+        "nhu",
+        "khi",
+        "sau",
+        "den",
+        "tu",
+        "tai",
+        "nha",
+        "ban",
+    }
+)
+
+
+def _word_bounded_token_pattern(tokens: list[str], *, allow_comma_after_first: bool = False) -> str:
+    """Tạo regex ranh giới từ Unicode để tránh che nhầm chuỗi con trong từ chuyên môn."""
+    escaped = [re.escape(t) for t in tokens if t]
+    if not escaped:
+        return ""
+    if allow_comma_after_first and len(escaped) >= 2:
+        first_sep = r"(?:,\s*|[\s._\-]+)"
+        body = escaped[0] + first_sep + r"[\s._\-]+".join(escaped[1:])
+    else:
+        body = r"[\s._\-]+".join(escaped)
+    return rf"(?<!\w){body}(?!\w)"
+
+
+def _mask_candidate_name(text: str, full_name: str | None, replacement: str) -> str:
+    """Che họ tên ứng viên an toàn:
+    - Chuẩn hóa NFC tránh lệch tổ hợp dấu Unicode (PDF NFD vs NFC).
+    - Luôn dùng ranh giới từ `(?<!\\w)...(?!\\w)` để không làm hỏng từ kỹ thuật (vd: "An" trong "Angular", "Long" trong "Golang").
+    - Với tên đa từ (>= 2 từ): che cả biến thể không dấu, phân tách bằng dấu gạch/chấm/nhiều khoảng trắng,
+      dạng đảo ngược kiểu phương Tây ("Binh Nguyen", "Binh Nguyen Van", "NGUYEN, VAN BINH") và dạng viết liền slug (>= 6 ký tự).
+    - Với tên đơn 1 từ ngắn/phổ biến (vd: "An", "Long"): chỉ che ở dòng có nhãn họ tên hoặc vùng header trước section chuyên môn,
+      không che bừa bãi vào nội dung kỹ thuật của CV.
+    """
+    if not full_name:
+        return text
+    norm_name = unicodedata.normalize("NFC", full_name).strip()
+    if not norm_name or norm_name == "Ứng viên ẩn danh" or _PROFESSIONAL_SECTION_START_RE.match(norm_name):
+        return text
+
+    masked = unicodedata.normalize("NFC", text)
+    tokens = [t for t in re.split(r"[\s,._\-]+", norm_name) if t]
+    if not tokens:
+        return masked
+
+    if len(tokens) == 1:
+        tok = tokens[0]
+        folded_tok = _fold_vi(tok)
+        if len(folded_tok) < 2:
+            return masked
+
+        # 1. Luôn che ở các dòng có nhãn "Họ và tên / Full Name / Name:"
+        label_pat = re.compile(
+            rf"((?:họ và tên|họ tên|full\s*name|name)\s*[:：\-]\s*){_word_bounded_token_pattern([tok])}",
+            re.I,
+        )
+        masked = label_pat.sub(rf"\1{replacement}", masked)
+
+        # 2. Chỉ che trong vùng header (trước section chuyên môn đầu tiên) nếu là từ ngắn/phổ biến
+        lines = masked.split("\n")
+        header_limit = 0
+        for idx, line in enumerate(lines[:12]):
+            clean_heading = _strip_bullet(line).rstrip(":：").strip()
+            if _PROFESSIONAL_SECTION_START_RE.match(clean_heading):
+                break
+            header_limit = idx + 1
+
+        is_ambiguous = len(folded_tok) < 5 or folded_tok in _COMMON_SINGLE_TOKEN_STOPWORDS
+        tok_patterns = [_word_bounded_token_pattern([tok])]
+        if folded_tok != tok.lower():
+            tok_patterns.append(_word_bounded_token_pattern([folded_tok]))
+
+        if is_ambiguous:
+            for idx in range(header_limit):
+                for pat in tok_patterns:
+                    lines[idx] = re.sub(pat, replacement, lines[idx], flags=re.I)
+            return "\n".join(lines)
+
+        for pat in tok_patterns:
+            masked = re.sub(pat, replacement, masked, flags=re.I)
+        return masked
+
+    # Tên có >= 2 từ: xây dựng danh sách biến thể an toàn (dài trước, ngắn sau)
+    folded_tokens = [_fold_vi(t) for t in tokens]
+    candidate_token_lists: list[tuple[list[str], bool]] = [
+        (tokens, True),
+        (folded_tokens, True),
+    ]
+
+    # Biến thể đảo ngược kiểu phương Tây: "Binh Nguyen Van", "Binh Van Nguyen", "Binh Nguyen"
+    if len(tokens) >= 2:
+        reversed_given_first = [tokens[-1], *tokens[:-1]]
+        reversed_folded = [folded_tokens[-1], *folded_tokens[:-1]]
+        candidate_token_lists.append((reversed_given_first, False))
+        candidate_token_lists.append((reversed_folded, False))
+
+        if len(tokens) >= 3:
+            full_rev = list(reversed(tokens))
+            full_rev_folded = list(reversed(folded_tokens))
+            candidate_token_lists.append((full_rev, False))
+            candidate_token_lists.append((full_rev_folded, False))
+
+            # "Tên + Họ" (chỉ áp dụng khi tổng độ dài >= 5 ký tự để tránh đụng từ thông dụng)
+            given_family = [tokens[-1], tokens[0]]
+            given_family_folded = [folded_tokens[-1], folded_tokens[0]]
+            if sum(len(x) for x in given_family_folded) >= 5:
+                candidate_token_lists.append((given_family, False))
+                candidate_token_lists.append((given_family_folded, False))
+
+    seen_patterns: set[str] = set()
+    for tok_list, allow_comma in candidate_token_lists:
+        if sum(len(t) for t in tok_list) < 4:
+            continue
+        pat = _word_bounded_token_pattern(tok_list, allow_comma_after_first=allow_comma)
+        if pat and pat not in seen_patterns:
+            seen_patterns.add(pat)
+            masked = re.sub(pat, replacement, masked, flags=re.I)
+
+    # Biến thể viết liền không dấu (vd: "nguyenvanbinh" trong handle/tên file nhúng)
+    slug = _compact_slug(norm_name)
+    if len(slug) >= 6:
+        masked = re.sub(rf"(?<!\w){re.escape(slug)}(?!\w)", replacement, masked, flags=re.I)
+
+    return masked
+
+
 def _anonymize_text(text: str, pii: CandidatePII, masked_code: str) -> str:
-    masked = text
+    masked = unicodedata.normalize("NFC", text)
     masked = _EMAIL_RE.sub("[EMAIL]", masked)
     masked = _PHONE_RE.sub("[PHONE]", masked)
+    masked = _INTL_PHONE_RE.sub("[PHONE]", masked)
     masked = _LINKEDIN_RE.sub("[LINKEDIN]", masked)
     masked = _GITHUB_RE.sub("[GITHUB]", masked)
     masked = _DOB_LINE_RE.sub("Ngày sinh: [DOB]", masked)
@@ -699,13 +928,8 @@ def _anonymize_text(text: str, pii: CandidatePII, masked_code: str) -> str:
     if pii.date_of_birth_raw:
         masked = masked.replace(pii.date_of_birth_raw, "[DOB]")
     if pii.address:
-        masked = masked.replace(pii.address, "[ADDRESS]")
-    if pii.full_name and pii.full_name != "Ứng viên ẩn danh" and len(pii.full_name) >= 3:
-        if not _PROFESSIONAL_SECTION_START_RE.match(pii.full_name):
-            masked = re.sub(re.escape(pii.full_name), f"[{masked_code}]", masked, flags=re.I)
-            unaccented_name = _fold_vi(pii.full_name)
-            if len(unaccented_name) >= 5 and unaccented_name != pii.full_name.lower():
-                masked = re.sub(re.escape(unaccented_name), f"[{masked_code}]", masked, flags=re.I)
+        masked = masked.replace(unicodedata.normalize("NFC", pii.address), "[ADDRESS]")
+    masked = _mask_candidate_name(masked, pii.full_name, f"[{masked_code}]")
     return masked
 
 
@@ -743,6 +967,7 @@ def clean_anonymized_display_text(
     cleaned = re.sub(r"12\.2\[PHONE\]", "12.2024 09.2022", text)
     cleaned = _EMAIL_RE.sub("[EMAIL]", cleaned)
     cleaned = _PHONE_RE.sub("[PHONE]", cleaned)
+    cleaned = _INTL_PHONE_RE.sub("[PHONE]", cleaned)
     cleaned = _LINKEDIN_RE.sub("[LINKEDIN]", cleaned)
     cleaned = _GITHUB_RE.sub("[GITHUB]", cleaned)
     cleaned = _DOB_LINE_RE.sub("Ngày sinh: [DOB]", cleaned)
@@ -750,11 +975,8 @@ def clean_anonymized_display_text(
     cleaned = _AGE_RE.sub("Tuổi: [AGE]", cleaned)
     cleaned = _ADDRESS_INLINE_RE.sub("Địa chỉ: [ADDRESS]", cleaned)
 
-    if full_name and full_name != "Ứng viên ẩn danh" and not _PROFESSIONAL_SECTION_START_RE.match(full_name):
-        cleaned = re.sub(re.escape(full_name), "", cleaned, flags=re.I)
-        unaccented = _fold_vi(full_name)
-        if len(unaccented) >= 5:
-            cleaned = re.sub(re.escape(unaccented), "", cleaned, flags=re.I)
+    if full_name:
+        cleaned = _mask_candidate_name(cleaned, full_name, "")
 
     raw_lines = cleaned.split("\n")
 
