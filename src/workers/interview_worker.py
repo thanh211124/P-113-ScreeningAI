@@ -1,7 +1,7 @@
 """Run with python -m src.workers.interview_worker after applying migrations."""
 
-import asyncio
 import argparse
+import asyncio
 import logging
 import uuid
 
@@ -10,7 +10,7 @@ from sqlalchemy import select
 from src.db.session import async_session_factory
 from src.interview_config import get_interview_settings
 from src.models.interview_workflow import InterviewGenerationJob
-from src.services.interview_jobs import process_one, reconcile_final_screenings
+from src.services.interview_jobs import process_one, run_interview_worker_loop
 
 logger = logging.getLogger(__name__)
 
@@ -35,18 +35,7 @@ async def run():
     settings = get_interview_settings()
     if not settings.enabled:
         raise SystemExit("Set INTERVIEW_ENABLED=true after migrations before starting the worker.")
-    ticks = 0
-    while True:
-        try:
-            if ticks % 20 == 0:
-                await reconcile_final_screenings(async_session_factory)
-            processed = await process_one(async_session_factory)
-            ticks += 1
-            if not processed:
-                await asyncio.sleep(settings.poll_seconds)
-        except Exception:
-            logger.error("Interview worker database operation failed; retrying without logging private data.")
-            await asyncio.sleep(settings.poll_seconds)
+    await run_interview_worker_loop(async_session_factory)
 
 
 if __name__ == "__main__":

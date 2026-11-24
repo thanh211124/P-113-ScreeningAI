@@ -11,6 +11,7 @@ class InterviewSettings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_prefix="INTERVIEW_")
 
     enabled: bool = False
+    embedded_worker: bool = True
     pii_mode: Literal["legacy", "vault"] = "legacy"
     key_id: str = "v1"
     keys_json: str = "{}"
