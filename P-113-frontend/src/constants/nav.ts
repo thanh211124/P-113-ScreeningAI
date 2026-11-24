@@ -16,12 +16,12 @@ export interface NavItem {
   end?: boolean
 }
 
-/** Danh mục điều hướng cho hệ thống BO-01 Screening Agent */
+/** Danh mục điều hướng cho hệ thống ScreeningAI */
 export const NAV_ITEMS: NavItem[] = [
   { to: ROUTES.home, label: 'Tổng quan', icon: LayoutDashboard, end: true },
   { to: ROUTES.campaigns, label: 'Đợt tuyển dụng', icon: BriefcaseBusiness },
-  { to: ROUTES.screening, label: 'Shortlist & Duyệt CV', icon: FileCheck2 },
+  { to: ROUTES.screening, label: 'Shortlist', icon: FileCheck2 },
   { to: ROUTES.interviews, label: 'Phỏng vấn', icon: MessageSquareText },
-  { to: ROUTES.reconciliation, label: 'Đối soát chứng từ', icon: Scale },
+  { to: ROUTES.reconciliation, label: 'Chứng từ', icon: Scale },
   { to: ROUTES.settings, label: 'Cài đặt', icon: Settings },
 ]
