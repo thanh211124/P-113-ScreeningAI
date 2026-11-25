@@ -36,6 +36,7 @@ from src.models.candidate import Resume, ResumeAttachment
 from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
 from src.models.hitl import HITLReview
 from src.models.screening import AIVerdict, Screening
+from src.models.user import User
 from src.schemas.screening import (
     AutoShortlistRequest,
     AutoShortlistResponse,
@@ -75,6 +76,7 @@ from src.services.cv_parser import (
     MAX_BATCH_ZIP_FILES,
     MAX_SINGLE_CV_BYTES,
     CandidateFileBundle,
+    CandidatePII,
     CVParseError,
     MatchedAttachment,
     clean_anonymized_display_text,
@@ -105,6 +107,7 @@ from src.services.hitl_service import (
     record_pii_access_audit,
     withdraw_draft_override,
 )
+from src.services.pdf_redactor import extract_redacted_s3_key, redact_pdf_pii
 from src.services.pii_vault import (
     access_contact,
     contact_for_candidate,
@@ -114,9 +117,10 @@ from src.services.pii_vault import (
 from src.services.screening_service import STRONG_MATCH_THRESHOLD, verify_evidence_quotes
 from src.services.screening_worker_service import wake_screening_worker
 from src.services.shortlist_service import rerank_campaign_screenings
-from src.services.storage_service import StorageError, StorageService, get_storage_service
+from src.services.storage_service import StorageError, StorageService, build_redacted_s3_key, get_storage_service
 
 router = APIRouter(prefix="/campaigns", tags=["Batch CV Screening & Shortlist"])
+candidate_documents_router = APIRouter(tags=["Candidate Document Preview"])
 DB: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
 Storage: TypeAlias = Annotated[StorageService, Depends(get_storage_service)]
 
@@ -1659,36 +1663,72 @@ async def get_screening_hitl_history(
     return [_to_review_out(item) for item in history]
 
 
-@router.get("/{target_id}/screenings/{screening_id}/original-file", response_model=OriginalFileResponse)
-async def get_original_resume_file(
-    target_id: uuid.UUID,
-    screening_id: uuid.UUID,
-    request: Request,
-    current_user: CampaignUser,
-    db: DB,
-    storage: Storage,
-    s3_key: Annotated[str | None, Query(alias="s3Key")] = None,
-    expires_in: Annotated[int, Query(alias="expiresIn", ge=60, le=86400)] = 3600,
-    redirect: Annotated[bool, Query()] = False,
-) -> OriginalFileResponse | RedirectResponse:
-    """Sinh Pre-signed URL tạm thời từ Cloudflare R2 / S3 cho CV gốc hoặc chứng chỉ đính kèm (`s3Key`).
+def _pii_from_screening(record: Screening) -> CandidatePII:
+    cand = record.candidate
+    return CandidatePII(
+        full_name=getattr(cand, "full_name", "") or "Ứng viên ẩn danh",
+        email=getattr(cand, "email", "") or "",
+        phone=getattr(cand, "phone", None),
+        address=getattr(cand, "address", None),
+        linkedin_url=getattr(cand, "linkedin_url", None),
+        github_url=getattr(cand, "github_url", None),
+        gender=getattr(cand, "gender", None),
+    )
 
-    Bảo mật Blind Mode (US-15 / US-16):
-    - File PDF/Ảnh gốc chứa PII thật và ảnh chân dung ứng viên, nên Recruiter (Maker) chỉ được tải/xem
-      khi hồ sơ đã chốt `FINAL_SHORTLISTED`.
-    - HR Manager / Admin (Checker) được phép xem để thẩm định XAI nhưng bắt buộc ghi dấu vết vào `AuditLog`.
+
+async def _ensure_redacted_pdf_key(
+    db: AsyncSession,
+    record: Screening,
+    storage: StorageService,
+    *,
+    source_s3_key: str,
+    cache_field: str = "redacted_s3_key",
+    redacted_key: str | None = None,
+) -> str:
+    """Trả về S3/R2 key của bản PDF đã che PII; tự sinh & lưu cache nếu hồ sơ cũ chưa có."""
+    parsed_data = dict(record.resume.parsed_data or {})
+    existing = parsed_data.get(cache_field)
+    if isinstance(existing, str) and existing.strip():
+        return existing.strip()
+
+    raw_key = await resolve_private_storage_key(db, record.resume.id, source_s3_key)
+    raw_bytes = await storage.download_file_bytes(raw_key)
+    redacted_bytes = await asyncio.to_thread(
+        redact_pdf_pii,
+        raw_bytes,
+        _pii_from_screening(record),
+        masked_code=record.masked_code or "CAND",
+    )
+    target_redacted_key = redacted_key or build_redacted_s3_key(record.job_id, record.candidate_id)
+    await storage.upload_file_at_key(redacted_bytes, target_redacted_key, "application/pdf")
+    parsed_data[cache_field] = target_redacted_key
+    record.resume.parsed_data = parsed_data
+    await db.commit()
+    return target_redacted_key
+
+
+async def _resolve_screening_document_url(
+    *,
+    db: AsyncSession,
+    record: Screening,
+    current_user: User,
+    storage: StorageService,
+    request: Request,
+    s3_key: str | None = None,
+    expires_in: int = 3600,
+    redirect: bool = False,
+) -> OriginalFileResponse | RedirectResponse:
+    """Resolver dùng chung cấp Pre-signed GET URL từ Cloudflare R2/S3 theo trạng thái HITL:
+
+    - Trước Shortlist (`hitl_status != final_shortlisted`): trả về Pre-signed URL tới bản `redacted.pdf`
+      đã xóa vĩnh viễn PII & avatar bằng PyMuPDF (không chặn 403).
+    - Sau Shortlist (`hitl_status == final_shortlisted`): trả về Pre-signed URL tới bản gốc `original.pdf`
+      kèm ghi nhận AuditLog `PII_DE_ANONYMIZED`.
     """
-    job = await _get_campaign(db, target_id, current_user)
-    record = await _get_screening(db, job.id, screening_id)
-    if derive_hitl_status(record) != HITLStatus.FINAL_SHORTLISTED:
-        raise HITLError(
-            403,
-            "ORIGINAL_CV_LOCKED_BEFORE_SHORTLIST",
-            "Trước khi CV được HR Manager duyệt qua Shortlist, hệ thống chỉ hiển thị ở dạng Văn bản ẩn danh & Highlight.",
-        )
     if not record.resume or not record.resume.s3_key:
         raise StorageError("STORAGE_KEY_MISSING", "Hồ sơ không có file gốc trên Object Storage.")
 
+    is_shortlist_approved = derive_hitl_status(record) == HITLStatus.FINAL_SHORTLISTED
     reveal_file_name = can_reveal_pii(record, current_user)
     target_key = record.resume.s3_key
     response_key = target_key if reveal_file_name else "primary"
@@ -1698,6 +1738,7 @@ async def get_original_resume_file(
         else mask_filename(record.masked_code, record.resume.original_filename)
     )
     target_mime = record.resume.mime_type
+    matched_att_idx: int | None = None
 
     if s3_key and s3_key not in (record.resume.s3_key, "primary"):
         valid_attachments = [
@@ -1729,6 +1770,7 @@ async def get_original_resume_file(
         if not matched_att:
             raise StorageError("STORAGE_KEY_MISSING", "Không tìm thấy tệp đính kèm tương ứng trong hồ sơ ứng viên.")
         target_key = str(matched_att.get("s3Key") or matched_att.get("s3_key"))
+        matched_att_idx = matched_idx
         response_key = target_key if reveal_file_name else f"att:{matched_idx}"
         raw_att_name = str(matched_att.get("fileName") or matched_att.get("file_name") or "attachment.pdf")
         target_name = (
@@ -1738,21 +1780,68 @@ async def get_original_resume_file(
         )
         target_mime = str(matched_att.get("mimeType") or matched_att.get("mime_type") or _guess_mime(raw_att_name))
 
-    ip, ua = _request_meta(request)
-    await record_pii_access_audit(
-        db,
-        user=current_user,
-        screening=record,
-        reason="view_original_resume_file",
-        ip_address=ip,
-        user_agent=ua,
-    )
-    await db.commit()
+    if is_shortlist_approved:
+        ip, ua = _request_meta(request)
+        await record_pii_access_audit(
+            db,
+            user=current_user,
+            screening=record,
+            reason="view_original_resume_file",
+            ip_address=ip,
+            user_agent=ua,
+        )
+        await db.commit()
+        download_url = await storage.generate_presigned_download_url(
+            await resolve_private_storage_key(db, record.resume.id, target_key),
+            expires_in=expires_in,
+            filename=target_name,
+        )
+        if redirect:
+            return RedirectResponse(url=download_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+        return OriginalFileResponse(
+            download_url=download_url,
+            s3_key=response_key,
+            file_name=target_name,
+            mime_type=target_mime,
+            expires_in=expires_in,
+            is_redacted=False,
+            redaction_mode="original",
+        )
 
+    # Pre-shortlist / In Review: chỉ cấp Pre-signed URL của bản PDF đã che PII vĩnh viễn
+    is_pdf = "pdf" in (target_mime or "").lower() or target_name.lower().endswith(".pdf")
+    if not is_pdf:
+        raise HITLError(
+            422,
+            "REDACTED_PREVIEW_PDF_ONLY",
+            "Tệp này không ở định dạng PDF nên chưa hỗ trợ xem bản che PII trực tiếp. Vui lòng xem tab Văn bản ẩn danh & Highlight.",
+        )
+
+    if matched_att_idx is None:
+        cache_field = "redacted_s3_key"
+        redacted_key = extract_redacted_s3_key(record.resume.parsed_data) or build_redacted_s3_key(
+            record.job_id, record.candidate_id
+        )
+    else:
+        cache_field = f"redacted_att_{matched_att_idx}_s3_key"
+        redacted_key = f"resumes/{record.job_id}/{record.candidate_id}/redacted_att_{matched_att_idx}.pdf"
+
+    resolved_redacted_key = await _ensure_redacted_pdf_key(
+        db,
+        record,
+        storage,
+        source_s3_key=target_key,
+        cache_field=cache_field,
+        redacted_key=redacted_key,
+    )
+    redacted_filename = mask_filename(
+        f"{record.masked_code or 'CAND'}_REDACTED" if matched_att_idx is None else f"{record.masked_code}_ATT{matched_att_idx + 1}_REDACTED",
+        target_name,
+    )
     download_url = await storage.generate_presigned_download_url(
-        await resolve_private_storage_key(db, record.resume.id, target_key),
+        resolved_redacted_key,
         expires_in=expires_in,
-        filename=target_name,
+        filename=redacted_filename,
     )
     if redirect:
         return RedirectResponse(url=download_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
@@ -1760,9 +1849,85 @@ async def get_original_resume_file(
     return OriginalFileResponse(
         download_url=download_url,
         s3_key=response_key,
-        file_name=target_name,
-        mime_type=target_mime,
+        file_name=redacted_filename,
+        mime_type="application/pdf",
         expires_in=expires_in,
+        is_redacted=True,
+        redaction_mode="redacted",
+    )
+
+
+@router.get("/{target_id}/screenings/{screening_id}/original-file", response_model=OriginalFileResponse)
+async def get_original_resume_file(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    storage: Storage,
+    s3_key: Annotated[str | None, Query(alias="s3Key")] = None,
+    expires_in: Annotated[int, Query(alias="expiresIn", ge=60, le=86400)] = 3600,
+    redirect: Annotated[bool, Query()] = False,
+) -> OriginalFileResponse | RedirectResponse:
+    """Sinh Pre-signed URL tạm thời từ Cloudflare R2 / S3:
+    - Trước khi HR Manager chốt `FINAL_SHORTLISTED`: trả bản `redacted.pdf` đã xóa vĩnh viễn PII & avatar.
+    - Sau khi chốt `FINAL_SHORTLISTED`: trả bản gốc `original.pdf` đầy đủ PII và ghi AuditLog.
+    """
+    job = await _get_campaign(db, target_id, current_user)
+    record = await _get_screening(db, job.id, screening_id)
+    return await _resolve_screening_document_url(
+        db=db,
+        record=record,
+        current_user=current_user,
+        storage=storage,
+        request=request,
+        s3_key=s3_key,
+        expires_in=expires_in,
+        redirect=redirect,
+    )
+
+
+@candidate_documents_router.get("/candidates/{candidate_id}/document-url", response_model=OriginalFileResponse)
+async def get_candidate_document_url(
+    candidate_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+    storage: Storage,
+    doc_type: Annotated[Literal["cv", "certificate"], Query()] = "cv",
+    attachment_index: Annotated[int, Query(ge=0)] = 0,
+    expires_in: Annotated[int, Query(alias="expiresIn", ge=60, le=86400)] = 3600,
+    redirect: Annotated[bool, Query()] = False,
+) -> OriginalFileResponse | RedirectResponse:
+    """GET /api/v1/candidates/{candidate_id}/document-url?doc_type=cv|certificate
+
+    Tự động trả về Pre-signed URL của bản `redacted.pdf` trước khi Shortlist và bản gốc sau khi `FINAL_SHORTLISTED`.
+    """
+    stmt = (
+        select(Screening)
+        .options(
+            joinedload(Screening.candidate),
+            joinedload(Screening.resume).selectinload(Resume.attachment_records),
+        )
+        .where(Screening.candidate_id == candidate_id)
+        .order_by(Screening.created_at.desc())
+        .limit(1)
+    )
+    record = (await db.execute(stmt)).unique().scalar_one_or_none()
+    if record is None:
+        raise CampaignError(404, "SCREENING_NOT_FOUND", "Không tìm thấy hồ sơ ứng viên.")
+    await _get_campaign(db, record.job_id, current_user)
+
+    selected_s3_key = f"att:{attachment_index}" if doc_type == "certificate" else None
+    return await _resolve_screening_document_url(
+        db=db,
+        record=record,
+        current_user=current_user,
+        storage=storage,
+        request=request,
+        s3_key=selected_s3_key,
+        expires_in=expires_in,
+        redirect=redirect,
     )
 
 

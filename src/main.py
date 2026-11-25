@@ -11,7 +11,7 @@ from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
 from src.api.interviews import router as interviews_router
 from src.api.routes import router
-from src.api.screenings import register_screening_error_handlers
+from src.api.screenings import candidate_documents_router, register_screening_error_handlers
 from src.api.screenings import router as screenings_router
 from src.config import get_settings
 from src.db.session import async_session_factory
@@ -86,6 +86,8 @@ app.include_router(campaigns_router, prefix="/api")
 app.include_router(campaigns_router, prefix="/api/v1")
 app.include_router(screenings_router, prefix="/api")
 app.include_router(screenings_router, prefix="/api/v1")
+app.include_router(candidate_documents_router, prefix="/api")
+app.include_router(candidate_documents_router, prefix="/api/v1")
 app.include_router(interviews_router, prefix="/api")
 app.include_router(interviews_router, prefix="/api/v1")
 register_campaign_error_handlers(app)

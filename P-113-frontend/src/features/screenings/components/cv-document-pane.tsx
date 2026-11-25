@@ -155,14 +155,21 @@ export default function CvDocumentPane({
   const [cvSearch, setCvSearch] = useState('')
   const activeMarkRef = useRef<HTMLElement | null>(null)
 
-  const effectiveTab: 'original' | 'anonymized' = canViewOriginal ? activeTab : 'anonymized'
+  const canPreviewPdf = canViewOriginal || Boolean(detail.s3Key)
+  const effectiveTab: 'original' | 'anonymized' = canPreviewPdf ? activeTab : 'anonymized'
   const activeS3Key = selectedFileKeyByScreening[detail.id] ?? null
   const originalFileQuery = useOriginalResumeFile(
     campaignId,
-    open && canViewOriginal ? detail.id : null,
-    open && canViewOriginal && effectiveTab === 'original' && Boolean(detail.s3Key),
+    open ? detail.id : null,
+    open && effectiveTab === 'original' && Boolean(detail.s3Key),
     activeS3Key,
+    detail.hitlStatus,
   )
+  const isRedactedDocument =
+    originalFileQuery.data?.isRedacted ??
+    (originalFileQuery.data?.redactionMode
+      ? originalFileQuery.data.redactionMode === 'redacted'
+      : detail.hitlStatus !== 'final_shortlisted')
 
   const { segments, matchedQuoteCount } = useMemo(
     () =>
@@ -212,7 +219,7 @@ export default function CvDocumentPane({
       <Tabs
         value={effectiveTab}
         onValueChange={(v) => {
-          if (canViewOriginal) {
+          if (canPreviewPdf) {
             onTabChange(v as 'original' | 'anonymized')
           } else {
             onTabChange('anonymized')
@@ -221,11 +228,11 @@ export default function CvDocumentPane({
         className="flex h-full min-h-0 flex-1 flex-col gap-0"
       >
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-background px-4 py-2.5">
-          {canViewOriginal ? (
+          {canPreviewPdf ? (
             <TabsList className="h-8">
               <TabsTrigger value="original" className="text-xs">
                 {isImage ? <ImageIcon className="mr-1 size-3.5" /> : <FileText className="mr-1 size-3.5" />}
-                CV gốc (PDF / Ảnh)
+                {isRedactedDocument ? 'CV ẩn danh (PDF)' : 'CV gốc (PDF / Ảnh)'}
               </TabsTrigger>
               <TabsTrigger value="anonymized" className="text-xs">
                 <Highlighter className="mr-1 size-3.5" />
@@ -240,7 +247,27 @@ export default function CvDocumentPane({
           )}
 
           <div className="flex items-center gap-1.5">
-            {canViewOriginal ? (
+            {isRedactedDocument ? (
+              <Badge
+                variant="outline"
+                className="h-7 gap-1.5 border-amber-200 bg-amber-50/80 px-2.5 text-[11px] font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+                title="Contact details unlock upon Shortlist Approval."
+              >
+                <Lock className="size-3 shrink-0" />
+                <span>Masked Mode (PII Redacted)</span>
+              </Badge>
+            ) : (
+              <Badge
+                variant="outline"
+                className="h-7 gap-1.5 border-emerald-200 bg-emerald-50/80 px-2.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                title="Shortlist approved — full original CV with PII unlocked."
+              >
+                <ShieldCheck className="size-3 shrink-0" />
+                <span>Verified (Full PII Unmasked)</span>
+              </Badge>
+            )}
+
+            {canPreviewPdf && (
               <>
                 {effectiveTab === 'original' && isImage && originalFileQuery.data && (
                   <div className="flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs">
@@ -286,17 +313,6 @@ export default function CvDocumentPane({
                   </Button>
                 )}
               </>
-            ) : (
-              <Badge
-                variant="outline"
-                className="h-7 gap-1.5 border-amber-200 bg-amber-50/70 px-2.5 text-[11px] font-normal text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
-                title="Bản gốc PDF/Ảnh chỉ mở sau khi HR Manager duyệt qua Shortlist và tắt chế độ Ẩn danh"
-              >
-                <Lock className="size-3" />
-                {detail.hitlStatus === 'final_shortlisted'
-                  ? 'Tắt nút Ẩn danh để xem bản gốc PDF'
-                  : 'Chỉ xem ẩn danh trước khi HR duyệt Shortlist'}
-              </Badge>
             )}
           </div>
         </div>

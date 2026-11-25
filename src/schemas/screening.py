@@ -439,13 +439,15 @@ class AutoShortlistResponse(CamelModel):
 
 
 class OriginalFileResponse(CamelModel):
-    """Phản hồi Pre-signed URL để tải/xem trực tiếp file CV gốc từ MinIO/S3."""
+    """Phản hồi Pre-signed URL để tải/xem trực tiếp file CV (bản che PII trước Shortlist hoặc bản gốc sau Shortlist)."""
 
     download_url: str
     s3_key: str
     file_name: str
     mime_type: str
     expires_in: int
+    is_redacted: bool = False
+    redaction_mode: Literal["redacted", "original"] = "original"
 
 
 class ScreeningFilterParams(CamelModel):
