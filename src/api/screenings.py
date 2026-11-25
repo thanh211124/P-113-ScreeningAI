@@ -107,7 +107,7 @@ from src.services.hitl_service import (
     record_pii_access_audit,
     withdraw_draft_override,
 )
-from src.services.pdf_redactor import extract_redacted_s3_key, redact_pdf_pii
+from src.services.pdf_redactor import extract_redacted_s3_key, get_redaction_semaphore, redact_pdf_pii
 from src.services.pii_vault import (
     access_contact,
     contact_for_candidate,
@@ -1676,6 +1676,10 @@ def _pii_from_screening(record: Screening) -> CandidatePII:
     )
 
 
+# Single-flight locks per (resume_id, cache_field) để chống chạy trùng redact & upload khi có nhiều request đồng thời
+_REDACTION_LOCKS: dict[tuple[uuid.UUID, str], asyncio.Lock] = {}
+
+
 async def _ensure_redacted_pdf_key(
     db: AsyncSession,
     record: Screening,
@@ -1685,26 +1689,49 @@ async def _ensure_redacted_pdf_key(
     cache_field: str = "redacted_s3_key",
     redacted_key: str | None = None,
 ) -> str:
-    """Trả về S3/R2 key của bản PDF đã che PII; tự sinh & lưu cache nếu hồ sơ cũ chưa có."""
+    """Trả về S3/R2 key của bản PDF đã che PII; tự sinh & lưu cache (single-flight, chống race condition)."""
     parsed_data = dict(record.resume.parsed_data or {})
     existing = parsed_data.get(cache_field)
     if isinstance(existing, str) and existing.strip():
         return existing.strip()
 
-    raw_key = await resolve_private_storage_key(db, record.resume.id, source_s3_key)
-    raw_bytes = await storage.download_file_bytes(raw_key)
-    redacted_bytes = await asyncio.to_thread(
-        redact_pdf_pii,
-        raw_bytes,
-        _pii_from_screening(record),
-        masked_code=record.masked_code or "CAND",
-    )
-    target_redacted_key = redacted_key or build_redacted_s3_key(record.job_id, record.candidate_id)
-    await storage.upload_file_at_key(redacted_bytes, target_redacted_key, "application/pdf")
-    parsed_data[cache_field] = target_redacted_key
-    record.resume.parsed_data = parsed_data
-    await db.commit()
-    return target_redacted_key
+    lock_key = (record.resume.id, cache_field)
+    lock = _REDACTION_LOCKS.setdefault(lock_key, asyncio.Lock())
+    try:
+        async with lock:
+            # Double-check sau khi lấy lock: request đồng thời trước đó có thể đã lưu cache vào DB
+            fresh_resume = await db.get(Resume, record.resume.id)
+            if fresh_resume is not None:
+                fresh_data = dict(fresh_resume.parsed_data or {})
+                fresh_existing = fresh_data.get(cache_field)
+                if isinstance(fresh_existing, str) and fresh_existing.strip():
+                    record.resume.parsed_data = fresh_data
+                    return fresh_existing.strip()
+
+            raw_key = await resolve_private_storage_key(db, record.resume.id, source_s3_key)
+            raw_bytes = await storage.download_file_bytes(raw_key)
+            async with get_redaction_semaphore():
+                redacted_bytes = await asyncio.to_thread(
+                    redact_pdf_pii,
+                    raw_bytes,
+                    _pii_from_screening(record),
+                    masked_code=record.masked_code or "CAND",
+                )
+            target_redacted_key = redacted_key or build_redacted_s3_key(record.job_id, record.candidate_id)
+            await storage.upload_file_at_key(redacted_bytes, target_redacted_key, "application/pdf")
+
+            # Khóa hàng Resume trước khi merge JSONB để tránh ghi đè dữ liệu đồng thời từ tiến trình khác
+            locked_resume = await db.get(Resume, record.resume.id, with_for_update=True)
+            target_resume = locked_resume or record.resume
+            merged_data = dict(target_resume.parsed_data or {})
+            merged_data[cache_field] = target_redacted_key
+            target_resume.parsed_data = merged_data
+            record.resume.parsed_data = merged_data
+            await db.commit()
+            return target_redacted_key
+    finally:
+        if not lock.locked() and _REDACTION_LOCKS.get(lock_key) is lock:
+            _REDACTION_LOCKS.pop(lock_key, None)
 
 
 async def _resolve_screening_document_url(

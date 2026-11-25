@@ -7,6 +7,7 @@ liên kết cá nhân, metadata tác giả và ảnh chân dung ở trang 1) b�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import unicodedata
@@ -38,6 +39,20 @@ _PII_LINK_URI_RE = re.compile(
     re.I,
 )
 _REDACT_FILL = (0.09, 0.11, 0.14)  # Opaque dark slate
+
+# Guardrails chống OOM / Resource Exhaustion trong môi trường container
+MAX_REDACTION_PDF_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_REDACTION_PAGES = 30
+MAX_CONCURRENT_PDF_REDACTIONS = 2
+_REDACTION_SEMAPHORE: asyncio.Semaphore | None = None
+
+
+def get_redaction_semaphore() -> asyncio.Semaphore:
+    """Giới hạn số tác vụ redact PDF chạy đồng thời để tránh đột biến RAM (OOM)."""
+    global _REDACTION_SEMAPHORE
+    if _REDACTION_SEMAPHORE is None:
+        _REDACTION_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_PDF_REDACTIONS)
+    return _REDACTION_SEMAPHORE
 
 
 def _collect_name_search_terms(full_name: str | None) -> tuple[list[str], bool]:
@@ -167,12 +182,24 @@ def redact_pdf_pii(
 ) -> bytes:
     """Tạo bản sao PDF đã xóa vĩnh viễn toàn bộ PII & avatar trên RAM bằng PyMuPDF.
 
+    - Kiểm soát dung lượng (`MAX_REDACTION_PDF_BYTES`) và số trang (`MAX_REDACTION_PAGES`) chống OOM.
     - Dùng `page.add_redact_annot(...)` + `page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)`
       để phá hủy hẳn text stream & pixel ảnh bên dưới (không thể bôi đen copy/paste).
+    - Dùng `garbage=2, deflate=True` (tránh đỉnh RAM cao của `garbage=4` full-stream dedup)
+      và giải phóng bộ nhớ cache C của MuPDF (`store_shrink(100)`) ngay sau khi đóng file.
     - Xóa toàn bộ PDF metadata (`author`, `title`, `subject`, `keywords`) tránh rò rỉ tên tác giả.
     """
+    if len(pdf_bytes) > MAX_REDACTION_PDF_BYTES:
+        raise ValueError(
+            f"PDF vượt quá giới hạn dung lượng che PII ({MAX_REDACTION_PDF_BYTES // (1024 * 1024)} MB)."
+        )
+
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
+        if doc.page_count > MAX_REDACTION_PAGES:
+            raise ValueError(
+                f"PDF có quá nhiều trang ({doc.page_count} > {MAX_REDACTION_PAGES}) để che PII trực tiếp."
+            )
         name_terms, is_ambiguous_single = _collect_name_search_terms(pii.full_name)
         explicit_terms: list[str] = []
         if pii.email and not pii.email.endswith("@anonymous.local"):
@@ -240,9 +267,14 @@ def redact_pdf_pii(
                 "producer": "",
             }
         )
-        return doc.tobytes(garbage=4, deflate=True)
+        # garbage=2 xóa các object PII không còn tham chiếu mà không chạy full-stream dedup (garbage=4) tốn RAM
+        return doc.tobytes(garbage=2, deflate=True, clean=False)
     finally:
         doc.close()
+        try:
+            fitz.TOOLS.store_shrink(100)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def extract_redacted_s3_key(parsed_data: dict[str, Any] | None) -> str | None:
