@@ -50,6 +50,11 @@ def build_s3_key(campaign_id: uuid.UUID, file_hash: str, file_name: str) -> str:
     return f"campaigns/{campaign_id}/{file_hash[:16]}_{clean_filename(file_name)}"
 
 
+def build_redacted_s3_key(job_id: uuid.UUID, candidate_id: uuid.UUID) -> str:
+    """Sinh S3/R2 Key cho bản PDF đã che vĩnh viễn PII: `resumes/{job_id}/{candidate_id}/redacted.pdf`."""
+    return f"resumes/{job_id}/{candidate_id}/redacted.pdf"
+
+
 class StorageService:
     """Async-safe wrapper cho boto3 S3 client (tương thích MinIO & AWS S3)."""
 
@@ -171,6 +176,15 @@ class StorageService:
     ) -> dict[str, Any]:
         """Upload file CV từ bytes trong RAM lên MinIO/S3, trả về metadata {s3_key, bucket, file_size}."""
         s3_key = build_s3_key(campaign_id, file_hash, file_name)
+        return await asyncio.to_thread(self._upload_sync, file_bytes, s3_key, content_type)
+
+    async def upload_file_at_key(
+        self,
+        file_bytes: bytes,
+        s3_key: str,
+        content_type: str,
+    ) -> dict[str, Any]:
+        """Upload bytes trực tiếp lên một S3/R2 key chỉ định (vd: `resumes/{job_id}/{candidate_id}/redacted.pdf`)."""
         return await asyncio.to_thread(self._upload_sync, file_bytes, s3_key, content_type)
 
     def _download_sync(self, s3_key: str) -> bytes:

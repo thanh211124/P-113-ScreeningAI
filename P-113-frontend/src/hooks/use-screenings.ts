@@ -51,9 +51,11 @@ export function useOriginalResumeFile(
   screeningId: string | null,
   enabled: boolean,
   s3Key?: string | null,
+  hitlStatus?: string | null,
 ) {
+  const accessMode: 'redacted' | 'original' = hitlStatus === 'final_shortlisted' ? 'original' : 'redacted'
   return useQuery({
-    queryKey: QUERY_KEYS.screeningOriginalFile(campaignId, screeningId ?? '', s3Key),
+    queryKey: QUERY_KEYS.screeningOriginalFile(campaignId, screeningId ?? '', s3Key, accessMode),
     queryFn: () => getOriginalResumeFile(campaignId, screeningId as string, s3Key),
     enabled: Boolean(campaignId && screeningId && enabled),
     staleTime: 1000 * 60 * 30,
