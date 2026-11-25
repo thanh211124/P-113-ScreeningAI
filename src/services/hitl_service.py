@@ -223,25 +223,41 @@ def can_reveal_pii(screening: Screening, user: User, *, include_pii: bool = Fals
     return derive_hitl_status(screening) == HITLStatus.FINAL_SHORTLISTED
 
 
-def _to_decimal_weight(value: Any, name: str) -> Decimal:
-    try:
-        fval = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError(f"Trọng số '{name}' không hợp lệ: {value!r}") from exc
-    if not math.isfinite(fval) or fval < 0.0:
-        raise ValueError(f"Trọng số '{name}' phải là số hữu hạn không âm (nhận được {fval}).")
-    try:
-        return Decimal(str(fval))
-    except InvalidOperation as exc:
-        raise ValueError(f"Trọng số '{name}' không hợp lệ: {value!r}") from exc
+_SCORE_INPUT_QUANT = Decimal("0.0001")
+
+
+def _to_decimal_value(value: Any, name: str, *, allow_negative: bool = True) -> Decimal:
+    """Chuyển đổi an toàn int/Decimal/float sang Decimal với độ chính xác xác định (tránh nhiễu binary float)."""
+    if isinstance(value, bool):
+        raise ValueError(f"Giá trị '{name}' không hợp lệ: {value!r}")
+    if isinstance(value, Decimal):
+        if not value.is_finite():
+            raise ValueError(f"Giá trị '{name}' phải là số hữu hạn (nhận được {value}).")
+        dec = value
+    elif isinstance(value, int):
+        dec = Decimal(value)
+    else:
+        try:
+            fval = float(value)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Giá trị '{name}' không hợp lệ: {value!r}") from exc
+        if not math.isfinite(fval):
+            raise ValueError(f"Giá trị '{name}' phải là số hữu hạn (nhận được {fval}).")
+        try:
+            dec = Decimal(f"{fval:.6f}").quantize(_SCORE_INPUT_QUANT, rounding=ROUND_HALF_UP)
+        except InvalidOperation as exc:
+            raise ValueError(f"Giá trị '{name}' không hợp lệ: {value!r}") from exc
+    if not allow_negative and dec < Decimal("0"):
+        raise ValueError(f"Trọng số '{name}' phải là số hữu hạn không âm (nhận được {dec}).")
+    return dec
 
 
 def calculate_weighted_overall(
     *,
-    skill_score: float,
-    experience_score: float,
-    education_score: float,
-    domain_score: float,
+    skill_score: float | int | Decimal,
+    experience_score: float | int | Decimal,
+    education_score: float | int | Decimal,
+    domain_score: float | int | Decimal,
     weights: dict[str, Any] | None,
 ) -> float:
     """Tính điểm tổng có trọng số hoàn toàn bằng Python với độ chính xác Decimal (No LLM arithmetic).
@@ -249,10 +265,10 @@ def calculate_weighted_overall(
     Yêu cầu các trọng số đều không âm và có tổng bằng 1.0 (sai số cho phép 1e-4).
     """
     w = _safe_dict(weights)
-    w_skill = _to_decimal_weight(w.get("skill_weight", 0.40), "skill_weight")
-    w_exp = _to_decimal_weight(w.get("experience_weight", 0.30), "experience_weight")
-    w_edu = _to_decimal_weight(w.get("education_weight", 0.15), "education_weight")
-    w_domain = _to_decimal_weight(w.get("domain_weight", 0.15), "domain_weight")
+    w_skill = _to_decimal_value(w.get("skill_weight", Decimal("0.40")), "skill_weight", allow_negative=False)
+    w_exp = _to_decimal_value(w.get("experience_weight", Decimal("0.30")), "experience_weight", allow_negative=False)
+    w_edu = _to_decimal_value(w.get("education_weight", Decimal("0.15")), "education_weight", allow_negative=False)
+    w_domain = _to_decimal_value(w.get("domain_weight", Decimal("0.15")), "domain_weight", allow_negative=False)
 
     total_w = w_skill + w_exp + w_edu + w_domain
     if total_w <= Decimal("0") or abs(total_w - Decimal("1")) > Decimal("0.0001"):
@@ -260,11 +276,16 @@ def calculate_weighted_overall(
             f"Tổng trọng số điểm phải bằng 1.0 (hiện tại: {float(total_w):.4f})."
         )
 
+    s_skill = _to_decimal_value(skill_score, "skill_score")
+    s_exp = _to_decimal_value(experience_score, "experience_score")
+    s_edu = _to_decimal_value(education_score, "education_score")
+    s_domain = _to_decimal_value(domain_score, "domain_score")
+
     score = (
-        w_skill * Decimal(str(float(skill_score)))
-        + w_exp * Decimal(str(float(experience_score)))
-        + w_edu * Decimal(str(float(education_score)))
-        + w_domain * Decimal(str(float(domain_score)))
+        w_skill * s_skill
+        + w_exp * s_exp
+        + w_edu * s_edu
+        + w_domain * s_domain
     ) / total_w
     clamped = max(Decimal("0"), min(Decimal("100"), score))
     return float(clamped.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))

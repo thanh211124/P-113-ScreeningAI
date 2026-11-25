@@ -542,7 +542,11 @@ def unpack_cv_zip(zip_bytes: bytes, *, max_files: int = MAX_BATCH_ZIP_FILES) -> 
 
 _EMAIL_RE = re.compile(r"\b[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<![\d.])(?:\(\+?84\)|\+?84|0)(?:(?!\.\d{4})[\s.\-]?\d){8,10}\b")
-_INTL_PHONE_RE = re.compile(r"(?<!\d)\+[1-9]\d{0,2}[\s.\-]?(?:\(\d{1,4}\)[\s.\-]?)?(?:\d[\s.\-]?){7,12}\b")
+# ReDoS-safe international phone pattern: disjoint separator-prefixed groups or compact E.164 digits
+_INTL_PHONE_RE = re.compile(
+    r"(?<!\d)\+[1-9]\d{0,2}(?:[\s.\-]?\(\d{1,4}\))?(?:[\s.\-]\d{2,6}){2,4}\b"
+    r"|(?<!\d)\+[1-9]\d{7,14}\b"
+)
 _LINKEDIN_RE = re.compile(r"(?:https?://)?(?:www\.)?linkedin\.com/in/[a-zA-Z0-9\-_%]+/?", re.I)
 _GITHUB_RE = re.compile(r"(?:https?://)?(?:www\.)?github\.com/[a-zA-Z0-9\-_]+(?:/[a-zA-Z0-9\-_.]*)?/?", re.I)
 _DOB_LINE_RE = re.compile(
