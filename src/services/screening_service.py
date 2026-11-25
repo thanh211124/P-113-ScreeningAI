@@ -312,11 +312,18 @@ Nhiệm vụ của bạn là đánh giá CV ĐÃ ẨN DANH của ứng viên d�
 QUY TẮC BẮT BUỘC:
 1. Chỉ đánh giá dựa trên bằng chứng thực tế có trong CV ẩn danh; tuyệt đối KHÔNG suy diễn hay bịa đặt kỹ năng.
 2. Nhận diện cả kỹ năng tường minh lẫn kỹ năng ngữ nghĩa tương đương (ví dụ: FastAPI/Django thể hiện năng lực Python Web, Postgres = PostgreSQL).
-3. `evidence_quotes`: Trích dẫn NGUYÊN VĂN (verbatim) 2-4 câu/ý quan trọng nhất từ CV chứng minh năng lực ứng viên.
-4. `ai_rationale`: Viết ngắn gọn, súc tích, khách quan bằng tiếng Việt (3-5 câu), nêu rõ điểm mạnh, kỹ năng còn thiếu và mức độ phù hợp ngữ cảnh/domain.
+3. `evidence_quotes`: Trích dẫn NGUYÊN VĂN (verbatim) 3-5 câu/gạch đầu dòng đầy đủ từ CV (chính xác từng chữ để hệ thống đối chiếu & highlight trực tiếp trên CV), phân bổ phủ các trụ cột: Kỹ năng chuyên môn, Kinh nghiệm/Dự án, Học vấn/Chứng chỉ và Lĩnh vực.
+4. `ai_rationale`: Viết rõ ràng, có cấu trúc bằng tiếng Việt theo đúng 4 mục dưới đây (mỗi mục xuống dòng riêng):
+   Tổng quan: <1-2 câu nhận định tổng thể mức độ phù hợp với JD và chế độ chấm điểm>
+   Điểm mạnh:
+   - <Kỹ năng chuyên môn khớp JD và ngữ cảnh ứng dụng thực tế trong CV>
+   - <Kinh nghiệm / dự án / học vấn nổi bật chứng minh năng lực>
+   Điểm cần lưu ý:
+   - <Kỹ năng bắt buộc hoặc ưu tiên còn thiếu, hoặc rủi ro timeline/ngân sách nếu có; nếu không có ghi rõ không phát hiện lỗ hổng lớn>
+   Khuyến nghị: <1 câu khuyến nghị cụ thể cho bước thẩm định tiếp theo hoặc trọng tâm cần kiểm chứng khi phỏng vấn>
 5. Không tính điểm tổng (hệ thống Python sẽ tính điểm tổng theo trọng số cố định). Chỉ chấm 4 điểm thành phần (0-100): skill_score, experience_score, education_score, domain_score.
 6. Nếu chế độ là OJT/Fresher: tập trung vào nền tảng kỹ năng, học vấn, dự án cá nhân; không chấm thấp experience_score chỉ vì chưa đi làm chính thức.
-7. Nếu hệ thống gắn cờ `date_overlap_detected` hoặc `employment_gap_detected`: hãy đánh giá THEO NGỮ CẢNH CV (ví dụ: vừa học đại học vừa làm dự án/thực tập, làm part-time/freelance song song là hoàn toàn bình thường — KHÔNG tự động đánh rớt). Chỉ ghi chú nhẹ trong `ai_rationale` để HR xác minh khi phỏng vấn nếu thực sự có dấu hiệu mâu thuẫn hai công việc toàn thời gian."""
+7. Nếu hệ thống gắn cờ `date_overlap_detected` hoặc `employment_gap_detected`: hãy đánh giá THEO NGỮ CẢNH CV (ví dụ: vừa học đại học vừa làm dự án/thực tập, làm part-time/freelance song song là hoàn toàn bình thường — KHÔNG tự động đánh rớt). Chỉ ghi chú nhẹ trong mục `Điểm cần lưu ý` để HR xác minh khi phỏng vấn nếu thực sự có dấu hiệu mâu thuẫn hai công việc toàn thời gian."""
 
 
 def _build_llm_user_prompt(
@@ -445,17 +452,37 @@ def _deterministic_stage2_fallback(
     dom_score = _score_domain_deterministic(cv_data, target)
     quotes = _select_evidence_quotes_deterministic(cv_data, [*matched_m, *matched_p])
 
-    rationale_parts = [
-        f"[{cv_data.masked_code}] Đánh giá dự phòng (chế độ {mode.value.upper()}): "
-        f"khớp {len(matched_m)}/{len(mandatory_skills)} kỹ năng bắt buộc"
+    strengths_lines = [
+        f"- Kỹ năng chuyên môn: khớp {len(matched_m)}/{len(mandatory_skills)} kỹ năng bắt buộc"
         + (f" ({', '.join(matched_m)})" if matched_m else "")
-        + (f"; thiếu: {', '.join(missing_m)}" if missing_m else "")
+        + (f"; kỹ năng ưu tiên: {', '.join(matched_p)}" if matched_p else "")
         + ".",
-        f"Kinh nghiệm xác minh: {cv_data.total_experience_years:.2f} năm; "
-        f"Học vấn: {cv_data.highest_education or 'Chưa xác định'}.",
+        f"- Kinh nghiệm & Học vấn: {cv_data.total_experience_years:.2f} năm kinh nghiệm xác minh; "
+        f"trình độ học vấn: {cv_data.highest_education or 'Chưa xác định'}.",
     ]
+    concern_lines: list[str] = []
+    if missing_m:
+        concern_lines.append(f"- Thiếu kỹ năng bắt buộc của JD: {', '.join(missing_m)}.")
     if cv_data.anomalies:
-        rationale_parts.append("Cảnh báo bất thường: " + " | ".join(cv_data.anomalies))
+        concern_lines.append(f"- Cảnh báo bất thường cần xác minh: {' | '.join(cv_data.anomalies)}.")
+    if not concern_lines:
+        concern_lines.append("- Chưa phát hiện lỗ hổng kỹ năng bắt buộc hay bất thường timeline nghiêm trọng.")
+
+    recommendation = (
+        "Đủ cơ sở đề xuất vào danh sách thẩm định tiếp theo và kiểm chứng chiều sâu dự án thực tế."
+        if skill_score >= 65.0
+        else "Cần cân nhắc kỹ khoảng trống kỹ năng trước khi đề xuất vào Shortlist."
+    )
+    rationale_text = "\n".join(
+        [
+            f"Tổng quan: [{cv_data.masked_code}] Hồ sơ được đánh giá theo chế độ {mode.value.upper()} với điểm kỹ năng {skill_score:.1f} và kinh nghiệm {exp_score:.1f}.",
+            "Điểm mạnh:",
+            *strengths_lines,
+            "Điểm cần lưu ý:",
+            *concern_lines,
+            f"Khuyến nghị: {recommendation}",
+        ]
+    )
 
     return CandidateEvaluationLLM(
         skill_score=skill_score,
@@ -465,7 +492,7 @@ def _deterministic_stage2_fallback(
         matched_mandatory_skills=matched_m,
         missing_mandatory_skills=missing_m,
         evidence_quotes=quotes,
-        ai_rationale=" ".join(rationale_parts),
+        ai_rationale=rationale_text,
     )
 
 

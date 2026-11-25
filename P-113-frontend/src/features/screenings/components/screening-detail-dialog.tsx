@@ -29,6 +29,11 @@ import { Textarea } from '@/components/ui/textarea'
 import ErrorState from '@/components/error-state'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
 import {
+  analyzeEvidenceQuote,
+  buildEvidenceExplanation,
+  parseStructuredRationale,
+} from '@/features/screenings/components/xai-analysis-pane'
+import {
   ENGINE_LABELS,
   STAGE_LABELS,
   formatBarColor,
@@ -343,29 +348,93 @@ export default function ScreeningDetailDialog({
                   </div>
                 </div>
 
-                {/* AI Rationale */}
-                <div className="space-y-2 rounded-lg border p-4">
-                  <h3 className="text-sm font-semibold">Lý giải đánh giá (AI Rationale)</h3>
-                  <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
-                    {detail.aiRationale || 'Chưa có lý giải.'}
-                  </p>
-                </div>
+                {/* AI Rationale — Structured */}
+                {(() => {
+                  const structured = parseStructuredRationale(detail.aiRationale || '', detail)
+                  return (
+                    <div className="space-y-3 rounded-lg border p-4">
+                      <h3 className="text-sm font-semibold">Lý giải đánh giá (AI Rationale)</h3>
+                      {structured.summary ? (
+                        <div className="space-y-2.5 text-xs leading-relaxed">
+                          <div className="rounded-md border border-border/80 bg-muted/30 p-3">
+                            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                              Nhận định tổng quan
+                            </div>
+                            <p className="text-foreground">{structured.summary}</p>
+                          </div>
+                          {structured.strengths.length > 0 && (
+                            <div className="rounded-md border border-emerald-200/80 bg-emerald-50/40 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+                              <div className="mb-1 font-semibold text-emerald-800 dark:text-emerald-300">
+                                Điểm mạnh &amp; Tiêu chí đáp ứng
+                              </div>
+                              <ul className="list-disc space-y-1 pl-4 text-emerald-950/90 dark:text-emerald-100/90">
+                                {structured.strengths.map((item, idx) => (
+                                  <li key={idx}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {structured.concerns.length > 0 && (
+                            <div className="rounded-md border border-amber-200/80 bg-amber-50/40 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
+                              <div className="mb-1 font-semibold text-amber-800 dark:text-amber-300">
+                                Điểm cần lưu ý &amp; Khoảng trống
+                              </div>
+                              <ul className="list-disc space-y-1 pl-4 text-amber-950/90 dark:text-amber-100/90">
+                                {structured.concerns.map((item, idx) => (
+                                  <li key={idx}>{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {structured.recommendation && (
+                            <div className="rounded-md border border-sky-200/80 bg-sky-50/40 p-3 dark:border-sky-900/60 dark:bg-sky-950/20">
+                              <div className="mb-1 font-semibold text-sky-800 dark:text-sky-300">
+                                Khuyến nghị thẩm định
+                              </div>
+                              <p className="text-sky-950/90 dark:text-sky-100/90">{structured.recommendation}</p>
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-muted-foreground">Chưa có lý giải.</p>
+                      )}
+                    </div>
+                  )
+                })()}
 
-                {/* Verbatim Evidence Quotes */}
+                {/* Verbatim Evidence Quotes — Specific Pillar & Exact CV Location */}
                 {detail.scoreBreakdown.evidenceQuotes.length > 0 && (
-                  <div className="space-y-2 rounded-lg border p-4">
+                  <div className="space-y-2.5 rounded-lg border p-4">
                     <h3 className="flex items-center gap-1.5 text-sm font-semibold">
                       <Quote className="size-4 text-primary" /> Dẫn chứng nguyên văn từ CV
                     </h3>
-                    <div className="space-y-2">
-                      {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => (
-                        <blockquote
-                          key={idx}
-                          className="border-l-2 border-primary/50 bg-muted/30 py-1.5 pl-3 pr-2 text-xs italic text-foreground"
-                        >
-                          "{quote}"
-                        </blockquote>
-                      ))}
+                    <div className="space-y-2.5">
+                      {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => {
+                        const meta = analyzeEvidenceQuote(quote, detail, true)
+                        return (
+                          <div key={idx} className="space-y-1.5 rounded-lg border border-border/80 bg-muted/20 p-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {meta.pillars.map((pillar) => (
+                                <Badge
+                                  key={pillar.id}
+                                  variant="outline"
+                                  className={cn('h-5 px-2 text-[10px] font-medium', pillar.badgeClass)}
+                                >
+                                  Chứng minh: {pillar.label}
+                                </Badge>
+                              ))}
+                              <Badge variant="secondary" className="h-5 px-2 text-[10px] font-normal">
+                                {meta.location.section}
+                                {meta.location.lineNumber !== null ? ` · Dòng ${meta.location.lineNumber}` : ''}
+                              </Badge>
+                            </div>
+                            <blockquote className="border-l-2 border-primary/50 bg-background/80 py-1.5 pl-3 pr-2 text-xs text-foreground">
+                              &ldquo;{quote}&rdquo;
+                            </blockquote>
+                            <p className="text-[11px] text-muted-foreground">{buildEvidenceExplanation(meta)}</p>
+                          </div>
+                        )
+                      })}
                     </div>
                   </div>
                 )}
