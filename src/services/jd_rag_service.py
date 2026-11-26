@@ -239,25 +239,32 @@ def _lexical_score(
     )
     title_overlap = len(query_tokens & title_tokens) / len(title_tokens) if title_tokens else 0.0
 
-    score = 0.45 * token_cosine + 0.40 * skill_coverage + 0.15 * title_overlap
-
+    # Tổng trọng số chuẩn hóa đúng bằng 1.00 (luôn nằm trong [0.0, 1.0] đồng nhất thang đo cosine similarity)
     entry_family = str(entry.get("role_family") or "").casefold()
     entry_level = str(entry.get("level") or "").casefold()
     entry_domain = str(entry.get("domain") or "").casefold()
 
-    if role_family:
-        if role_family.casefold() == entry_family:
-            score += 0.12
-        else:
-            score *= 0.55  # Phạt mạnh nếu khác hoàn toàn role_family
+    family_signal = 0.5 if not role_family else (1.0 if role_family.casefold() == entry_family else 0.0)
+    level_signal = 0.5 if not level else (1.0 if level.casefold() == entry_level else 0.0)
+    domain_signal = (
+        1.0 if (domain and any(tok in entry_domain for tok in _tokenize(domain))) else (0.5 if not domain else 0.0)
+    )
+
+    score = (
+        0.35 * token_cosine
+        + 0.32 * skill_coverage
+        + 0.13 * title_overlap
+        + 0.10 * family_signal
+        + 0.05 * level_signal
+        + 0.05 * domain_signal
+    )
+
+    if role_family and role_family.casefold() != entry_family:
+        score *= 0.55  # Phạt mạnh nếu khác hoàn toàn role_family
     if _is_senior_target(level) and entry_level in _ENTRY_LEVELS:
         score *= 0.2  # Phạt cực nặng (0.2x) nếu ứng viên/JD Senior bị so với mẫu Intern/Fresher
-    elif level and level.casefold() == entry_level:
-        score += 0.06
-    if domain and any(tok in entry_domain for tok in _tokenize(domain)):
-        score += 0.05
 
-    return round(max(0.0, min(0.99, score)), 4)
+    return round(max(0.0, min(1.0, score)), 4)
 
 
 async def embed_text(value: str) -> list[float] | None:
@@ -442,7 +449,7 @@ async def _query_pgvector(
                         "  AND (:role_family IS NULL OR role_family = :role_family) "
                         "  AND (:level IS NULL OR level = :level) "
                         "  AND (:exclude_entry_levels = FALSE OR LOWER(level) NOT IN ('intern', 'fresher', 'ojt')) "
-                        "ORDER BY embedding_vec <=> CAST(:vec AS vector) "
+                        "ORDER BY similarity DESC "
                         "LIMIT :k"
                     ),
                     {
