@@ -233,7 +233,8 @@ def _lexical_score(
     title_tokens = _tokenize(str(entry.get("title") or ""))
 
     # Cosine trên tập token nhị phân (phân hóa tốt hơn khi độ dài văn bản khác nhau)
-    token_cosine = len(query_tokens & doc_tokens) / math.sqrt(len(query_tokens) * len(doc_tokens))
+    denom = math.sqrt(len(query_tokens) * len(doc_tokens))
+    token_cosine = (len(query_tokens & doc_tokens) / denom) if denom > 0 else 0.0
     skill_coverage = (
         len(query_tokens & mandatory_tokens) / len(mandatory_tokens) if mandatory_tokens else 0.0
     )
