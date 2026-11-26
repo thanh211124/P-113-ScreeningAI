@@ -12,8 +12,19 @@ from src.config import get_settings
 from src.interview_config import get_interview_settings
 from src.schemas.interview import PlanContent
 from src.services.interview_context import find_grounding_issues, normalize, validate_grounding
+from src.services.interview_errors import InterviewError
 
 logger = logging.getLogger(__name__)
+MAX_GENERATED_QUESTION_WORDS = 35
+
+
+def _question_length_issues(content: PlanContent) -> list[str]:
+    return [
+        f"Question #{index}: questionText có {len(question.question_text.split())} từ, "
+        f"vượt quá {MAX_GENERATED_QUESTION_WORDS} từ. Rút còn một câu hỏi trực tiếp, một ý chính."
+        for index, question in enumerate(content.questions)
+        if len(question.question_text.split()) > MAX_GENERATED_QUESTION_WORDS
+    ]
 
 
 def _compact_with_map(text: str) -> tuple[str, list[int]]:
@@ -124,16 +135,16 @@ async def generate_interview_plan(context: dict) -> PlanContent:
         content = PlanContent.model_validate_json(raw_reply)
         _snap_citations_to_source(content, context)
 
-        issues = find_grounding_issues(content, context)
+        issues = find_grounding_issues(content, context) + _question_length_issues(content)
         if issues:
-            # 1 lượt tự sửa (self-repair) kèm đúng danh sách câu bị lỗi trích dẫn
-            logger.info("Interview plan grounding issues (%d): %s", len(issues), " | ".join(issues))
+            # Một lượt sửa câu hỏi quá dài hoặc trích dẫn không hợp lệ.
+            logger.info("Interview plan issues (%d): %s", len(issues), " | ".join(issues))
             repair_instruction = (
-                "JSON bạn vừa trả về bị từ chối bởi bộ kiểm duyệt grounding vì các lỗi sau:\n"
+                "JSON bạn vừa trả về có các lỗi sau:\n"
                 + "\n".join(f"- {msg}" for msg in issues)
-                + "\n\nHãy giữ nguyên cấu trúc JSON hợp lệ và CHỈ sửa các câu bị lỗi: "
-                "mỗi `contextCitation` PHẢI là chuỗi con nguyên văn (copy exact substring, KHÔNG dịch sang tiếng Việt nếu nguồn là tiếng Anh) "
-                "nằm đúng trong trường `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
+                + "\n\nChỉ sửa các câu bị lỗi, giữ nguyên cấu trúc JSON. Rút `questionText` dài "
+                "còn tối đa 35 từ, chỉ một ý chính. `contextCitation` phải là chuỗi con nguyên văn "
+                "(không dịch) nằm đúng trong `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
             )
             repair_result = await client.chat.completions.create(
                 model=model,
@@ -147,9 +158,11 @@ async def generate_interview_plan(context: dict) -> PlanContent:
             )
             content = PlanContent.model_validate_json(repair_result.choices[0].message.content or "{}")
             _snap_citations_to_source(content, context)
-            remaining = find_grounding_issues(content, context)
+            remaining = find_grounding_issues(content, context) + _question_length_issues(content)
             if remaining:
                 logger.warning("Interview plan still invalid after self-repair: %s", " | ".join(remaining))
+                if _question_length_issues(content):
+                    raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Câu hỏi được sinh quá dài; vui lòng tạo lại.")
 
     validate_grounding(content, context)
     return content

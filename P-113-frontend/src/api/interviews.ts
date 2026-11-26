@@ -36,7 +36,7 @@ export async function getSavedInterviewCompensations(campaignId: string, screeni
   return (await api.get<{ items: (CompensationResult & { createdAt: string; savedCalculationId: string })[] }>(`${base(campaignId, screeningId)}/interview/compensation/calculations`)).data
 }
 
-export async function exportInterview(campaignId: string, screeningId: string, input: { format: 'md' | 'pdf'; expectedVersion: number; includePii: boolean; calculationId?: string }) {
+export async function exportInterview(campaignId: string, screeningId: string, input: { format: 'md' | 'pdf'; expectedVersion: number; includePii: boolean; calculationId?: string; questionsOnly?: boolean }) {
   const response = await api.post<Blob>(`${base(campaignId, screeningId)}/interview/export`, { ...input, reason: input.includePii ? 'interview_export' : undefined }, { responseType: 'blob' })
   const filename = /filename="([^"]+)"/.exec(String(response.headers['content-disposition']))?.[1] ?? `interview.${input.format}`
   const url = URL.createObjectURL(response.data)

@@ -15,12 +15,16 @@ def _safe(text) -> str:
     return str(text or "").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "")
 
 
-def export_markdown(masked_code: str, job_title: str, payload: dict, version: int, contact=None, calculation=None) -> str:
-    lines = ["# Phiếu phỏng vấn", f"**Ứng viên:** {_safe(masked_code)}", f"**Vị trí:** {_safe(job_title)}",
-             f"**Phiên bản:** {version}", f"**Thời lượng:** {payload['durationMinutes']} phút", "", "## Kế hoạch"]
-    for block in payload["agenda"]:
-        lines.append(f"- {_safe(block['title'])}: {block['durationMinutes']} phút")
-    if contact:
+def export_markdown(masked_code: str, job_title: str, payload: dict, version: int, contact=None, calculation=None,
+                    questions_only: bool = False) -> str:
+    lines = ["# Bộ câu hỏi phỏng vấn" if questions_only else "# Phiếu phỏng vấn",
+             f"**Ứng viên:** {_safe(masked_code)}", f"**Vị trí:** {_safe(job_title)}",
+             f"**Phiên bản:** {version}"]
+    if not questions_only:
+        lines.extend([f"**Thời lượng:** {payload['durationMinutes']} phút", "", "## Kế hoạch"])
+        for block in payload["agenda"]:
+            lines.append(f"- {_safe(block['title'])}: {block['durationMinutes']} phút")
+    if contact and not questions_only:
         lines.extend(["", "## Thông tin liên hệ"])
         for key, label in [("full_name", "Họ tên"), ("email", "Email"), ("phone", "Số điện thoại")]:
             lines.append(f"- {label}: {_safe(contact.get(key))}")
@@ -34,9 +38,9 @@ def export_markdown(masked_code: str, job_title: str, payload: dict, version: in
         for key, label in [("poor", "Chưa đạt"), ("acceptable", "Đạt"), ("excellent", "Tốt")]:
             lines.append(f"- {label}: {_safe(rubric[key])}")
         lines.extend(["", "Ghi chép: __________________________________________________", ""])
-    if payload.get("notes"):
+    if payload.get("notes") and not questions_only:
         lines.extend(["## Ghi chú", _safe(payload["notes"])])
-    if calculation:
+    if calculation and not questions_only:
         lines.extend(["", "## Bản tính đãi ngộ đã lưu", f"Policy: {_safe(calculation['policy']['version'])}"])
         for key, label in [("gross", "Gross"), ("net", "Net"), ("pit", "Thuế TNCN"), ("employerTotalCost", "Tổng chi phí doanh nghiệp")]:
             lines.append(f"- {label}: {calculation[key]} VND")
@@ -52,7 +56,7 @@ def render_pdf(markdown: str) -> bytes:
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
     configured = get_interview_settings().pdf_font_path
-    candidates = [configured, str(Path(__file__).resolve().parents[2] / "assets/fonts/NotoSans-Regular.ttf"),
+    candidates = [configured, str(Path(__file__).resolve().parents[1] / "assets/fonts/NotoSans-Regular.ttf"),
                   "C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
     font_path = next((p for p in candidates if p and os.path.isfile(p)), None)
     if font_path is None:

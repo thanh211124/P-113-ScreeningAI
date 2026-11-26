@@ -267,11 +267,14 @@ async def export_interview(campaign_id: uuid.UUID, screening_id: uuid.UUID, payl
             raise InterviewError(404, "INTERVIEW_RESOURCE_NOT_FOUND", "Không tìm thấy bản tính của hồ sơ.")
         calculation = saved.payload
     document = export_markdown(screening.candidate.masked_code, campaign.title, revision.payload,
-                               state.edit_version, contact=contact, calculation=calculation)
+                               state.edit_version, contact=contact, calculation=calculation,
+                               questions_only=payload.questions_only)
     content = render_pdf(document) if payload.format == "pdf" else document.encode("utf-8")
     audit_event(db, user.id, screening.id, "INTERVIEW_EXPORTED", {"format": payload.format, "version": state.edit_version,
-                                                                "includePii": payload.include_pii})
+                                                                "includePii": payload.include_pii,
+                                                                "questionsOnly": payload.questions_only})
     await db.commit()
-    name = f"interview_{screening.candidate.masked_code}_v{state.edit_version}.{payload.format}"
+    prefix = "interview_questions" if payload.questions_only else "interview"
+    name = f"{prefix}_{screening.candidate.masked_code}_v{state.edit_version}.{payload.format}"
     return Response(content, media_type="application/pdf" if payload.format == "pdf" else "text/markdown; charset=utf-8",
                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})

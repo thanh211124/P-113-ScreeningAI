@@ -18,6 +18,15 @@ export default function InterviewsPage() {
   const [params, setParams] = useSearchParams()
   const campaigns = useCampaigns({ page: 1, size: 100 })
 
+  const requestedCampaign = params.get('campaignId') ?? ''
+  const campaignId = campaigns.data?.items.some((c) => c.id === requestedCampaign) ? requestedCampaign : campaigns.data?.items[0]?.id ?? ''
+  const rawPage = Number(params.get('page') ?? 1)
+  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
+  const candidates = useInterviewCandidates(canAccessInterviews ? campaignId : '', page)
+  const requestedScreening = params.get('screeningId') ?? ''
+  const selected = requestedScreening
+    ? candidates.data?.items.find((c) => c.screeningId === requestedScreening) ?? { screeningId: requestedScreening, maskedCode: 'Hồ sơ được chọn', rank: null, activeVersion: 0 }
+    : candidates.data?.items[0]
   if (!canAccessInterviews) {
     return (
       <div className="mx-auto max-w-xl py-12">
@@ -34,15 +43,6 @@ export default function InterviewsPage() {
       </div>
     )
   }
-  const requestedCampaign = params.get('campaignId') ?? ''
-  const campaignId = campaigns.data?.items.some((c) => c.id === requestedCampaign) ? requestedCampaign : campaigns.data?.items[0]?.id ?? ''
-  const rawPage = Number(params.get('page') ?? 1)
-  const page = Number.isInteger(rawPage) && rawPage > 0 ? rawPage : 1
-  const candidates = useInterviewCandidates(campaignId, page)
-  const requestedScreening = params.get('screeningId') ?? ''
-  const selected = requestedScreening
-    ? candidates.data?.items.find((c) => c.screeningId === requestedScreening) ?? { screeningId: requestedScreening, maskedCode: 'Hồ sơ được chọn', rank: null, activeVersion: 0 }
-    : candidates.data?.items[0]
   return <div className="space-y-5">
     <header className="flex flex-wrap items-end justify-between gap-4 border-b pb-4"><div><h1 className="text-2xl font-semibold tracking-tight">Chuẩn bị phỏng vấn</h1><p className="mt-1 text-sm text-muted-foreground">Kế hoạch và câu hỏi cá nhân hóa cho ứng viên đã được HR chốt Shortlist.</p></div><Button variant="outline" asChild><Link to={ROUTES.screeningForCampaign(campaignId, 'shortlist')}>Về Shortlist đã chốt</Link></Button></header>
     {campaigns.isLoading ? <Skeleton className="h-10 w-full" /> : campaigns.isError ? <ErrorState message={getErrorMessage(campaigns.error, 'Không tải được đợt tuyển dụng.')} onRetry={() => void campaigns.refetch()} /> : !campaignId ? <EmptyState icon={<BriefcaseBusiness className="size-6" />} title="Chưa có đợt tuyển dụng" description="Tạo đợt tuyển dụng và hoàn tất HR duyệt trước khi chuẩn bị phỏng vấn." /> : <>

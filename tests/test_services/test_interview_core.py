@@ -2,15 +2,16 @@ import base64
 from datetime import date
 from types import SimpleNamespace
 
-import pytest
 import httpx
+import pytest
 from openai import APIStatusError
 
 from src.interview_config import get_interview_settings
-from src.schemas.interview import CompensationInput, PlanContent
+from src.schemas.interview import CompensationInput, ExportRequest, PlanContent
 from src.services.compensation_calculator import calculate_compensation, policy_for, progressive_tax
 from src.services.interview_context import build_interview_context, validate_grounding
 from src.services.interview_errors import InterviewError
+from src.services.interview_export import export_markdown, render_pdf
 from src.services.interview_jobs import generation_error_code
 from src.services.pii_vault import decrypt_payload, encrypt_payload
 
@@ -119,11 +120,84 @@ def test_interview_context_redacts_candidate_name_from_legacy_anonymized_cv():
         resume=SimpleNamespace(anonymized_text="Nguyễn Văn A làm Python. Nguyen Van A phụ trách SQL."),
         score_breakdown={}, flags={},
     )
-    job = SimpleNamespace(title="Kỹ sư phần mềm", raw_text="Yêu cầu Python và SQL", parsed_criteria={})
+    job = SimpleNamespace(title="Kỹ sư phần mềm", raw_text="Yêu cầu Python và SQL", parsed_criteria={},
+                          department=None, education_level=None, experience_years_min=None)
     context = build_interview_context(screening, job)
     assert "Nguyễn Văn A" not in context["cv"]
     assert "Nguyen Van A" not in context["cv"]
     assert "Python" in context["cv"]
+
+
+def test_interview_context_prioritizes_mandatory_gaps_and_keeps_jd_evidence():
+    screening = SimpleNamespace(
+        id="screening-fixture",
+        candidate=SimpleNamespace(full_name="Ứng viên A"),
+        resume=SimpleNamespace(anonymized_text="Đã triển khai API Python cho dự án dữ liệu."),
+        score_breakdown={"missing_mandatory_skills": ["SQL", "Docker"]}, flags={},
+    )
+    job = SimpleNamespace(
+        title="Data Engineer", raw_text="Vị trí xử lý dữ liệu với Python.", department=None,
+        education_level=None, experience_years_min=None,
+        parsed_criteria={"mandatory_skills": ["SQL", "Python"], "project_requirements": ["Thiết kế pipeline dữ liệu"]},
+    )
+    context = build_interview_context(screening, job)
+    assert context["priorityGaps"] == ["SQL"]
+    assert context["mandatorySkills"] == ["SQL", "Python"]
+    assert "Vị trí xử lý dữ liệu" in context["jd"]
+    assert "Mandatory Skills: SQL, Python" in context["jd"]
+    assert "Thiết kế pipeline dữ liệu" in context["jd"]
+
+
+def test_priority_gap_question_must_name_gap_and_cite_jd():
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python",
+               "missingSkills": ["SQL"], "priorityGaps": ["SQL"], "warnings": []}
+    content = make_plan(context)
+    content.questions[1].target_skill_or_gap = "SQL"
+    validate_grounding(content, context)
+    content.questions[1].target_skill_or_gap = "Python"
+    with pytest.raises(InterviewError, match="kỹ năng bắt buộc"):
+        validate_grounding(content, context)
+    content.questions[1].target_skill_or_gap = "SQL"
+    content.questions[1].citation_source = "cv"
+    with pytest.raises(InterviewError):
+        validate_grounding(content, context)
+
+
+def test_plan_rejects_question_set_without_enough_job_critical_probes():
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python",
+               "missingSkills": ["SQL"], "warnings": []}
+    content = make_plan(context)
+    content.questions[0].category = "document_clarification"
+    with pytest.raises(InterviewError, match="Phần lớn câu hỏi"):
+        validate_grounding(content, context)
+
+
+def test_questions_pdf_uses_saved_questions_without_contact_or_compensation():
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python",
+               "missingSkills": ["SQL"], "warnings": []}
+    payload = make_plan(context).model_dump(mode="json", by_alias=True)
+    questions = export_markdown("CAND-TEST", "Data Engineer", payload, 2,
+                                contact={"full_name": "Tên riêng tư"},
+                                calculation={"policy": {"version": "private"}}, questions_only=True)
+    full_sheet = export_markdown("CAND-TEST", "Data Engineer", payload, 2)
+    assert "# Bộ câu hỏi phỏng vấn" in questions
+    assert "Câu hỏi thực tế số 0" in questions
+    assert "**Trọng tâm:** Python" in questions
+    assert "- Chưa đạt:" in questions
+    assert "## Kế hoạch" not in questions
+    assert "Tên riêng tư" not in questions
+    assert "Bản tính đãi ngộ" not in questions
+    assert "## Kế hoạch" in full_sheet
+    assert render_pdf(questions).startswith(b"%PDF")
+
+
+def test_questions_pdf_rejects_pii_and_compensation_options():
+    request = {"format": "pdf", "expectedVersion": 2, "questionsOnly": True}
+    assert ExportRequest.model_validate(request).questions_only is True
+    with pytest.raises(ValueError):
+        ExportRequest.model_validate({**request, "includePii": True, "reason": "interview_export"})
+    with pytest.raises(ValueError):
+        ExportRequest.model_validate({**request, "calculationId": "11111111-1111-1111-1111-111111111111"})
 
 
 def test_payment_required_has_actionable_job_code():
@@ -178,3 +252,41 @@ async def test_interview_planner_uses_dedicated_key_over_shared_environment(monk
     assert captured["api_key"] == "interview-key"
     assert captured["base_url"] == "https://example.test/api/v1"
     assert captured["model"] == "openrouter/free"
+
+
+@pytest.mark.asyncio
+async def test_interview_planner_shortens_generated_question_before_returning(monkeypatch):
+    from src.services import interview_planner
+
+    monkeypatch.setenv("INTERVIEW_LLM_API_KEY", "interview-key")
+    get_interview_settings.cache_clear()
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python",
+               "missingSkills": ["SQL"], "warnings": []}
+    concise = make_plan(context)
+    verbose = concise.model_copy(deep=True)
+    verbose.questions[0].question_text = " ".join(["Hãy mô tả cách bạn xử lý dữ liệu trong dự án"] * 5)
+    replies = [verbose.model_dump_json(by_alias=True), concise.model_dump_json(by_alias=True)]
+    calls = []
+
+    async def create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=replies.pop(0)))])
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+    monkeypatch.setattr(interview_planner, "AsyncOpenAI", FakeClient)
+    try:
+        result = await interview_planner.generate_interview_plan(context)
+    finally:
+        get_interview_settings.cache_clear()
+    assert len(calls) == 2
+    assert "vượt quá 35 từ" in calls[1]["messages"][-1]["content"]
+    assert result.questions[0].question_text == concise.questions[0].question_text
