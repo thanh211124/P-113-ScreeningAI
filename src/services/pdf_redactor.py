@@ -11,6 +11,7 @@ import asyncio
 import logging
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 import fitz
@@ -268,6 +269,80 @@ def redact_pdf_pii(
             }
         )
         # garbage=2 xóa các object PII không còn tham chiếu mà không chạy full-stream dedup (garbage=4) tốn RAM
+        return doc.tobytes(garbage=2, deflate=True, clean=False)
+    finally:
+        doc.close()
+        try:
+            fitz.TOOLS.store_shrink(100)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_FONT_PATH = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "NotoSans-Regular.ttf"
+
+
+def render_anonymized_text_to_pdf(
+    anonymized_text: str,
+    *,
+    masked_code: str = "CAND",
+) -> bytes:
+    """Sinh file PDF ẩn danh sạch từ `anonymized_text` cho các CV không phải PDF (DOCX/TXT/Ảnh)
+    hoặc làm fallback an toàn khi file PDF gốc quá lớn/lỗi cấu trúc.
+    """
+    doc = fitz.open()
+    try:
+        font_file = str(_FONT_PATH) if _FONT_PATH.is_file() else None
+        font_name = "notosans" if font_file else "helv"
+        margin = 44.0
+        page_w, page_h = 595.0, 842.0
+        line_h = 15.0
+        max_chars = 88
+
+        text_body = (anonymized_text or "").strip() or "Không có nội dung văn bản ẩn danh."
+        wrapped_lines: list[str] = []
+        for raw_line in text_body.splitlines():
+            line = raw_line.rstrip()
+            if not line:
+                wrapped_lines.append("")
+                continue
+            while len(line) > max_chars:
+                split_at = line.rfind(" ", 0, max_chars)
+                if split_at <= 20:
+                    split_at = max_chars
+                wrapped_lines.append(line[:split_at].rstrip())
+                line = line[split_at:].lstrip()
+            wrapped_lines.append(line)
+
+        header_title = f"BLIND REVIEW — ANONYMIZED CV ({masked_code})"
+        y = margin
+        page = doc.new_page(width=page_w, height=page_h)
+        if font_file:
+            page.insert_font(fontname=font_name, fontfile=font_file)
+        page.insert_text((margin, y + 12), header_title, fontname=font_name, fontsize=12, color=(0.06, 0.45, 0.32))
+        y += 28.0
+
+        for line in wrapped_lines[: max(1, MAX_REDACTION_PAGES * 48)]:
+            if y > page_h - margin:
+                if doc.page_count >= MAX_REDACTION_PAGES:
+                    break
+                page = doc.new_page(width=page_w, height=page_h)
+                if font_file:
+                    page.insert_font(fontname=font_name, fontfile=font_file)
+                y = margin
+            if line:
+                page.insert_text((margin, y + 10), line, fontname=font_name, fontsize=9.5, color=(0.12, 0.14, 0.18))
+            y += line_h
+
+        doc.set_metadata(
+            {
+                "title": f"Anonymized CV ({masked_code})",
+                "author": "",
+                "subject": "Blind Review Redacted Document",
+                "keywords": "",
+                "creator": "ScreeningAI Redactor",
+                "producer": "",
+            }
+        )
         return doc.tobytes(garbage=2, deflate=True, clean=False)
     finally:
         doc.close()

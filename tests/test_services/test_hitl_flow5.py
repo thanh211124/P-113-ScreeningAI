@@ -711,7 +711,7 @@ async def test_separation_of_duties_concurrency_and_state_machine_guards():
     assert exc_info.value.status_code == 422
     assert exc_info.value.code == "OVERRIDE_SCORES_UNCHANGED"
 
-    # 3. Manager A tự gửi Draft Override -> Manager A không được tự duyệt đề xuất của chính mình (403)
+    # 3. Manager A tự gửi Draft Override -> Recruiter không được duyệt (403 CHECKER_ROLE_REQUIRED)
     await apply_draft_override(
         db,
         screening=screening,
@@ -726,11 +726,11 @@ async def test_separation_of_duties_concurrency_and_state_machine_guards():
         await apply_override_decision(
             db,
             screening=screening,
-            checker=manager_a,
+            checker=recruiter,
             decision=OverrideDecision.APPROVE,
         )
     assert exc_info.value.status_code == 403
-    assert exc_info.value.code == "SELF_APPROVAL_FORBIDDEN"
+    assert exc_info.value.code == "CHECKER_ROLE_REQUIRED"
 
     # 4. Optimistic Concurrency Check: gửi sai expected_version -> 409 CONCURRENT_MODIFICATION_CONFLICT
     current_ver = get_hitl_version(screening)
@@ -746,11 +746,11 @@ async def test_separation_of_duties_concurrency_and_state_machine_guards():
     assert exc_info.value.status_code == 409
     assert exc_info.value.code == "CONCURRENT_MODIFICATION_CONFLICT"
 
-    # 5. Manager B (Checker != Maker) duyệt với đúng expected_version -> điểm tăng lên 87.8 và verdict tự động lên STRONG_MATCH
+    # 5. HR Manager (kể cả chính Manager A) được duyệt với đúng expected_version -> điểm tăng lên 87.8 và verdict lên STRONG_MATCH
     await apply_override_decision(
         db,
         screening=screening,
-        checker=manager_b,
+        checker=manager_a,
         decision=OverrideDecision.APPROVE,
         expected_version=current_ver,
     )

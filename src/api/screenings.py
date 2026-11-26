@@ -107,7 +107,12 @@ from src.services.hitl_service import (
     record_pii_access_audit,
     withdraw_draft_override,
 )
-from src.services.pdf_redactor import extract_redacted_s3_key, get_redaction_semaphore, redact_pdf_pii
+from src.services.pdf_redactor import (
+    extract_redacted_s3_key,
+    get_redaction_semaphore,
+    redact_pdf_pii,
+    render_anonymized_text_to_pdf,
+)
 from src.services.pii_vault import (
     access_contact,
     contact_for_candidate,
@@ -1686,10 +1691,15 @@ async def _ensure_redacted_pdf_key(
     storage: StorageService,
     *,
     source_s3_key: str,
+    is_source_pdf: bool = True,
     cache_field: str = "redacted_s3_key",
     redacted_key: str | None = None,
 ) -> str:
-    """Trả về S3/R2 key của bản PDF đã che PII; tự sinh & lưu cache (single-flight, chống race condition)."""
+    """Trả về S3/R2 key của bản PDF đã che PII; tự sinh & lưu cache (single-flight, chống race condition).
+
+    - Nếu file gốc là PDF: che vĩnh viễn PII bằng PyMuPDF (`redact_pdf_pii`), fallback sang render văn bản ẩn danh nếu PDF lỗi.
+    - Nếu file gốc không phải PDF (DOCX/TXT/Ảnh): render trực tiếp bản PDF ẩn danh sạch từ `anonymized_text`.
+    """
     parsed_data = dict(record.resume.parsed_data or {})
     existing = parsed_data.get(cache_field)
     if isinstance(existing, str) and existing.strip():
@@ -1708,15 +1718,30 @@ async def _ensure_redacted_pdf_key(
                     record.resume.parsed_data = fresh_data
                     return fresh_existing.strip()
 
-            raw_key = await resolve_private_storage_key(db, record.resume.id, source_s3_key)
-            raw_bytes = await storage.download_file_bytes(raw_key)
-            async with get_redaction_semaphore():
-                redacted_bytes = await asyncio.to_thread(
-                    redact_pdf_pii,
-                    raw_bytes,
-                    _pii_from_screening(record),
-                    masked_code=record.masked_code or "CAND",
-                )
+            redacted_bytes: bytes | None = None
+            if is_source_pdf:
+                raw_key = await resolve_private_storage_key(db, record.resume.id, source_s3_key)
+                raw_bytes = await storage.download_file_bytes(raw_key)
+                if raw_bytes.lstrip().startswith(b"%PDF"):
+                    try:
+                        async with get_redaction_semaphore():
+                            redacted_bytes = await asyncio.to_thread(
+                                redact_pdf_pii,
+                                raw_bytes,
+                                _pii_from_screening(record),
+                                masked_code=record.masked_code or "CAND",
+                            )
+                    except Exception:  # noqa: BLE001 — fallback sang render PDF từ anonymized_text
+                        redacted_bytes = None
+
+            if redacted_bytes is None:
+                async with get_redaction_semaphore():
+                    redacted_bytes = await asyncio.to_thread(
+                        render_anonymized_text_to_pdf,
+                        record.resume.anonymized_text or "",
+                        masked_code=record.masked_code or "CAND",
+                    )
+
             target_redacted_key = redacted_key or build_redacted_s3_key(record.job_id, record.candidate_id)
             await storage.upload_file_at_key(redacted_bytes, target_redacted_key, "application/pdf")
 
@@ -1835,14 +1860,8 @@ async def _resolve_screening_document_url(
             redaction_mode="original",
         )
 
-    # Pre-shortlist / In Review: chỉ cấp Pre-signed URL của bản PDF đã che PII vĩnh viễn
+    # Pre-shortlist / In Review: luôn cấp Pre-signed URL của bản PDF đã che PII vĩnh viễn (hỗ trợ cả PDF, DOCX, TXT, Ảnh)
     is_pdf = "pdf" in (target_mime or "").lower() or target_name.lower().endswith(".pdf")
-    if not is_pdf:
-        raise HITLError(
-            422,
-            "REDACTED_PREVIEW_PDF_ONLY",
-            "Tệp này không ở định dạng PDF nên chưa hỗ trợ xem bản che PII trực tiếp. Vui lòng xem tab Văn bản ẩn danh & Highlight.",
-        )
 
     if matched_att_idx is None:
         cache_field = "redacted_s3_key"
@@ -1858,12 +1877,15 @@ async def _resolve_screening_document_url(
         record,
         storage,
         source_s3_key=target_key,
+        is_source_pdf=is_pdf,
         cache_field=cache_field,
         redacted_key=redacted_key,
     )
     redacted_filename = mask_filename(
-        f"{record.masked_code or 'CAND'}_REDACTED" if matched_att_idx is None else f"{record.masked_code}_ATT{matched_att_idx + 1}_REDACTED",
-        target_name,
+        f"{record.masked_code or 'CAND'}_REDACTED"
+        if matched_att_idx is None
+        else f"{record.masked_code}_ATT{matched_att_idx + 1}_REDACTED",
+        "redacted.pdf",
     )
     download_url = await storage.generate_presigned_download_url(
         resolved_redacted_key,
