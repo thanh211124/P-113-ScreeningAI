@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from typing import Annotated, Any, Literal, TypeAlias
 
 from fastapi import APIRouter, Body, Depends, FastAPI, File, Query, Request, UploadFile, status
@@ -459,8 +460,12 @@ def _to_detail(
     else:
         verified_quotes, unverified_quotes = verify_evidence_quotes(raw_quotes, anon_text)
 
+    raw_rag_refs = [item for item in (bd.get("rag_references") or []) if isinstance(item, dict)]
+    raw_agent_trace = [item for item in (bd.get("agent_trace") or []) if isinstance(item, dict)]
+
     breakdown = ScoreBreakdownOut(
         evaluation_engine=str(bd.get("evaluation_engine") or "hybrid_llm"),
+        orchestrator=str(bd.get("orchestrator")) if bd.get("orchestrator") else None,
         skill_score=float(bd.get("skill_score", s.skill_score)),
         experience_score=float(bd.get("experience_score", s.experience_score)),
         education_score=float(bd.get("education_score", s.education_score)),
@@ -476,6 +481,10 @@ def _to_detail(
         evidence_quotes=raw_quotes,
         verified_evidence_quotes=verified_quotes,
         unverified_evidence_quotes=unverified_quotes,
+        pruned_evidence_count=int(bd.get("pruned_evidence_count") or 0),
+        xai_warnings=[str(x) for x in (bd.get("xai_warnings") or [])],
+        rag_references=raw_rag_refs,
+        agent_trace=raw_agent_trace,
         score_overridden=is_score_overridden(s),
         original_ai_scores=_to_pillar_scores(bd.get("original_ai_scores")),
     )
@@ -1681,8 +1690,16 @@ def _pii_from_screening(record: Screening) -> CandidatePII:
     )
 
 
+@dataclass(slots=True)
+class _RefCountedLock:
+    """Lock kèm bộ đếm tham chiếu cho single-flight: tránh memory leak & race condition khi dọn dict."""
+
+    lock: asyncio.Lock
+    refs: int = 0
+
+
 # Single-flight locks per (resume_id, cache_field) để chống chạy trùng redact & upload khi có nhiều request đồng thời
-_REDACTION_LOCKS: dict[tuple[uuid.UUID, str], asyncio.Lock] = {}
+_REDACTION_LOCKS: dict[tuple[uuid.UUID, str], _RefCountedLock] = {}
 
 
 async def _ensure_redacted_pdf_key(
@@ -1706,9 +1723,14 @@ async def _ensure_redacted_pdf_key(
         return existing.strip()
 
     lock_key = (record.resume.id, cache_field)
-    lock = _REDACTION_LOCKS.setdefault(lock_key, asyncio.Lock())
+    lock_entry = _REDACTION_LOCKS.get(lock_key)
+    if lock_entry is None:
+        lock_entry = _RefCountedLock(lock=asyncio.Lock(), refs=0)
+        _REDACTION_LOCKS[lock_key] = lock_entry
+    # Tăng refs đồng bộ trước mọi điểm await -> đảm bảo không bao giờ bị pop khi vẫn còn coroutine đang chờ
+    lock_entry.refs += 1
     try:
-        async with lock:
+        async with lock_entry.lock:
             # Double-check sau khi lấy lock: request đồng thời trước đó có thể đã lưu cache vào DB
             fresh_resume = await db.get(Resume, record.resume.id)
             if fresh_resume is not None:
@@ -1755,7 +1777,8 @@ async def _ensure_redacted_pdf_key(
             await db.commit()
             return target_redacted_key
     finally:
-        if not lock.locked() and _REDACTION_LOCKS.get(lock_key) is lock:
+        lock_entry.refs -= 1
+        if lock_entry.refs == 0 and _REDACTION_LOCKS.get(lock_key) is lock_entry:
             _REDACTION_LOCKS.pop(lock_key, None)
 
 

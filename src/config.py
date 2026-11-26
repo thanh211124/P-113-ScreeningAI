@@ -82,8 +82,13 @@ class Settings(BaseSettings):
     # Cắt bớt JD quá dài trước khi gửi LLM — kiểm soát chi phí token.
     jd_llm_max_chars: int = Field(default=24_000, ge=2_000, le=100_000)
 
-    # Vector Store
+    # Vector Store & Standard JD RAG
     chroma_persist_dir: str = "./data/chroma"
+    rag_enabled: bool = True
+    rag_embedding_model: str = "text-embedding-3-small"
+    rag_embedding_dim: int = Field(default=1536, ge=64, le=3072)
+    rag_top_k: int = Field(default=3, ge=1, le=10)
+    screening_evidence_max_repairs: int = Field(default=1, ge=0, le=2)
 
 
 @lru_cache

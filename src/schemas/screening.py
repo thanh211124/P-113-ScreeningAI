@@ -55,8 +55,28 @@ class PillarScoresOut(CamelModel):
     overall_score: float = 0.0
 
 
+class RAGReferenceOut(CamelModel):
+    slug: str
+    title: str
+    role_family: str = ""
+    level: str = ""
+    domain: str = ""
+    similarity: float = 0.0
+    retrieval_mode: str = "lexical_fallback"
+    mandatory_skills: list[str] = Field(default_factory=list)
+    rubric_notes: str = ""
+
+
+class AgentTraceStepOut(CamelModel):
+    node: str
+    status: str
+    detail: str = ""
+    duration_ms: float = 0.0
+
+
 class ScoreBreakdownOut(CamelModel):
     evaluation_engine: str = "hybrid_llm"
+    orchestrator: str | None = None
     skill_score: float = 0.0
     experience_score: float = 0.0
     education_score: float = 0.0
@@ -72,6 +92,10 @@ class ScoreBreakdownOut(CamelModel):
     evidence_quotes: list[str] = Field(default_factory=list)
     verified_evidence_quotes: list[str] = Field(default_factory=list)
     unverified_evidence_quotes: list[str] = Field(default_factory=list)
+    pruned_evidence_count: int = 0
+    xai_warnings: list[str] = Field(default_factory=list)
+    rag_references: list[RAGReferenceOut] = Field(default_factory=list)
+    agent_trace: list[AgentTraceStepOut] = Field(default_factory=list)
     score_overridden: bool = False
     original_ai_scores: PillarScoresOut | None = None
 
