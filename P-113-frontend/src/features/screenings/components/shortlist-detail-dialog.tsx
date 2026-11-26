@@ -70,7 +70,7 @@ export default function ScreeningDetailDialog({
   const { user } = useAuth()
   const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
 
-  const [leftTab, setLeftTab] = useState<'original' | 'anonymized'>('anonymized')
+  const [leftTab, setLeftTab] = useState<'original' | 'anonymized'>('original')
   const [rightTab, setRightTab] = useState<'xai' | 'hitl' | 'history'>(initialRightTab)
   const [activeQuote, setActiveQuote] = useState<string | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -80,9 +80,8 @@ export default function ScreeningDetailDialog({
   const proposeMutation = useProposeScreening(campaignId)
   const detail = detailQuery.data
 
-  const canViewOriginalPdf =
-    detail?.hitlStatus === 'final_shortlisted' && !blindMode && Boolean(detail?.candidatePii)
-  const effectiveLeftTab: 'original' | 'anonymized' = canViewOriginalPdf ? leftTab : 'anonymized'
+  const canPreviewDocument = Boolean(detail?.s3Key)
+  const effectiveLeftTab: 'original' | 'anonymized' = canPreviewDocument ? leftTab : 'anonymized'
 
   const currentIdx = screeningId ? candidateIds.indexOf(screeningId) : -1
   const prevId = currentIdx > 0 ? candidateIds[currentIdx - 1] : null
@@ -93,7 +92,7 @@ export default function ScreeningDetailDialog({
       setActiveQuote(null)
       setProposeAction(null)
       setRightTab(initialRightTab)
-      setLeftTab('anonymized')
+      setLeftTab('original')
     }
     onOpenChange(nextOpen)
   }
@@ -281,10 +280,10 @@ export default function ScreeningDetailDialog({
                   open={open}
                   blindMode={blindMode}
                   canCheck={canCheck}
-                  canViewOriginal={canViewOriginalPdf}
+                  canViewOriginal={canPreviewDocument}
                   activeTab={effectiveLeftTab}
                   onTabChange={(nextTab) => {
-                    if (canViewOriginalPdf) {
+                    if (canPreviewDocument) {
                       setLeftTab(nextTab)
                     } else {
                       setLeftTab('anonymized')

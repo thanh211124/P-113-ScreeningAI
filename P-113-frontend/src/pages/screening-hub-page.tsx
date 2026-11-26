@@ -8,7 +8,9 @@ import ErrorState from '@/components/error-state'
 import BatchResumeUploadDialog from '@/features/screenings/components/batch-resume-upload-dialog'
 import ShortlistReviewTab, { type PipelineStage } from '@/features/screenings/components/shortlist-review-tab'
 import { getErrorMessage } from '@/api/api-error'
+import { isAdmin, isHRManager } from '@/constants/roles'
 import { ROUTES } from '@/constants/routes'
+import { useAuth } from '@/hooks/use-auth'
 import { useCampaign, useCampaigns } from '@/hooks/use-campaigns'
 
 const VALID_STAGES: PipelineStage[] = ['review', 'approval', 'shortlist', 'rejected']
@@ -19,6 +21,8 @@ function parseStage(raw: string | null): PipelineStage | undefined {
 }
 
 export default function ScreeningHubPage() {
+  const { user } = useAuth()
+  const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -30,7 +34,8 @@ export default function ScreeningHubPage() {
   const defaultCampaignId = campaigns.find((c) => c.status === 'published')?.id ?? campaigns[0]?.id ?? ''
   const effectiveCampaignId = validRequested || defaultCampaignId
 
-  const requestedStage = parseStage(searchParams.get('stage'))
+  const rawRequestedStage = parseStage(searchParams.get('stage'))
+  const requestedStage = !canCheck && rawRequestedStage === 'shortlist' ? 'review' : rawRequestedStage
   const detailQuery = useCampaign(effectiveCampaignId)
 
   function handleSelectCampaign(nextId: string) {
@@ -52,9 +57,13 @@ export default function ScreeningHubPage() {
       {/* Header gọn 1 tầng: Tiêu đề + Chọn đợt tuyển dụng + Hành động nhanh */}
       <div className="flex flex-wrap items-end justify-between gap-4 border-b pb-4">
         <div className="space-y-1">
-          <h1 className="text-2xl font-semibold tracking-tight">Shortlist & Duyệt hồ sơ</h1>
+          <h1 className="text-2xl font-semibold tracking-tight">
+            {canCheck ? 'Shortlist & Duyệt hồ sơ' : 'Sàng lọc & Đề xuất Shortlist'}
+          </h1>
           <p className="text-sm text-muted-foreground">
-            Sàng lọc ẩn danh, đối chiếu CV gốc (XAI) và chốt danh sách ứng viên qua vòng CV.
+            {canCheck
+              ? 'Sàng lọc ẩn danh, đối chiếu CV (XAI), phê duyệt Shortlist và chuyển ứng viên sang vòng phỏng vấn.'
+              : 'Xem CV ở chế độ ẩn danh, đối chiếu dẫn chứng AI (XAI) và đề xuất ứng viên phù hợp trình HR Manager duyệt Shortlist.'}
           </p>
         </div>
 

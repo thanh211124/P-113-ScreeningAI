@@ -11,11 +11,13 @@ from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
 from src.api.interviews import router as interviews_router
 from src.api.routes import router
-from src.api.screenings import register_screening_error_handlers
+from src.api.screenings import candidate_documents_router, register_screening_error_handlers
 from src.api.screenings import router as screenings_router
 from src.config import get_settings
 from src.db.session import async_session_factory
+from src.interview_config import get_interview_settings
 from src.services.interview_errors import InterviewError
+from src.services.interview_jobs import run_interview_worker_loop
 from src.services.screening_worker_service import run_screening_worker_loop
 from src.services.storage_service import get_storage_service
 
@@ -33,19 +35,30 @@ async def lifespan(app: FastAPI):
             logger.warning("Object Storage bucket check skipped on startup: %s", exc)
 
     worker_stop = asyncio.Event()
-    worker_task: asyncio.Task[None] | None = None
+    worker_tasks: list[asyncio.Task[None]] = []
     if settings.embedded_screening_worker and settings.app_env != "test":
-        worker_task = asyncio.create_task(
-            run_screening_worker_loop(async_session_factory, stop_event=worker_stop),
-            name="cv-extraction-worker",
+        worker_tasks.append(
+            asyncio.create_task(
+                run_screening_worker_loop(async_session_factory, stop_event=worker_stop),
+                name="cv-extraction-worker",
+            )
+        )
+    interview_settings = get_interview_settings()
+    if interview_settings.enabled and interview_settings.embedded_worker and settings.app_env != "test":
+        worker_tasks.append(
+            asyncio.create_task(
+                run_interview_worker_loop(async_session_factory, stop_event=worker_stop),
+                name="interview-plan-worker",
+            )
         )
     try:
         yield
     finally:
-        if worker_task is not None:
+        if worker_tasks:
             worker_stop.set()
-            worker_task.cancel()
-            await asyncio.gather(worker_task, return_exceptions=True)
+            for task in worker_tasks:
+                task.cancel()
+            await asyncio.gather(*worker_tasks, return_exceptions=True)
         print("Shutting down...")
 
 
@@ -73,6 +86,8 @@ app.include_router(campaigns_router, prefix="/api")
 app.include_router(campaigns_router, prefix="/api/v1")
 app.include_router(screenings_router, prefix="/api")
 app.include_router(screenings_router, prefix="/api/v1")
+app.include_router(candidate_documents_router, prefix="/api")
+app.include_router(candidate_documents_router, prefix="/api/v1")
 app.include_router(interviews_router, prefix="/api")
 app.include_router(interviews_router, prefix="/api/v1")
 register_campaign_error_handlers(app)

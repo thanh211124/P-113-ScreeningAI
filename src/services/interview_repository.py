@@ -38,9 +38,9 @@ async def load_screening(db: AsyncSession, screening_id: uuid.UUID, *, lock: boo
 def check_access(screening: Screening, job: JobDescription, user: User, campaign_id: uuid.UUID,
                  *, mutation: bool = False) -> None:
     role = user_role_str(user)
-    if job.id != campaign_id or role not in ("recruiter", "hr_manager", "admin") or (
-        role == "recruiter" and job.created_by_id != user.id
-    ):
+    if role not in ("hr_manager", "admin"):
+        raise InterviewError(403, "CHECKER_ROLE_REQUIRED", "Chỉ HR Manager hoặc Admin mới có quyền truy cập vòng phỏng vấn.")
+    if job.id != campaign_id:
         raise InterviewError(404, "CAMPAIGN_NOT_FOUND", "Không tìm thấy đợt tuyển dụng.")
     require_final(screening, job, mutation=mutation)
 

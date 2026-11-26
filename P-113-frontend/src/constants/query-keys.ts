@@ -15,8 +15,13 @@ export const QUERY_KEYS = {
     ['campaigns', 'detail', campaignId, 'screenings', 'list', params] as const,
   screeningDetail: (campaignId: string, screeningId: string) =>
     ['campaigns', 'detail', campaignId, 'screenings', 'detail', screeningId] as const,
-  screeningOriginalFile: (campaignId: string, screeningId: string, s3Key?: string | null) =>
-    ['campaigns', 'detail', campaignId, 'screenings', 'original-file', screeningId, s3Key ?? 'primary'] as const,
+  screeningOriginalFile: (
+    campaignId: string,
+    screeningId: string,
+    s3Key?: string | null,
+    accessMode: 'redacted' | 'original' = 'redacted',
+  ) =>
+    ['campaigns', 'detail', campaignId, 'screenings', 'original-file', screeningId, s3Key ?? 'primary', accessMode] as const,
   profiles: ['profiles'] as const,
   profile: (profileId: number) => ['profiles', profileId] as const,
   jobDescriptions: ['job-descriptions'] as const,

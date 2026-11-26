@@ -98,10 +98,10 @@ async def envelope(db, screening, campaign):
 async def list_interviews(campaign_id: uuid.UUID, user: CurrentUser, db: DB,
                           page: Annotated[int, Query(ge=1)] = 1, size: Annotated[int, Query(ge=1, le=100)] = 20):
     require_enabled()
+    if user_role_str(user) not in ("hr_manager", "admin"):
+        raise InterviewError(403, "CHECKER_ROLE_REQUIRED", "Chỉ HR Manager hoặc Admin mới có quyền truy cập vòng phỏng vấn.")
     campaign = await db.get(JobDescription, campaign_id)
-    if campaign is None or user_role_str(user) not in ("recruiter", "hr_manager", "admin") or (
-        user_role_str(user) == "recruiter" and campaign.created_by_id != user.id
-    ):
+    if campaign is None:
         raise InterviewError(404, "CAMPAIGN_NOT_FOUND", "Không tìm thấy đợt tuyển dụng.")
     rows = (await db.scalars(select(Screening).where(Screening.job_id == campaign_id).options(joinedload(Screening.candidate)).order_by(Screening.rank_position.nullslast(), Screening.id))).all()
     rows = [s for s in rows if derive_hitl_status(s) == HITLStatus.FINAL_SHORTLISTED]

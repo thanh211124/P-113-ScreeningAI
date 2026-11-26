@@ -145,9 +145,12 @@ export default function CampaignScreeningTab({
   const { user } = useAuth()
   const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
 
-  // Pipeline 4 bước rõ ràng: 1. Cần sàng lọc -> 2. Chờ HR duyệt -> 3. Pass vòng CV -> 4. Đã loại
+  // Pipeline rõ ràng theo vai trò:
+  // - HR Manager / Admin: 1. Cần sàng lọc -> 2. Chờ HR duyệt -> 3. Pass vòng CV (Shortlist) -> 4. Đã loại
+  // - Recruiter (Maker): 1. Cần sàng lọc -> 2. Chờ HR duyệt -> 3. Đã loại (không truy cập Shortlist đã chốt & Phỏng vấn)
   const [internalStage, setInternalStage] = useState<PipelineStage>(initialStage)
-  const stage = controlledStage ?? internalStage
+  const rawStage = controlledStage ?? internalStage
+  const stage: PipelineStage = !canCheck && rawStage === 'shortlist' ? 'review' : rawStage
 
   // Chế độ Ẩn danh: Bắt buộc BẬT cho cả HR Manager & Recruiter trước khi hồ sơ được duyệt qua Shortlist;
   // Riêng tab Pass vòng CV (sau khi HR duyệt Shortlist) cho phép tắt Ẩn danh để mở PII & xem CV gốc PDF.
@@ -179,7 +182,7 @@ export default function CampaignScreeningTab({
   const debouncedSearch = useDebounce(search, 300)
   const archived = campaign.status === 'archived'
 
-  const effectiveBlind = stage === 'shortlist' ? blindOnShortlist : true
+  const effectiveBlind = canCheck && stage === 'shortlist' ? blindOnShortlist : true
 
   const parsedMin = minScoreInput.trim() === '' ? undefined : Number(minScoreInput)
   const parsedMax = maxScoreInput.trim() === '' ? undefined : Number(maxScoreInput)
@@ -468,17 +471,21 @@ export default function CampaignScreeningTab({
         accent: 'sky',
         extraBadge: pendingOverrides > 0 ? `${pendingOverrides} sửa điểm` : undefined,
       },
-      {
-        key: 'shortlist',
-        step: '3',
-        label: 'Pass vòng CV',
-        count: shortlistCount,
-        accent: 'emerald',
-        extraBadge: shortlistCount > 0 ? 'Sẵn sàng phỏng vấn' : undefined,
-      },
+      ...(canCheck
+        ? [
+            {
+              key: 'shortlist' as const,
+              step: '3',
+              label: 'Pass vòng CV',
+              count: shortlistCount,
+              accent: 'emerald' as const,
+              extraBadge: shortlistCount > 0 ? 'Sẵn sàng phỏng vấn' : undefined,
+            },
+          ]
+        : []),
       {
         key: 'rejected',
-        step: '4',
+        step: canCheck ? '4' : '3',
         label: 'Đã loại',
         count: rejectedCount,
         accent: 'neutral',
@@ -523,7 +530,7 @@ export default function CampaignScreeningTab({
               {reviewCount} cần sàng lọc · {approvalCount} chờ HR duyệt · {rejectedCount} đã loại
             </span>
           </div>
-          {stage !== 'shortlist' && shortlistCount > 0 && (
+          {canCheck && stage !== 'shortlist' && shortlistCount > 0 && (
             <Button
               type="button"
               variant="outline"
@@ -537,11 +544,11 @@ export default function CampaignScreeningTab({
         </div>
       )}
 
-      {/* 1. Thanh Pipeline 4 bước phân loại rõ ràng */}
+      {/* 1. Thanh Pipeline phân loại theo vai trò */}
       <div
         role="tablist"
-        aria-label="Các bước phân loại Shortlist"
-        className="grid grid-cols-2 gap-2 lg:grid-cols-4"
+        aria-label="Các bước phân loại hồ sơ"
+        className={cn('grid grid-cols-2 gap-2', canCheck ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}
       >
         {pipelineTabs.map((tab) => {
           const active = stage === tab.key

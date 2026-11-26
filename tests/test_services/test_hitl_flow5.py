@@ -711,7 +711,7 @@ async def test_separation_of_duties_concurrency_and_state_machine_guards():
     assert exc_info.value.status_code == 422
     assert exc_info.value.code == "OVERRIDE_SCORES_UNCHANGED"
 
-    # 3. Manager A tự gửi Draft Override -> Manager A không được tự duyệt đề xuất của chính mình (403)
+    # 3. Manager A tự gửi Draft Override -> Recruiter không được duyệt (403 CHECKER_ROLE_REQUIRED)
     await apply_draft_override(
         db,
         screening=screening,
@@ -726,11 +726,11 @@ async def test_separation_of_duties_concurrency_and_state_machine_guards():
         await apply_override_decision(
             db,
             screening=screening,
-            checker=manager_a,
+            checker=recruiter,
             decision=OverrideDecision.APPROVE,
         )
     assert exc_info.value.status_code == 403
-    assert exc_info.value.code == "SELF_APPROVAL_FORBIDDEN"
+    assert exc_info.value.code == "CHECKER_ROLE_REQUIRED"
 
     # 4. Optimistic Concurrency Check: gửi sai expected_version -> 409 CONCURRENT_MODIFICATION_CONFLICT
     current_ver = get_hitl_version(screening)
@@ -746,11 +746,11 @@ async def test_separation_of_duties_concurrency_and_state_machine_guards():
     assert exc_info.value.status_code == 409
     assert exc_info.value.code == "CONCURRENT_MODIFICATION_CONFLICT"
 
-    # 5. Manager B (Checker != Maker) duyệt với đúng expected_version -> điểm tăng lên 87.8 và verdict tự động lên STRONG_MATCH
+    # 5. HR Manager (kể cả chính Manager A) được duyệt với đúng expected_version -> điểm tăng lên 87.8 và verdict lên STRONG_MATCH
     await apply_override_decision(
         db,
         screening=screening,
-        checker=manager_b,
+        checker=manager_a,
         decision=OverrideDecision.APPROVE,
         expected_version=current_ver,
     )
@@ -858,5 +858,158 @@ def test_enhanced_pii_anonymization_masks_gender_age_and_unaccented_name():
     )
     assert len(verified) == 1
     assert len(unverified) == 1
+
+
+@pytest.mark.asyncio
+async def test_db_level_atomic_optimistic_lock_rejects_concurrent_update():
+    """Kiểm tra optimistic locking nguyên tử ở tầng DB (UPDATE ... WHERE hitl_version = :current)."""
+    from sqlalchemy.dialects import postgresql
+
+    class AtomicConflictDB(FakeDB):
+        supports_atomic_version = True
+
+        def __init__(self, screenings, *, rowcount: int = 0):
+            super().__init__(screenings)
+            self.executed_stmts: list[object] = []
+            self._rowcount = rowcount
+
+        async def execute(self, stmt):
+            self.executed_stmts.append(stmt)
+            return SimpleNamespace(rowcount=self._rowcount)
+
+    manager = _make_user(UserRole.HR_MANAGER, "HR Manager A")
+    screening = _make_screening(
+        overall_score=85.0,
+        flags_extra={
+            "hitl_status": HITLStatus.PROPOSED_SHORTLIST.value,
+            "hitl_version": 2,
+        },
+    )
+    conflict_db = AtomicConflictDB([screening], rowcount=0)
+
+    # Giả lập phiên khác vừa commit trước khi câu UPDATE nguyên tử chạy -> rowcount == 0 -> 409
+    with pytest.raises(HITLError) as exc_info:
+        await apply_final_gate_decision(
+            conflict_db,
+            screening=screening,
+            checker=manager,
+            decision=FinalGateDecision.FINAL_SHORTLISTED,
+            reason="Đồng ý đưa vào danh sách phỏng vấn.",
+            expected_version=2,
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.code == "CONCURRENT_MODIFICATION_CONFLICT"
+    # Không được mutate state hay ghi AuditLog/HITLReview khi DB atomic lock fail
+    assert screening.is_shortlisted is False
+    assert screening.stage == ScreeningStage.SCREENED
+    assert conflict_db.added == []
+    assert len(conflict_db.executed_stmts) == 1
+    compiled = conflict_db.executed_stmts[0].compile(dialect=postgresql.dialect())
+    compiled_sql = str(compiled)
+    assert "UPDATE screenings" in compiled_sql
+    assert "coalesce" in compiled_sql.lower()
+    assert "hitl_version" in compiled.params.values()
+    assert 2 in compiled.params.values()
+
+
+def test_pii_anonymization_preserves_technical_terms_and_masks_name_variants():
+    """Kiểm tra _anonymize_text không che nhầm từ kỹ thuật (An/Long) và che đủ biến thể họ tên (đảo ngược, NFD, slug)."""
+    import unicodedata
+
+    # 1. Ứng viên tên đơn ngắn/trùng từ kỹ thuật ("Long", "An")
+    cv_short_name = """
+    Họ và tên: Long
+    Email: long.dev@example.com
+    SĐT: 0912345678
+
+    Kinh nghiệm làm việc:
+    - 01/2022 - 12/2024: Backend Engineer xây dựng dịch vụ Golang với long polling và long-term caching.
+    """
+    parsed_long = parse_cv_text(cv_short_name)
+    assert "Golang" in parsed_long.anonymized_text
+    assert "long polling" in parsed_long.anonymized_text
+    assert "long-term" in parsed_long.anonymized_text
+    assert f"Họ và tên: [{parsed_long.masked_code}]" in parsed_long.anonymized_text
+
+    cv_an = """
+    Họ và tên: An
+    Email: an.dev@example.com
+
+    Kinh nghiệm làm việc:
+    - 01/2022 - 12/2024: Phát triển ứng dụng Android và Angular với hệ thống analytics.
+    """
+    parsed_an = parse_cv_text(cv_an)
+    assert "Android" in parsed_an.anonymized_text
+    assert "Angular" in parsed_an.anonymized_text
+    assert "analytics" in parsed_an.anonymized_text
+    assert f"Họ và tên: [{parsed_an.masked_code}]" in parsed_an.anonymized_text
+
+    # 2. Ứng viên tên đầy đủ với nhiều biến thể: NFD, không dấu, đảo ngược, dấu gạch dưới, slug + SĐT quốc tế
+    nfd_name = unicodedata.normalize("NFD", "Nguyễn Văn Bình")
+    cv_variants = f"""
+    Họ và tên: {nfd_name}
+    Email: binh@example.com
+    Phone: +1 (415) 555-0192 / +81 90-1234-5678
+
+    Kinh nghiệm làm việc:
+    - 01/2021 - 12/2024: Backend Engineer Python FastAPI.
+    Chứng chỉ cấp cho Binh Nguyen, Binh Nguyen Van, NGUYEN, VAN BINH, Nguyen_Van_Binh và handle nguyenvanbinh.
+    """
+    parsed_var = parse_cv_text(cv_variants)
+    anon = parsed_var.anonymized_text
+    assert "Nguyễn Văn Bình" not in anon
+    assert nfd_name not in anon
+    assert "Binh Nguyen" not in anon
+    assert "NGUYEN, VAN BINH" not in anon
+    assert "Nguyen_Van_Binh" not in anon
+    assert "nguyenvanbinh" not in anon
+    assert "415" not in anon
+    assert "1234-5678" not in anon
+    assert "Backend Engineer Python FastAPI" in anon
+
+
+def test_calculate_weighted_overall_validates_weights_sum_and_non_negative():
+    """Kiểm tra calculate_weighted_overall từ chối trọng số âm hoặc tổng != 1.0 và giữ độ chính xác Decimal."""
+    assert (
+        calculate_weighted_overall(
+            skill_score=90.0,
+            experience_score=85.0,
+            education_score=82.0,
+            domain_score=80.0,
+            weights=None,
+        )
+        == 85.8
+    )
+
+    # Tổng trọng số khác 1.0 -> ValueError
+    with pytest.raises(ValueError, match="Tổng trọng số"):
+        calculate_weighted_overall(
+            skill_score=80.0,
+            experience_score=80.0,
+            education_score=80.0,
+            domain_score=80.0,
+            weights={
+                "skill_weight": 0.50,
+                "experience_weight": 0.50,
+                "education_weight": 0.25,
+                "domain_weight": 0.25,
+            },
+        )
+
+    # Trọng số âm -> ValueError
+    with pytest.raises(ValueError, match="không âm"):
+        calculate_weighted_overall(
+            skill_score=80.0,
+            experience_score=80.0,
+            education_score=80.0,
+            domain_score=80.0,
+            weights={
+                "skill_weight": -0.20,
+                "experience_weight": 0.60,
+                "education_weight": 0.30,
+                "domain_weight": 0.30,
+            },
+        )
+
 
 

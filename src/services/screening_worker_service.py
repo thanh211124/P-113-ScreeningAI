@@ -28,10 +28,11 @@ from src.models.screening import Screening
 from src.models.user import User
 from src.services.cv_parser import CVParseError, MatchedAttachment, parse_cv_bundle
 from src.services.hitl_service import HITLStatus, ProposeAction, apply_propose_review
+from src.services.pdf_redactor import get_redaction_semaphore, redact_pdf_pii
 from src.services.pii_vault import protect_candidate, protect_resume, vault_mode
 from src.services.screening_service import evaluate_candidate
 from src.services.shortlist_service import rerank_campaign_screenings
-from src.services.storage_service import StorageError, StorageService, get_storage_service
+from src.services.storage_service import StorageError, StorageService, build_redacted_s3_key, get_storage_service
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +235,21 @@ async def process_one_extraction_item(
             known_skills=vocab,
         )
 
+        # 3b. Tạo bản sao PDF đã xóa vĩnh viễn PII (PyMuPDF) để xem trước trong Blind Mode
+        is_pdf_resume = mime_type.lower() == "application/pdf" or filename.lower().endswith(".pdf")
+        redacted_pdf_bytes: bytes | None = None
+        if is_pdf_resume:
+            try:
+                async with get_redaction_semaphore():
+                    redacted_pdf_bytes = await asyncio.to_thread(
+                        redact_pdf_pii,
+                        primary_bytes,
+                        parsed_cv.pii,
+                        masked_code=parsed_cv.masked_code,
+                    )
+            except Exception as redact_exc:  # noqa: BLE001 — không làm hỏng cả batch nếu PDF dị biệt
+                logger.warning("PDF PII redaction skipped for '%s': %s", filename, redact_exc)
+
         # Cập nhật trạng thái stage để UI hiển thị realtime
         async with session_factory() as db:
             await db.execute(
@@ -271,6 +287,14 @@ async def process_one_extraction_item(
             parsed_payload = parsed_cv.to_parsed_data()
             if attachments_meta:
                 parsed_payload["attachments"] = attachments_meta
+
+            if redacted_pdf_bytes:
+                redacted_key = build_redacted_s3_key(job_id, candidate.id)
+                try:
+                    await storage_svc.upload_file_at_key(redacted_pdf_bytes, redacted_key, "application/pdf")
+                    parsed_payload["redacted_s3_key"] = redacted_key
+                except StorageError as upload_exc:
+                    logger.warning("Failed to upload redacted PDF '%s': %s", redacted_key, upload_exc)
 
             resume = Resume(
                 candidate_id=candidate.id,

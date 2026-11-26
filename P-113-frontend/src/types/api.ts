@@ -664,4 +664,6 @@ export interface OriginalFileResponse {
   fileName: string
   mimeType: string
   expiresIn: number
+  isRedacted?: boolean
+  redactionMode?: 'redacted' | 'original'
 }
