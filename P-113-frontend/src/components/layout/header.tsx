@@ -29,6 +29,10 @@ export default function Header() {
   const isHRManager = userRole === 'hr_manager'
   const isRecruiter = userRole === 'recruiter'
 
+  const visibleNavItems = NAV_ITEMS.filter(
+    (item) => !item.roles || (userRole ? item.roles.includes(userRole as 'hr_manager' | 'admin' | 'recruiter') : false),
+  )
+
   async function handleLogout() {
     setLoggingOut(true)
     try {
@@ -64,7 +68,7 @@ export default function Header() {
         {/* Center: Primary Navigation Links */}
         {isAuthenticated && (
           <ul className="hidden lg:flex flex-1 items-center justify-center gap-1 sm:gap-2">
-            {NAV_ITEMS.map((item) => (
+            {visibleNavItems.map((item) => (
               <li key={item.to} className="flex-shrink-0">
                 <NavLink
                   to={item.to}
@@ -79,7 +83,7 @@ export default function Header() {
                   }
                 >
                   <item.icon className="size-4 flex-shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{isRecruiter && item.recruiterLabel ? item.recruiterLabel : item.label}</span>
                 </NavLink>
               </li>
             ))}
@@ -147,7 +151,7 @@ export default function Header() {
       {isAuthenticated && (
         <div className="lg:hidden border-t border-slate-200/70 dark:border-slate-800/70 bg-slate-50/70 dark:bg-slate-900/50">
           <ul className="w-full max-w-7xl mx-auto px-4 sm:px-6 py-1.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {NAV_ITEMS.map((item) => (
+            {visibleNavItems.map((item) => (
               <li key={item.to} className="flex-shrink-0">
                 <NavLink
                   to={item.to}
@@ -162,7 +166,7 @@ export default function Header() {
                   }
                 >
                   <item.icon className="size-4 flex-shrink-0" />
-                  <span>{item.label}</span>
+                  <span>{isRecruiter && item.recruiterLabel ? item.recruiterLabel : item.label}</span>
                 </NavLink>
               </li>
             ))}

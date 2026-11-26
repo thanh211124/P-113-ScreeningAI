@@ -4,12 +4,15 @@ import {
   Calendar,
   CheckCircle2,
   Copy,
+  Lightbulb,
   Lock,
+  MapPin,
   Quote,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Target,
   UserCheck,
   XCircle,
 } from 'lucide-react'
@@ -18,7 +21,9 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
+import { isAdmin, isHRManager } from '@/constants/roles'
 import { formatBarColor, formatScoreColor } from '@/features/screenings/screening-labels'
+import { useAuth } from '@/hooks/use-auth'
 import { formatDateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import type { ScreeningDetail } from '@/types/api'
@@ -28,6 +33,310 @@ interface XaiAnalysisPaneProps {
   blindMode?: boolean
   activeQuote: string | null
   onSelectQuote: (quote: string) => void
+}
+
+type EvidencePillar = 'skill' | 'experience' | 'education' | 'domain'
+
+interface EvidenceLocation {
+  section: string
+  lineNumber: number | null
+}
+
+interface EvidenceMeta {
+  pillars: Array<{ id: EvidencePillar; label: string; badgeClass: string }>
+  matchedSkills: string[]
+  location: EvidenceLocation
+  grounded: boolean
+}
+
+const SECTION_PATTERNS: Array<{ label: string; regex: RegExp }> = [
+  { label: 'Kinh nghiệm làm việc', regex: /^(?:work\s*experience|professional\s*experience|employment\s*history|experience|kinh\s*nghiệm(?:\s*làm\s*việc|\s*thực\s*tập)?|quá\s*trình\s*làm\s*việc|lịch\s*sử\s*công\s*việc|職務経歴)\b/i },
+  { label: 'Dự án', regex: /^(?:professional\s*projects|personal\s*projects|key\s*projects|projects?|dự\s*án(?:\s*cá\s*nhân|\s*tiêu\s*biểu)?|参加プロジェクト)\b/i },
+  { label: 'Kỹ năng chuyên môn', regex: /^(?:technical\s*skills|core\s*competencies|skills?(?:\s*summary)?|kỹ\s*năng(?:\s*chuyên\s*môn|\s*kỹ\s*thuật|\s*mềm)?|スキル)\b/i },
+  { label: 'Học vấn & Chứng chỉ', regex: /^(?:education|academic\s*background|học\s*vấn|trình\s*độ\s*học\s*vấn|đào\s*tạo|certifications?|certificates?|awards?|chứng\s*chỉ|giải\s*thưởng|学歴)\b/i },
+  { label: 'Tóm tắt / Mục tiêu', regex: /^(?:career\s*objective|career\s*summary|professional\s*summary|executive\s*summary|summary|objective|about\s*me|introduce|tóm\s*tắt|mục\s*tiêu|giới\s*thiệu)\b/i },
+]
+
+const PILLAR_STYLES: Record<EvidencePillar, { label: string; badgeClass: string }> = {
+  skill: {
+    label: 'Trụ cột 1 · Kỹ năng',
+    badgeClass:
+      'border-emerald-200 bg-emerald-50/90 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300',
+  },
+  experience: {
+    label: 'Trụ cột 2 · Kinh nghiệm',
+    badgeClass:
+      'border-sky-200 bg-sky-50/90 text-sky-700 dark:border-sky-900 dark:bg-sky-950/50 dark:text-sky-300',
+  },
+  education: {
+    label: 'Trụ cột 3 · Học vấn & Chứng chỉ',
+    badgeClass:
+      'border-violet-200 bg-violet-50/90 text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300',
+  },
+  domain: {
+    label: 'Độ phù hợp Lĩnh vực',
+    badgeClass:
+      'border-amber-200 bg-amber-50/90 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300',
+  },
+}
+
+function normalizeWs(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+function detectSectionHeading(line: string): string | null {
+  const cleaned = line.replace(/^[\s•●▪◦\-*–—>]+/, '').replace(/[:：]+$/, '').trim()
+  if (!cleaned || cleaned.length > 65) return null
+  for (const item of SECTION_PATTERNS) {
+    if (item.regex.test(cleaned)) {
+      return item.label
+    }
+  }
+  return null
+}
+
+function locateQuoteInCv(quote: string, anonymizedText: string): EvidenceLocation {
+  const nq = normalizeWs(quote)
+  if (!nq || !anonymizedText) {
+    return { section: 'Nội dung CV', lineNumber: null }
+  }
+  const lines = anonymizedText.split(/\r?\n/)
+  let currentSection = 'Phần đầu CV'
+
+  // 1. Exact/substring match on a single line
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i] ?? ''
+    const detected = detectSectionHeading(rawLine)
+    if (detected) {
+      currentSection = detected
+    }
+    const nl = normalizeWs(rawLine)
+    if (nl && nl.includes(nq)) {
+      return { section: currentSection, lineNumber: i + 1 }
+    }
+  }
+
+  // 2. Multi-line match (quote spans 2 consecutive lines or partial phrase)
+  const prefix = nq.slice(0, Math.min(32, nq.length))
+  currentSection = 'Phần đầu CV'
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i] ?? ''
+    const detected = detectSectionHeading(rawLine)
+    if (detected) {
+      currentSection = detected
+    }
+    const windowText = normalizeWs(`${rawLine} ${lines[i + 1] ?? ''}`)
+    if (windowText.includes(nq) || (prefix.length >= 12 && windowText.includes(prefix))) {
+      return { section: currentSection, lineNumber: i + 1 }
+    }
+  }
+
+  return { section: 'Nội dung CV', lineNumber: null }
+}
+
+function analyzeEvidenceQuote(
+  quote: string,
+  detail: ScreeningDetail,
+  grounded: boolean,
+): EvidenceMeta {
+  const location = locateQuoteInCv(quote, detail.anonymizedText || '')
+  const lower = quote.toLowerCase()
+
+  const allSkills = [
+    ...(detail.scoreBreakdown.matchedMandatorySkills ?? []),
+    ...(detail.scoreBreakdown.matchedPreferredSkills ?? []),
+  ]
+  const matchedSkills = allSkills.filter((skill) => {
+    const s = skill.trim().toLowerCase()
+    return s.length >= 2 && lower.includes(s)
+  })
+
+  const pillarIds: EvidencePillar[] = []
+  const hasEduKeyword =
+    /(đại học|cao đẳng|cử nhân|kỹ sư|thạc sĩ|tiến sĩ|gpa|ielts|toeic|chứng chỉ|aws\s*certified|university|bachelor|master|degree|certificate)/i.test(
+      quote,
+    )
+  const hasExpKeyword =
+    /(kinh nghiệm|\d+\s*(?:năm|tháng|years?|months?)|0?\d\/20\d{2}|20\d{2}\s*[-–]|senior|lead|engineer|developer|phát triển|xây dựng|triển khai|vận hành|dự án|project)/i.test(
+      quote,
+    )
+  const hasDomainKeyword =
+    /(microservices|fintech|e-commerce|saas|banking|erp|crm|ai|llm|machine learning|backend|frontend|devops|cloud|kiến trúc|hệ thống)/i.test(
+      quote,
+    )
+
+  if (matchedSkills.length > 0 || location.section === 'Kỹ năng chuyên môn') {
+    pillarIds.push('skill')
+  }
+  if (location.section === 'Kinh nghiệm làm việc' || location.section === 'Dự án' || hasExpKeyword) {
+    pillarIds.push('experience')
+  }
+  if (location.section === 'Học vấn & Chứng chỉ' || hasEduKeyword) {
+    pillarIds.push('education')
+  }
+  if (hasDomainKeyword && pillarIds.length < 2) {
+    pillarIds.push('domain')
+  }
+  if (pillarIds.length === 0) {
+    pillarIds.push('domain')
+  }
+
+  return {
+    pillars: pillarIds.slice(0, 2).map((id) => ({ id, ...PILLAR_STYLES[id] })),
+    matchedSkills: matchedSkills.slice(0, 5),
+    location,
+    grounded,
+  }
+}
+
+interface StructuredRationale {
+  summary: string
+  strengths: string[]
+  concerns: string[]
+  recommendation: string | null
+  details: string[]
+}
+
+function buildEvidenceExplanation(
+  meta: Pick<EvidenceMeta, 'pillars' | 'matchedSkills' | 'location'>,
+): string {
+  const loc =
+    meta.location.lineNumber !== null
+      ? `tại mục ${meta.location.section} (dòng ${meta.location.lineNumber})`
+      : `tại mục ${meta.location.section}`
+  if (meta.matchedSkills.length > 0) {
+    return `Xác nhận trực tiếp kỹ năng JD (${meta.matchedSkills.join(', ')}) ${loc}.`
+  }
+  const primary = meta.pillars[0]?.id
+  if (primary === 'experience') {
+    return `Chứng minh vai trò, phạm vi công việc và kinh nghiệm thực chiến ${loc}.`
+  }
+  if (primary === 'education') {
+    return `Xác thực nền tảng học vấn / bằng cấp hoặc chứng chỉ chuyên môn ${loc}.`
+  }
+  if (primary === 'skill') {
+    return `Minh chứng năng lực kỹ thuật & công cụ chuyên môn ${loc}.`
+  }
+  return `Thể hiện mức độ phù hợp ngữ cảnh lĩnh vực & yêu cầu vị trí ${loc}.`
+}
+
+function parseStructuredRationale(raw: string, detail?: ScreeningDetail): StructuredRationale {
+  // Bỏ đoạn "Dẫn chứng từ CV: ..." lặp lại ở cuối vì đã có thẻ Evidence Grounding riêng phía trên
+  const cleaned = (raw || '')
+    .replace(/\n?\s*Dẫn chứng(?: từ CV)?\s*[:：][\s\S]*$/i, '')
+    .trim()
+
+  const result: StructuredRationale = {
+    summary: '',
+    strengths: [],
+    concerns: [],
+    recommendation: null,
+    details: [],
+  }
+
+  if (cleaned) {
+    // 1. Hỗ trợ định dạng có tiêu đề rõ ràng từ prompt mới: Tổng quan / Điểm mạnh / Điểm cần lưu ý / Khuyến nghị
+    const hasExplicitSections = /(?:^|\n)\s*(?:Tổng quan|Điểm mạnh|Điểm cần lưu ý|Khuyến nghị)\s*[:：]/i.test(cleaned)
+    if (hasExplicitSections) {
+      let currentSection: 'summary' | 'strengths' | 'concerns' | 'recommendation' | 'details' = 'summary'
+      for (const rawLine of cleaned.split(/\r?\n/)) {
+        const line = rawLine.trim()
+        if (!line) continue
+        const headingMatch = line.match(
+          /^(?:\*\*)?(Tổng quan|Điểm mạnh|Điểm cần lưu ý|Khuyến nghị)(?:\*\*)?\s*[:：]\s*(.*)$/i,
+        )
+        if (headingMatch) {
+          const heading = headingMatch[1].toLowerCase()
+          const rest = headingMatch[2].trim()
+          if (heading.includes('tổng quan')) currentSection = 'summary'
+          else if (heading.includes('điểm mạnh')) currentSection = 'strengths'
+          else if (heading.includes('lưu ý')) currentSection = 'concerns'
+          else if (heading.includes('khuyến nghị')) currentSection = 'recommendation'
+          if (rest) {
+            if (currentSection === 'summary') result.summary = result.summary ? `${result.summary} ${rest}` : rest
+            else if (currentSection === 'recommendation')
+              result.recommendation = result.recommendation ? `${result.recommendation} ${rest}` : rest
+            else if (currentSection === 'strengths') result.strengths.push(rest.replace(/^[\s•●▪◦\-*–—]+/, '').trim())
+            else if (currentSection === 'concerns') result.concerns.push(rest.replace(/^[\s•●▪◦\-*–—]+/, '').trim())
+          }
+          continue
+        }
+
+        const item = line.replace(/^[\s•●▪◦\-*–—]+/, '').trim()
+        if (!item) continue
+        if (currentSection === 'summary') result.summary = result.summary ? `${result.summary} ${item}` : item
+        else if (currentSection === 'strengths') result.strengths.push(item)
+        else if (currentSection === 'concerns') result.concerns.push(item)
+        else if (currentSection === 'recommendation')
+          result.recommendation = result.recommendation ? `${result.recommendation} ${item}` : item
+        else result.details.push(item)
+      }
+    } else {
+      // 2. Fallback thông minh cho dữ liệu cũ dạng 1 đoạn văn plain text
+      const rawChunks = cleaned
+        .split(/\n+/)
+        .flatMap((line) => {
+          const stripped = line.replace(/^[\s•●▪◦\-*–—]+/, '').trim()
+          if (!stripped) return []
+          if (stripped.length > 120) {
+            return stripped
+              .split(/(?<=[.!?])\s+(?=[A-ZÀ-Ỹ0-9])/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          }
+          return [stripped]
+        })
+
+      if (rawChunks.length > 0) {
+        result.summary = rawChunks[0]
+        const concernRe =
+          /(thiếu|chưa có|chưa đạt|hạn chế|chồng lấn|khoảng trống|vượt trần|vượt ngân sách|yếu|rủi ro|cần kiểm chứng|cần làm rõ|lưu ý|không đạt|tuy nhiên|nhưng)/i
+        const strengthRe =
+          /(phù hợp|đáp ứng|thành thạo|nổi bật|mạnh|tốt|kinh nghiệm|đạt|khớp|sát với|chứng chỉ|vững|xuất sắc)/i
+        const recRe = /(khuyến nghị|đề xuất|nên mời|phỏng vấn|cân nhắc)/i
+
+        for (const item of rawChunks.slice(1)) {
+          if (recRe.test(item) && !result.recommendation) {
+            result.recommendation = item
+          } else if (concernRe.test(item)) {
+            result.concerns.push(item)
+          } else if (strengthRe.test(item)) {
+            result.strengths.push(item)
+          } else {
+            result.details.push(item)
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Bổ sung bullet định lượng từ scoreBreakdown nếu dữ liệu cũ chỉ có 1-2 câu quá sơ sài
+  if (detail) {
+    if (result.strengths.length === 0) {
+      if (detail.scoreBreakdown.matchedMandatorySkills.length > 0) {
+        result.strengths.push(
+          `Đáp ứng ${detail.scoreBreakdown.matchedMandatorySkills.length} kỹ năng bắt buộc: ${detail.scoreBreakdown.matchedMandatorySkills.slice(0, 6).join(', ')}.`,
+        )
+      }
+      if (detail.parsedCv.totalExperienceYears > 0 || detail.parsedCv.highestEducation) {
+        result.strengths.push(
+          `Kinh nghiệm xác minh: ${detail.parsedCv.totalExperienceYears} năm · Học vấn: ${detail.parsedCv.highestEducation || 'Chưa rõ'}.`,
+        )
+      }
+    }
+    if (result.concerns.length === 0) {
+      if (detail.scoreBreakdown.missingMandatorySkills.length > 0) {
+        result.concerns.push(
+          `Còn thiếu kỹ năng bắt buộc theo JD: ${detail.scoreBreakdown.missingMandatorySkills.join(', ')}.`,
+        )
+      }
+      if (detail.flags.anomalies.length > 0) {
+        result.concerns.push(detail.flags.anomalies[0])
+      }
+    }
+  }
+
+  return result
 }
 
 function ScoreBar({
@@ -68,12 +377,17 @@ function ScoreBar({
   )
 }
 
+export { analyzeEvidenceQuote, buildEvidenceExplanation, parseStructuredRationale }
+
 export default function XaiAnalysisPane({
   detail,
   blindMode = true,
   activeQuote,
   onSelectQuote,
 }: XaiAnalysisPaneProps) {
+  const { user } = useAuth()
+  const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
+
   const origScores = detail.scoreBreakdown.originalAiScores
   const w = detail.scoreBreakdown.weightsUsed
   const wSkill = Math.round((w.skill_weight ?? 0.4) * 100)
@@ -87,19 +401,21 @@ export default function XaiAnalysisPane({
     })
   }
 
-  const normalizedAnonText = (detail.anonymizedText || '').trim().replace(/\s+/g, ' ').toLowerCase()
+  const normalizedAnonText = normalizeWs(detail.anonymizedText || '')
   const unverifiedSet = new Set(detail.scoreBreakdown.unverifiedEvidenceQuotes ?? [])
 
   function isQuoteGrounded(quote: string): boolean {
     if (unverifiedSet.has(quote)) return false
-    const nq = quote.trim().replace(/\s+/g, ' ').toLowerCase()
+    const nq = normalizeWs(quote)
     return nq.length >= 4 && normalizedAnonText.includes(nq)
   }
 
+  const structuredRationale = parseStructuredRationale(detail.aiRationale || '', detail)
+
   return (
     <div className="space-y-5">
-      {/* Pass vòng CV — Tóm tắt chuẩn bị câu hỏi phỏng vấn chuyên sâu */}
-      {detail.hitlStatus === 'final_shortlisted' && (
+      {/* Pass vòng CV — Chỉ hiển thị cho HR Manager / Admin (Checker) */}
+      {canCheck && detail.hitlStatus === 'final_shortlisted' && (
         <div className="space-y-2.5 rounded-lg border border-emerald-300 bg-emerald-50/60 p-4 dark:border-emerald-900 dark:bg-emerald-950/25">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-900 dark:text-emerald-200">
@@ -295,73 +611,112 @@ export default function XaiAnalysisPane({
         )}
       </div>
 
-      {/* Verbatim Evidence Quotes — Click to highlight & jump in Left Pane */}
-      <div className="space-y-2.5 rounded-lg border p-4">
-        <div className="flex items-center justify-between gap-2">
+      {/* Verbatim Evidence Quotes — Explicit Pillar Mapping + Exact CV Location */}
+      <div className="space-y-3 rounded-lg border p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
             <Quote className="size-4 text-primary" /> Bằng chứng trích dẫn từ CV (Evidence Grounding)
           </h3>
           {detail.scoreBreakdown.evidenceQuotes.length > 0 && (
-            <span className="text-[11px] text-muted-foreground">Bấm trích dẫn để highlight bên trái</span>
+            <span className="text-[11px] text-muted-foreground">Bấm trích dẫn để nhảy tới &amp; highlight trên CV</span>
           )}
         </div>
 
         {detail.scoreBreakdown.evidenceQuotes.length > 0 ? (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {detail.scoreBreakdown.evidenceQuotes.map((quote, idx) => {
               const isSelected = activeQuote === quote
-              const grounded = isQuoteGrounded(quote)
+              const meta = analyzeEvidenceQuote(quote, detail, isQuoteGrounded(quote))
               return (
                 <div
                   key={idx}
                   className={cn(
-                    'flex items-start gap-2 rounded-md border-l-2 py-2 pl-3 pr-2 transition-colors',
+                    'rounded-lg border p-3 transition-colors',
                     isSelected
-                      ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
-                      : grounded
-                        ? 'border-amber-500/70 bg-amber-50/50 hover:bg-amber-100/60 dark:bg-amber-950/20 dark:hover:bg-amber-950/40'
-                        : 'border-rose-400/80 bg-rose-50/40 hover:bg-rose-100/50 dark:bg-rose-950/20',
+                      ? 'border-primary bg-primary/5 ring-1 ring-primary/40'
+                      : meta.grounded
+                        ? 'border-border/80 bg-muted/20 hover:bg-muted/40'
+                        : 'border-amber-300/80 bg-amber-50/40 dark:border-amber-900/60 dark:bg-amber-950/20',
                   )}
                 >
-                  <div className="flex-1 space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => onSelectQuote(quote)}
-                      className={cn(
-                        'w-full text-left text-xs italic text-foreground',
-                        isSelected && 'font-medium',
-                      )}
-                    >
-                      "{quote}"
-                    </button>
-                    <div className="flex items-center gap-1.5">
-                      {grounded ? (
+                  {/* Row 1: Chứng minh cho phần nào + Vị trí cụ thể ở đâu trong CV */}
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {meta.pillars.map((pillar) => (
                         <Badge
+                          key={pillar.id}
                           variant="outline"
-                          className="h-4 border-emerald-200 bg-emerald-50/80 px-1.5 text-[10px] font-normal text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                          className={cn('h-5 px-2 text-[10px] font-medium', pillar.badgeClass)}
                         >
-                          <CheckCircle2 className="mr-1 size-2.5" /> Khớp nguyên văn CV
+                          <Target className="mr-1 size-2.5 shrink-0" />
+                          Chứng minh: {pillar.label}
                         </Badge>
-                      ) : (
-                        <Badge
-                          variant="outline"
-                          className="h-4 border-amber-300 bg-amber-50 px-1.5 text-[10px] font-normal text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
-                        >
-                          <AlertTriangle className="mr-1 size-2.5" /> Tóm lược AI · Cần đối chiếu CV
-                        </Badge>
-                      )}
+                      ))}
+                      <Badge
+                        variant="secondary"
+                        className="h-5 gap-1 px-2 text-[10px] font-normal text-muted-foreground"
+                        title="Vị trí trích xuất trong văn bản CV"
+                      >
+                        <MapPin className="size-2.5 shrink-0" />
+                        {meta.location.section}
+                        {meta.location.lineNumber !== null ? ` · Dòng ${meta.location.lineNumber}` : ''}
+                      </Badge>
                     </div>
+
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                      onClick={() => handleCopyQuote(quote)}
+                      title="Sao chép trích dẫn"
+                    >
+                      <Copy className="size-3" />
+                    </Button>
                   </div>
-                  <Button
+
+                  {/* Row 2: Verbatim quote */}
+                  <button
                     type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
-                    onClick={() => handleCopyQuote(quote)}
-                    title="Sao chép trích dẫn"
+                    onClick={() => onSelectQuote(quote)}
+                    className={cn(
+                      'w-full rounded-md border-l-2 border-primary/60 bg-background/80 px-3 py-2 text-left text-xs leading-relaxed text-foreground transition-colors hover:bg-background',
+                      isSelected && 'border-primary font-medium',
+                    )}
                   >
-                    <Copy className="size-3" />
-                  </Button>
+                    &ldquo;{quote}&rdquo;
+                  </button>
+
+                  {/* Row 2b: Giải thích ngắn dẫn chứng này chứng minh cụ thể điều gì & ở đâu */}
+                  <p className="mt-1.5 text-[11px] leading-relaxed text-muted-foreground">
+                    {buildEvidenceExplanation(meta)}
+                  </p>
+
+                  {/* Row 3: Grounding verification + Specific matched skills */}
+                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                    {meta.grounded ? (
+                      <Badge
+                        variant="outline"
+                        className="h-4 border-emerald-200 bg-emerald-50/80 px-1.5 text-[10px] font-normal text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      >
+                        <CheckCircle2 className="mr-1 size-2.5" /> Khớp nguyên văn CV
+                      </Badge>
+                    ) : (
+                      <Badge
+                        variant="outline"
+                        className="h-4 border-amber-300 bg-amber-50 px-1.5 text-[10px] font-normal text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300"
+                      >
+                        <AlertTriangle className="mr-1 size-2.5" /> Tóm lược AI · Cần đối chiếu CV
+                      </Badge>
+                    )}
+
+                    {meta.matchedSkills.length > 0 && (
+                      <span className="text-[10px] text-muted-foreground">
+                        Khớp từ khóa:{' '}
+                        <strong className="font-medium text-foreground">{meta.matchedSkills.join(', ')}</strong>
+                      </span>
+                    )}
+                  </div>
                 </div>
               )
             })}
@@ -371,12 +726,96 @@ export default function XaiAnalysisPane({
         )}
       </div>
 
-      {/* AI Rationale */}
-      <div className="space-y-2 rounded-lg border p-4">
-        <h3 className="text-sm font-semibold">Giải thích của AI (AI Rationale)</h3>
-        <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
-          {detail.aiRationale || 'Chưa có lý giải.'}
-        </p>
+      {/* Structured AI Rationale — Easy to scan instead of a plain text wall */}
+      <div className="space-y-3 rounded-lg border p-4">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+            <Lightbulb className="size-4 text-amber-500" /> Giải thích của AI (AI Rationale)
+          </h3>
+          <span className="text-[11px] text-muted-foreground">
+            Độ tin cậy: {Math.round(detail.confidenceScore * 100)}%
+          </span>
+        </div>
+
+        {structuredRationale.summary ? (
+          <div className="space-y-3">
+            {/* Nhận định tổng quan */}
+            <div className="rounded-md border border-border/80 bg-muted/30 p-3">
+              <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Nhận định tổng quan
+              </div>
+              <p className="text-xs leading-relaxed text-foreground">{structuredRationale.summary}</p>
+            </div>
+
+            {/* Điểm mạnh / Khớp tiêu chí */}
+            {structuredRationale.strengths.length > 0 && (
+              <div className="rounded-md border border-emerald-200/80 bg-emerald-50/40 p-3 dark:border-emerald-900/60 dark:bg-emerald-950/20">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                  <CheckCircle2 className="size-3.5 shrink-0" />
+                  Điểm mạnh &amp; Tiêu chí đáp ứng
+                </div>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-emerald-950/90 dark:text-emerald-100/90">
+                  {structuredRationale.strengths.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-emerald-500" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Điểm cần lưu ý / Khoảng trống */}
+            {structuredRationale.concerns.length > 0 && (
+              <div className="rounded-md border border-amber-200/80 bg-amber-50/40 p-3 dark:border-amber-900/60 dark:bg-amber-950/20">
+                <div className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="size-3.5 shrink-0" />
+                  Điểm cần lưu ý &amp; Khoảng trống
+                </div>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-amber-950/90 dark:text-amber-100/90">
+                  {structuredRationale.concerns.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-amber-500" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {/* Khuyến nghị hành động */}
+            {structuredRationale.recommendation && (
+              <div className="rounded-md border border-sky-200/80 bg-sky-50/40 p-3 dark:border-sky-900/60 dark:bg-sky-950/20">
+                <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold text-sky-800 dark:text-sky-300">
+                  <Sparkles className="size-3.5 shrink-0" />
+                  Khuyến nghị thẩm định
+                </div>
+                <p className="text-xs leading-relaxed text-sky-950/90 dark:text-sky-100/90">
+                  {structuredRationale.recommendation}
+                </p>
+              </div>
+            )}
+
+            {/* Ý phân tích bổ sung */}
+            {structuredRationale.details.length > 0 && (
+              <div className="space-y-1.5 px-1">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Chi tiết đánh giá
+                </div>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-muted-foreground">
+                  {structuredRationale.details.map((item, idx) => (
+                    <li key={idx} className="flex items-start gap-2">
+                      <span className="mt-1.5 size-1.5 shrink-0 rounded-full bg-muted-foreground/60" />
+                      <span>{item}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground">Chưa có lý giải.</p>
+        )}
       </div>
 
       {/* Skills Alignment */}
@@ -434,8 +873,8 @@ export default function XaiAnalysisPane({
         </div>
       </div>
 
-      {/* Candidate PII (Unlocked ONLY when FINAL_SHORTLISTED and Ẩn danh is turned off) */}
-      {detail.hitlStatus === 'final_shortlisted' && !blindMode && detail.candidatePii ? (
+      {/* Candidate PII (Unlocked ONLY for HR Manager / Admin when FINAL_SHORTLISTED and Ẩn danh is turned off) */}
+      {canCheck && detail.hitlStatus === 'final_shortlisted' && !blindMode && detail.candidatePii ? (
         <div className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/40 p-4 dark:border-emerald-900 dark:bg-emerald-950/20">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold text-emerald-800 dark:text-emerald-300">
             <UserCheck className="size-4" /> Thông tin định danh (Đã mở khoá sau khi HR duyệt Shortlist)
@@ -468,8 +907,8 @@ export default function XaiAnalysisPane({
           <div className="flex items-center gap-2 text-muted-foreground">
             <Lock className="size-4 shrink-0" />
             <span>
-              Chế độ Ẩn danh: Thông tin định danh (PII) và bản gốc PDF chỉ hiển thị sau khi HR Manager duyệt qua{' '}
-              <strong className="text-foreground">Shortlist</strong> và cho phép mở PII.
+              Chế độ Ẩn danh: Thông tin định danh (PII) và bản gốc PDF chỉ hiển thị cho HR Manager sau khi duyệt qua{' '}
+              <strong className="text-foreground">Shortlist</strong>.
             </span>
           </div>
         </div>

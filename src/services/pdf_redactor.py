@@ -7,9 +7,11 @@ liên kết cá nhân, metadata tác giả và ảnh chân dung ở trang 1) b�
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import unicodedata
+from pathlib import Path
 from typing import Any
 
 import fitz
@@ -38,6 +40,20 @@ _PII_LINK_URI_RE = re.compile(
     re.I,
 )
 _REDACT_FILL = (0.09, 0.11, 0.14)  # Opaque dark slate
+
+# Guardrails chống OOM / Resource Exhaustion trong môi trường container
+MAX_REDACTION_PDF_BYTES = 15 * 1024 * 1024  # 15 MB
+MAX_REDACTION_PAGES = 30
+MAX_CONCURRENT_PDF_REDACTIONS = 2
+_REDACTION_SEMAPHORE: asyncio.Semaphore | None = None
+
+
+def get_redaction_semaphore() -> asyncio.Semaphore:
+    """Giới hạn số tác vụ redact PDF chạy đồng thời để tránh đột biến RAM (OOM)."""
+    global _REDACTION_SEMAPHORE
+    if _REDACTION_SEMAPHORE is None:
+        _REDACTION_SEMAPHORE = asyncio.Semaphore(MAX_CONCURRENT_PDF_REDACTIONS)
+    return _REDACTION_SEMAPHORE
 
 
 def _collect_name_search_terms(full_name: str | None) -> tuple[list[str], bool]:
@@ -167,12 +183,24 @@ def redact_pdf_pii(
 ) -> bytes:
     """Tạo bản sao PDF đã xóa vĩnh viễn toàn bộ PII & avatar trên RAM bằng PyMuPDF.
 
+    - Kiểm soát dung lượng (`MAX_REDACTION_PDF_BYTES`) và số trang (`MAX_REDACTION_PAGES`) chống OOM.
     - Dùng `page.add_redact_annot(...)` + `page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)`
       để phá hủy hẳn text stream & pixel ảnh bên dưới (không thể bôi đen copy/paste).
+    - Dùng `garbage=2, deflate=True` (tránh đỉnh RAM cao của `garbage=4` full-stream dedup)
+      và giải phóng bộ nhớ cache C của MuPDF (`store_shrink(100)`) ngay sau khi đóng file.
     - Xóa toàn bộ PDF metadata (`author`, `title`, `subject`, `keywords`) tránh rò rỉ tên tác giả.
     """
+    if len(pdf_bytes) > MAX_REDACTION_PDF_BYTES:
+        raise ValueError(
+            f"PDF vượt quá giới hạn dung lượng che PII ({MAX_REDACTION_PDF_BYTES // (1024 * 1024)} MB)."
+        )
+
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
+        if doc.page_count > MAX_REDACTION_PAGES:
+            raise ValueError(
+                f"PDF có quá nhiều trang ({doc.page_count} > {MAX_REDACTION_PAGES}) để che PII trực tiếp."
+            )
         name_terms, is_ambiguous_single = _collect_name_search_terms(pii.full_name)
         explicit_terms: list[str] = []
         if pii.email and not pii.email.endswith("@anonymous.local"):
@@ -240,9 +268,88 @@ def redact_pdf_pii(
                 "producer": "",
             }
         )
-        return doc.tobytes(garbage=4, deflate=True)
+        # garbage=2 xóa các object PII không còn tham chiếu mà không chạy full-stream dedup (garbage=4) tốn RAM
+        return doc.tobytes(garbage=2, deflate=True, clean=False)
     finally:
         doc.close()
+        try:
+            fitz.TOOLS.store_shrink(100)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+_FONT_PATH = Path(__file__).resolve().parents[1] / "assets" / "fonts" / "NotoSans-Regular.ttf"
+
+
+def render_anonymized_text_to_pdf(
+    anonymized_text: str,
+    *,
+    masked_code: str = "CAND",
+) -> bytes:
+    """Sinh file PDF ẩn danh sạch từ `anonymized_text` cho các CV không phải PDF (DOCX/TXT/Ảnh)
+    hoặc làm fallback an toàn khi file PDF gốc quá lớn/lỗi cấu trúc.
+    """
+    doc = fitz.open()
+    try:
+        font_file = str(_FONT_PATH) if _FONT_PATH.is_file() else None
+        font_name = "notosans" if font_file else "helv"
+        margin = 44.0
+        page_w, page_h = 595.0, 842.0
+        line_h = 15.0
+        max_chars = 88
+
+        text_body = (anonymized_text or "").strip() or "Không có nội dung văn bản ẩn danh."
+        wrapped_lines: list[str] = []
+        for raw_line in text_body.splitlines():
+            line = raw_line.rstrip()
+            if not line:
+                wrapped_lines.append("")
+                continue
+            while len(line) > max_chars:
+                split_at = line.rfind(" ", 0, max_chars)
+                if split_at <= 20:
+                    split_at = max_chars
+                wrapped_lines.append(line[:split_at].rstrip())
+                line = line[split_at:].lstrip()
+            wrapped_lines.append(line)
+
+        header_title = f"BLIND REVIEW — ANONYMIZED CV ({masked_code})"
+        y = margin
+        page = doc.new_page(width=page_w, height=page_h)
+        if font_file:
+            page.insert_font(fontname=font_name, fontfile=font_file)
+        page.insert_text((margin, y + 12), header_title, fontname=font_name, fontsize=12, color=(0.06, 0.45, 0.32))
+        y += 28.0
+
+        for line in wrapped_lines[: max(1, MAX_REDACTION_PAGES * 48)]:
+            if y > page_h - margin:
+                if doc.page_count >= MAX_REDACTION_PAGES:
+                    break
+                page = doc.new_page(width=page_w, height=page_h)
+                if font_file:
+                    page.insert_font(fontname=font_name, fontfile=font_file)
+                y = margin
+            if line:
+                page.insert_text((margin, y + 10), line, fontname=font_name, fontsize=9.5, color=(0.12, 0.14, 0.18))
+            y += line_h
+
+        doc.set_metadata(
+            {
+                "title": f"Anonymized CV ({masked_code})",
+                "author": "",
+                "subject": "Blind Review Redacted Document",
+                "keywords": "",
+                "creator": "ScreeningAI Redactor",
+                "producer": "",
+            }
+        )
+        return doc.tobytes(garbage=2, deflate=True, clean=False)
+    finally:
+        doc.close()
+        try:
+            fitz.TOOLS.store_shrink(100)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def extract_redacted_s3_key(parsed_data: dict[str, Any] | None) -> str | None:

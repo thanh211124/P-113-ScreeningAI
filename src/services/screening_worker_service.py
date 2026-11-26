@@ -28,7 +28,7 @@ from src.models.screening import Screening
 from src.models.user import User
 from src.services.cv_parser import CVParseError, MatchedAttachment, parse_cv_bundle
 from src.services.hitl_service import HITLStatus, ProposeAction, apply_propose_review
-from src.services.pdf_redactor import redact_pdf_pii
+from src.services.pdf_redactor import get_redaction_semaphore, redact_pdf_pii
 from src.services.pii_vault import protect_candidate, protect_resume, vault_mode
 from src.services.screening_service import evaluate_candidate
 from src.services.shortlist_service import rerank_campaign_screenings
@@ -240,12 +240,13 @@ async def process_one_extraction_item(
         redacted_pdf_bytes: bytes | None = None
         if is_pdf_resume:
             try:
-                redacted_pdf_bytes = await asyncio.to_thread(
-                    redact_pdf_pii,
-                    primary_bytes,
-                    parsed_cv.pii,
-                    masked_code=parsed_cv.masked_code,
-                )
+                async with get_redaction_semaphore():
+                    redacted_pdf_bytes = await asyncio.to_thread(
+                        redact_pdf_pii,
+                        primary_bytes,
+                        parsed_cv.pii,
+                        masked_code=parsed_cv.masked_code,
+                    )
             except Exception as redact_exc:  # noqa: BLE001 — không làm hỏng cả batch nếu PDF dị biệt
                 logger.warning("PDF PII redaction skipped for '%s': %s", filename, redact_exc)
 

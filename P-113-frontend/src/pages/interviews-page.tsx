@@ -1,18 +1,39 @@
 import { Link, useSearchParams } from 'react-router'
-import { BriefcaseBusiness, MessageSquareText } from 'lucide-react'
+import { BriefcaseBusiness, Lock, MessageSquareText } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import EmptyState from '@/components/empty-state'
 import ErrorState from '@/components/error-state'
 import InterviewWorkspace from '@/features/interviews/interview-workspace'
 import { getErrorMessage } from '@/api/api-error'
+import { isAdmin, isHRManager } from '@/constants/roles'
 import { ROUTES } from '@/constants/routes'
+import { useAuth } from '@/hooks/use-auth'
 import { useCampaigns } from '@/hooks/use-campaigns'
 import { useInterviewCandidates } from '@/hooks/use-interviews'
 
 export default function InterviewsPage() {
+  const { user } = useAuth()
+  const canAccessInterviews = isHRManager(user?.role) || isAdmin(user?.role)
   const [params, setParams] = useSearchParams()
   const campaigns = useCampaigns({ page: 1, size: 100 })
+
+  if (!canAccessInterviews) {
+    return (
+      <div className="mx-auto max-w-xl py-12">
+        <EmptyState
+          icon={<Lock className="size-6 text-amber-600" />}
+          title="Chức năng chỉ dành cho HR Manager"
+          description="Vai trò Recruiter chỉ thực hiện sàng lọc CV ẩn danh và đề xuất ứng viên vào Shortlist. Vòng chốt Shortlist và Chuẩn bị phỏng vấn thuộc quyền HR Manager / Admin."
+        />
+        <div className="mt-4 flex justify-center">
+          <Button asChild>
+            <Link to={ROUTES.screening}>Quay về Sàng lọc CV</Link>
+          </Button>
+        </div>
+      </div>
+    )
+  }
   const requestedCampaign = params.get('campaignId') ?? ''
   const campaignId = campaigns.data?.items.some((c) => c.id === requestedCampaign) ? requestedCampaign : campaigns.data?.items[0]?.id ?? ''
   const rawPage = Number(params.get('page') ?? 1)

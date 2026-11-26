@@ -612,14 +612,8 @@ async def apply_override_decision(
             "Hồ sơ này không có đề xuất sửa điểm nào đang chờ duyệt.",
         )
 
-    # Separation of Duties (Checker != Maker)
-    requester_id = ov.get("requested_by_id")
-    if requester_id and str(checker.id) == str(requester_id):
-        raise HITLError(
-            403,
-            "SELF_APPROVAL_FORBIDDEN",
-            "Nguyên tắc phân tách nhiệm vụ (Maker-Checker): Người gửi đề xuất sửa điểm không được tự phê duyệt hoặc bác bỏ đề xuất của chính mình.",
-        )
+    # HR Manager & Admin có quyền thực hiện cả vai trò Maker (đề xuất) và Checker (phê duyệt).
+    # Recruiter đã bị chặn bởi `is_checker(checker)` ở trên.
 
     cleaned_notes = (notes or "").strip()
     if decision == OverrideDecision.REJECT and len(cleaned_notes) < 5:
@@ -786,18 +780,7 @@ async def apply_final_gate_decision(
         )
 
     flags = _safe_dict(screening.flags)
-    proposal = flags.get("proposal") if isinstance(flags.get("proposal"), dict) else None
-    if (
-        proposal
-        and proposal.get("proposed_by_id") == str(checker.id)
-        and not proposal.get("is_auto")
-        and user_role_str(checker) != UserRole.ADMIN.value
-    ):
-        raise HITLError(
-            403,
-            "SELF_APPROVAL_FORBIDDEN",
-            "Nguyên tắc phân tách nhiệm vụ (Maker-Checker): Người sơ duyệt (Maker) không được tự chốt phê duyệt cuối (Checker) trên cùng một hồ sơ.",
-        )
+    # HR Manager & Admin có thể tự chốt phê duyệt cuối cùng kể cả trên hồ sơ do chính mình đề xuất.
 
     cleaned_reason = (reason or "").strip()
     if decision in (FinalGateDecision.FINAL_REJECTED, FinalGateDecision.RETURN_TO_PENDING) and len(cleaned_reason) < 5:
