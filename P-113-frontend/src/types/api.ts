@@ -333,8 +333,28 @@ export interface CVParsedSummary {
   workTimeline: WorkInterval[]
 }
 
+export interface RAGReference {
+  slug: string
+  title: string
+  roleFamily: string
+  level: string
+  domain: string
+  similarity: number
+  retrievalMode: string
+  mandatorySkills: string[]
+  rubricNotes: string
+}
+
+export interface AgentTraceStep {
+  node: string
+  status: string
+  detail: string
+  durationMs: number
+}
+
 export interface ScoreBreakdown {
   evaluationEngine: string
+  orchestrator?: string | null
   skillScore: number
   experienceScore: number
   educationScore: number
@@ -350,6 +370,10 @@ export interface ScoreBreakdown {
   evidenceQuotes: string[]
   verifiedEvidenceQuotes?: string[]
   unverifiedEvidenceQuotes?: string[]
+  prunedEvidenceCount?: number
+  xaiWarnings?: string[]
+  ragReferences?: RAGReference[]
+  agentTrace?: AgentTraceStep[]
   scoreOverridden?: boolean
   originalAiScores?: PillarScores | null
 }
