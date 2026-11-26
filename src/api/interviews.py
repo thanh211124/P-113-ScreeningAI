@@ -37,7 +37,7 @@ from src.services.compensation_calculator import calculate_compensation, policy_
 from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_version, user_role_str
 from src.services.interview_context import build_interview_context, context_hash, validate_grounding
 from src.services.interview_errors import InterviewError
-from src.services.interview_export import export_markdown, render_pdf
+from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
 from src.services.interview_jobs import on_final_decision
 from src.services.interview_repository import (
     activate_revision,
@@ -258,7 +258,13 @@ async def export_interview(campaign_id: uuid.UUID, screening_id: uuid.UUID, payl
     if revision is None or revision.approval_version != get_hitl_version(screening) or revision.input_hash != context_hash(build_interview_context(screening, campaign)):
         raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Chưa có kế hoạch hợp lệ cho lần duyệt này.")
     contact = None
-    if payload.include_pii:
+    candidate_label = screening.candidate.masked_code
+    if payload.questions_only:
+        contact, _ = await access_contact(db, screening, user, "interview_export", "export_questions_pdf", fields=("full_name",))
+        candidate_label = str(contact.get("full_name") or "").strip()
+        if not candidate_label or candidate_label == screening.candidate.masked_code:
+            raise InterviewError(409, "INTERVIEW_CANDIDATE_NAME_UNAVAILABLE", "Chưa có tên thật của ứng viên để xuất PDF.")
+    elif payload.include_pii:
         contact, _ = await access_contact(db, screening, user, "interview_export", "export")
     calculation = None
     if payload.calculation_id:
@@ -266,15 +272,17 @@ async def export_interview(campaign_id: uuid.UUID, screening_id: uuid.UUID, payl
         if saved is None or saved.screening_id != screening.id:
             raise InterviewError(404, "INTERVIEW_RESOURCE_NOT_FOUND", "Không tìm thấy bản tính của hồ sơ.")
         calculation = saved.payload
-    document = export_markdown(screening.candidate.masked_code, campaign.title, revision.payload,
+    document = export_markdown(candidate_label, campaign.title, revision.payload,
                                state.edit_version, contact=contact, calculation=calculation,
                                questions_only=payload.questions_only)
     content = render_pdf(document) if payload.format == "pdf" else document.encode("utf-8")
+    disposition = question_pdf_disposition(candidate_label) if payload.questions_only else (
+        f'attachment; filename="interview_{screening.candidate.masked_code}_v{state.edit_version}.{payload.format}"'
+    )
     audit_event(db, user.id, screening.id, "INTERVIEW_EXPORTED", {"format": payload.format, "version": state.edit_version,
-                                                                "includePii": payload.include_pii,
+                                                                "includePii": payload.include_pii or payload.questions_only,
+                                                                "piiFields": ["full_name"] if payload.questions_only else None,
                                                                 "questionsOnly": payload.questions_only})
     await db.commit()
-    prefix = "interview_questions" if payload.questions_only else "interview"
-    name = f"{prefix}_{screening.candidate.masked_code}_v{state.edit_version}.{payload.format}"
     return Response(content, media_type="application/pdf" if payload.format == "pdf" else "text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+                    headers={"Content-Disposition": disposition, "Cache-Control": "no-store"})

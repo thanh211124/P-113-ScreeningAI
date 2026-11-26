@@ -110,7 +110,7 @@ Có PII: includePii=true và reason=interview_export.
 Headers: Content-Type application/pdf hoặc text/markdown; charset=utf-8; Content-Disposition attachment filename="interview_CAND-XXXX_v3.pdf"; Cache-Control no-store.
 Chỉ export active version đã lưu. Client gửi version cũ → 409; không âm thầm lấy version mới. calculationId từ screening khác → 404.
 Các export hội đồng không phát link public; file có contact ghi access audit trước khi trả bytes.
-Nút header `Xuất PDF câu hỏi` gửi `{"format":"pdf","expectedVersion":3,"questionsOnly":true}`. File trả về có tên `interview_questions_CAND-XXXX_v3.pdf`; chỉ dùng active revision, không lấy draft chưa activate. Audit `INTERVIEW_EXPORTED` có metadata `questionsOnly=true`.
+Nút header `Xuất PDF câu hỏi` gửi `{"format":"pdf","expectedVersion":3,"questionsOnly":true}`. File trả về dùng tên thật của ứng viên (UTF-8 `filename*`, ví dụ `Nguyễn Văn A.pdf`), và mục Ứng viên trong PDF cũng ghi tên thật. Server chỉ mở `full_name`, ghi audit `PII_DE_ANONYMIZED`; không xuất email/số điện thoại. Chỉ dùng active revision, không lấy draft chưa activate. Audit `INTERVIEW_EXPORTED` có metadata `questionsOnly=true` và `piiFields=["full_name"]`.
 
 ## 4. State machine
 

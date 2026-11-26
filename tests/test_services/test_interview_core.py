@@ -11,7 +11,7 @@ from src.schemas.interview import CompensationInput, ExportRequest, PlanContent
 from src.services.compensation_calculator import calculate_compensation, policy_for, progressive_tax
 from src.services.interview_context import build_interview_context, validate_grounding
 from src.services.interview_errors import InterviewError
-from src.services.interview_export import export_markdown, render_pdf
+from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
 from src.services.interview_jobs import generation_error_code
 from src.services.pii_vault import decrypt_payload, encrypt_payload
 
@@ -198,6 +198,20 @@ def test_questions_pdf_rejects_pii_and_compensation_options():
         ExportRequest.model_validate({**request, "includePii": True, "reason": "interview_export"})
     with pytest.raises(ValueError):
         ExportRequest.model_validate({**request, "calculationId": "11111111-1111-1111-1111-111111111111"})
+
+
+def test_questions_pdf_uses_real_candidate_name_and_safe_utf8_filename():
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python",
+               "missingSkills": ["SQL"], "warnings": []}
+    payload = make_plan(context).model_dump(mode="json", by_alias=True)
+    document = export_markdown("Nguyễn Văn A", "Data Engineer", payload, 2, questions_only=True)
+    assert "**Ứng viên:** Nguyễn Văn A" in document
+    assert "CAND-" not in document
+    assert "Thông tin liên hệ" not in document
+    disposition = question_pdf_disposition("Nguyễn/Văn A")
+    assert 'filename="Nguyen Van A.pdf"' in disposition
+    assert "filename*=UTF-8''Nguy%E1%BB%85n%20V%C4%83n%20A.pdf" in disposition
+    assert "\r" not in disposition and "\n" not in disposition
 
 
 def test_payment_required_has_actionable_job_code():

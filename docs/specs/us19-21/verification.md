@@ -6,7 +6,7 @@ Kết quả test dưới đây được ghi từ lần chạy 22/11, chưa phả
 
 Ngày 26/11: sau thay đổi planner v2, `tests/test_services/test_interview_core.py` chạy 17 pass; Ruff cho file code/test vừa sửa đạt. Test mới kiểm tra `mandatorySkills`/`priorityGaps`, nguồn JD kết hợp, số câu hỏi trọng tâm và câu kiểm chứng gap phải nhắm đúng kỹ năng, trích JD. Chưa đo chất lượng phân biệt ứng viên bằng LLM thật hoặc bộ CV/JD đại diện.
 
-Chức năng PDF câu hỏi: test tập trung chạy 19 pass, gồm kiểm tra nội dung chỉ câu hỏi, PDF bytes và request từ chối PII/calculation trong chế độ này. Ruff backend, lint các file frontend được sửa và `npm run build` đạt. PDF mẫu một trang đã render/xem: tiếng Việt rõ, không cắt chữ. Nút nằm cạnh nút sinh bản nháp; bản đã lưu mới được xuất, trạng thái nguồn đổi/chưa có plan bị chặn. `npm run lint` toàn frontend còn 3 lỗi có sẵn tại export helper trong `xai-analysis-pane.tsx`, ngoài phạm vi thay đổi PDF.
+Chức năng PDF câu hỏi: test tập trung mới nhất chạy 21 pass, 6 API test skip vì chưa cấu hình PostgreSQL test riêng. Test kiểm tra nội dung câu hỏi với tên thật, filename UTF-8 và từ chối contact/calculation tùy chọn trong chế độ này; API test vault/audit đã viết nhưng bị skip cùng nhóm API. Ruff backend, lint file frontend được sửa và `npm run build` đạt. PDF mẫu một trang đã render/xem: tên và tiếng Việt rõ, không cắt chữ. Nút nằm cạnh nút sinh bản nháp; bản đã lưu mới được xuất, trạng thái nguồn đổi/chưa có plan bị chặn. `npm run lint` toàn frontend còn 3 lỗi có sẵn tại export helper trong `xai-analysis-pane.tsx`, ngoài phạm vi thay đổi PDF.
 
 ## Kết quả đã chạy — 22/11/2026
 

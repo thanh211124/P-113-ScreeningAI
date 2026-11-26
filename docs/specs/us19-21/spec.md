@@ -90,7 +90,7 @@ Tài liệu này mô tả hành vi của code ở nhánh `minhdev` từ commit `
 - **FR-2112:** Mặc định không contact/lương; includePii=true phải có reason và audit. Server đọc vault; calculationId phải đúng screening; không dùng PII/tiền client gửi làm nội dung tin cậy.
 - **FR-2113:** PDF dùng font tiếng Việt, Markdown escape nội dung; filename hiện là `interview_{maskedCode}_v{activeVersion}.{format}` theo edit version, không dùng revision number.
 - **FR-2114:** MIME/disposition đúng, no-store, audit INTERVIEW_EXPORTED; thêm PII_UNMASK khi có contact; không public link.
-- **FR-2115:** Trong header workspace của từng ứng viên, nút `Xuất PDF câu hỏi` nằm cạnh nút sinh lại bản nháp. Nút chỉ hoạt động khi có active plan hợp lệ; PDF riêng chỉ gồm mã ứng viên, vị trí, phiên bản, câu hỏi, trọng tâm, căn cứ, rubric và dòng ghi chép. Không kèm contact, agenda, notes chung hoặc bản tính đãi ngộ. Bản nháp sinh lại chưa activate không được xuất qua nút này.
+- **FR-2115:** Trong header workspace của từng ứng viên, nút `Xuất PDF câu hỏi` nằm cạnh nút sinh lại bản nháp. Nút chỉ hoạt động khi có active plan hợp lệ; PDF riêng ghi tên thật của ứng viên ở đầu và dùng tên đó làm tên file, cùng vị trí, phiên bản, câu hỏi, trọng tâm, căn cứ, rubric và dòng ghi chép. Server chỉ mở trường họ tên từ vault và ghi audit PII; không kèm email, số điện thoại, agenda, notes chung hoặc bản tính đãi ngộ. Bản nháp sinh lại chưa activate không được xuất qua nút này.
 
 ### Nghiệm thu
 
