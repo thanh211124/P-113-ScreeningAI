@@ -1723,11 +1723,8 @@ async def _ensure_redacted_pdf_key(
         return existing.strip()
 
     lock_key = (record.resume.id, cache_field)
-    lock_entry = _REDACTION_LOCKS.get(lock_key)
-    if lock_entry is None:
-        lock_entry = _RefCountedLock(lock=asyncio.Lock(), refs=0)
-        _REDACTION_LOCKS[lock_key] = lock_entry
-    # Tăng refs đồng bộ trước mọi điểm await -> đảm bảo không bao giờ bị pop khi vẫn còn coroutine đang chờ
+    # Dùng setdefault nguyên tử (atomic ở mức CPython dict) + tăng refs đồng bộ trước mọi điểm await
+    lock_entry = _REDACTION_LOCKS.setdefault(lock_key, _RefCountedLock(lock=asyncio.Lock(), refs=0))
     lock_entry.refs += 1
     try:
         async with lock_entry.lock:
