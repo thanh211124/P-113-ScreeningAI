@@ -22,6 +22,7 @@ RUN useradd --uid 10001 --create-home appuser \
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=appuser:appuser src/ ./src/
 COPY --chown=appuser:appuser prompts/ ./prompts/
+COPY --chown=appuser:appuser data/ ./data/
 COPY --chown=appuser:appuser alembic/ ./alembic/
 COPY --chown=appuser:appuser migrations/ ./migrations/
 COPY --chown=appuser:appuser alembic.ini ./

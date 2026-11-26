@@ -313,6 +313,9 @@ def render_anonymized_text_to_pdf(
                 line = line[split_at:].lstrip()
             wrapped_lines.append(line)
 
+        while wrapped_lines and not wrapped_lines[-1]:
+            wrapped_lines.pop()
+
         header_title = f"BLIND REVIEW — ANONYMIZED CV ({masked_code})"
         y = margin
         page = doc.new_page(width=page_w, height=page_h)
@@ -321,8 +324,11 @@ def render_anonymized_text_to_pdf(
         page.insert_text((margin, y + 12), header_title, fontname=font_name, fontsize=12, color=(0.06, 0.45, 0.32))
         y += 28.0
 
-        for line in wrapped_lines[: max(1, MAX_REDACTION_PAGES * 48)]:
-            if y > page_h - margin:
+        max_lines = max(1, MAX_REDACTION_PAGES * 48)
+        for line in wrapped_lines[:max_lines]:
+            if y + line_h > page_h - margin:
+                if not line:
+                    continue
                 if doc.page_count >= MAX_REDACTION_PAGES:
                     break
                 page = doc.new_page(width=page_w, height=page_h)

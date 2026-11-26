@@ -177,7 +177,10 @@ export default function CampaignScreeningTab({
     singleRow?: ScreeningSummary
   } | null>(null)
   const [quickApproveRow, setQuickApproveRow] = useState<ScreeningSummary | null>(null)
-  const [bulkFinalDecision, setBulkFinalDecision] = useState<FinalGateDecision | null>(null)
+  const [finalModal, setFinalModal] = useState<{
+    decision: FinalGateDecision
+    singleRow?: ScreeningSummary
+  } | null>(null)
 
   const debouncedSearch = useDebounce(search, 300)
   const archived = campaign.status === 'archived'
@@ -403,22 +406,43 @@ export default function CampaignScreeningTab({
   }
 
   function handleSubmitBulkFinal(values: FinalDecisionFormInput) {
+    const targetStage: PipelineStage =
+      values.decision === 'FINAL_SHORTLISTED'
+        ? 'shortlist'
+        : values.decision === 'FINAL_REJECTED'
+          ? 'rejected'
+          : 'review'
+    const targetLabel =
+      targetStage === 'shortlist'
+        ? 'Shortlist đã chốt'
+        : targetStage === 'rejected'
+          ? 'Đã loại'
+          : 'Cần sàng lọc'
+
+    if (finalModal?.singleRow) {
+      const target = finalModal.singleRow
+      singleFinalMutation.mutate(
+        { screeningId: target.id, input: { decision: values.decision, reason: values.reason || undefined } },
+        {
+          onSuccess: () => {
+            toast.success(`Đã cập nhật ${target.maskedCode} → ${targetLabel}.`, {
+              action:
+                stage !== targetStage
+                  ? { label: `Xem ${targetLabel}`, onClick: () => switchStage(targetStage) }
+                  : undefined,
+            })
+            setFinalModal(null)
+          },
+          onError: (err) => toast.error(getErrorMessage(err, 'Không thể chốt phê duyệt.')),
+        },
+      )
+      return
+    }
+
     bulkFinalMutation.mutate(
       { screeningIds: selectedIds, decision: values.decision, reason: values.reason || undefined },
       {
         onSuccess: (res) => {
-          const targetStage: PipelineStage =
-            values.decision === 'FINAL_SHORTLISTED'
-              ? 'shortlist'
-              : values.decision === 'FINAL_REJECTED'
-                ? 'rejected'
-                : 'review'
-          const targetLabel =
-            targetStage === 'shortlist'
-              ? 'Shortlist đã chốt'
-              : targetStage === 'rejected'
-                ? 'Đã loại'
-                : 'Cần sàng lọc'
           const failedDetails = res.results
             .filter((r) => r.status === 'failed')
             .slice(0, 2)
@@ -436,7 +460,7 @@ export default function CampaignScreeningTab({
             },
           )
           setSelectedIds([])
-          setBulkFinalDecision(null)
+          setFinalModal(null)
         },
         onError: (err) => toast.error(getErrorMessage(err, 'Không thể chốt phê duyệt hàng loạt.')),
       },
@@ -1058,7 +1082,7 @@ export default function CampaignScreeningTab({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {(stage === 'review' || (stage === 'approval' && !canCheck)) && (
+              {!canCheck && (stage === 'review' || stage === 'approval') && (
                 <>
                   <Button
                     type="button"
@@ -1087,7 +1111,7 @@ export default function CampaignScreeningTab({
                     type="button"
                     size="sm"
                     className="h-8 bg-emerald-600 text-xs text-primary-foreground hover:bg-emerald-700"
-                    onClick={() => setBulkFinalDecision('FINAL_SHORTLISTED')}
+                    onClick={() => setFinalModal({ decision: 'FINAL_SHORTLISTED' })}
                   >
                     <CheckCircle2 className="mr-1.5 size-3.5" /> Chốt Shortlist
                   </Button>
@@ -1096,7 +1120,7 @@ export default function CampaignScreeningTab({
                     size="sm"
                     variant="destructive"
                     className="h-8 text-xs"
-                    onClick={() => setBulkFinalDecision('FINAL_REJECTED')}
+                    onClick={() => setFinalModal({ decision: 'FINAL_REJECTED' })}
                   >
                     <XCircle className="mr-1.5 size-3.5" /> Chốt Loại
                   </Button>
@@ -1109,7 +1133,7 @@ export default function CampaignScreeningTab({
                   size="sm"
                   variant="secondary"
                   className="h-8 text-xs"
-                  onClick={() => setBulkFinalDecision('RETURN_TO_PENDING')}
+                  onClick={() => setFinalModal({ decision: 'RETURN_TO_PENDING' })}
                 >
                   <RotateCcw className="mr-1.5 size-3.5" /> Trả lại sơ duyệt
                 </Button>
@@ -1511,15 +1535,38 @@ export default function CampaignScreeningTab({
                                 <Eye className="mr-1 size-3.5" /> XAI
                               </Button>
                               {!archived && (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-8 border-sky-200 px-2.5 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-900 dark:text-sky-300 dark:hover:bg-sky-950/40"
-                                  onClick={() => setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })}
-                                >
-                                  <Send className="mr-1 size-3" /> Đề xuất SL
-                                </Button>
+                                canCheck ? (
+                                  row.hasPendingOverride ? (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-8 border-violet-300 px-2.5 text-xs text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300"
+                                      onClick={() => openViewer(row.id, 'hitl')}
+                                    >
+                                      <SlidersHorizontal className="mr-1 size-3.5" /> Duyệt điểm
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      className="h-8 bg-emerald-600 px-2.5 text-xs text-primary-foreground hover:bg-emerald-700"
+                                      onClick={() => setQuickApproveRow(row)}
+                                    >
+                                      <CheckCircle2 className="mr-1 size-3.5" /> Chốt SL
+                                    </Button>
+                                  )
+                                ) : (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-8 border-sky-200 px-2.5 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-900 dark:text-sky-300 dark:hover:bg-sky-950/40"
+                                    onClick={() => setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })}
+                                  >
+                                    <Send className="mr-1 size-3" /> Đề xuất SL
+                                  </Button>
+                                )
                               )}
                             </>
                           )}
@@ -1598,7 +1645,7 @@ export default function CampaignScreeningTab({
                                 <Eye className="size-4" /> Đối chiếu CV & XAI
                               </DropdownMenuItem>
 
-                              {!archived && (stage === 'review' || stage === 'approval') && (
+                              {!canCheck && !archived && (stage === 'review' || stage === 'approval') && (
                                 <>
                                   {stage === 'approval' && (
                                     <DropdownMenuItem
@@ -1621,6 +1668,20 @@ export default function CampaignScreeningTab({
                               {canCheck && !archived && (
                                 <>
                                   <DropdownMenuSeparator />
+                                  {(stage === 'review' || stage === 'approval') && (
+                                    <>
+                                      {!row.hasPendingOverride && (
+                                        <DropdownMenuItem onClick={() => setQuickApproveRow(row)}>
+                                          <CheckCircle2 className="size-4 text-emerald-600" /> Chốt Shortlist
+                                        </DropdownMenuItem>
+                                      )}
+                                      <DropdownMenuItem
+                                        onClick={() => setFinalModal({ decision: 'FINAL_REJECTED', singleRow: row })}
+                                      >
+                                        <XCircle className="size-4 text-destructive" /> Chốt Loại (Reject)
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
                                   <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
                                     <ShieldCheck className="size-4 text-emerald-600" />
                                     {stage === 'shortlist' || stage === 'rejected'
@@ -1724,15 +1785,15 @@ export default function CampaignScreeningTab({
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Bulk Final HITL Decision Dialog (HR Manager / Admin) */}
+      {/* Single / Bulk Final HITL Decision Dialog (HR Manager / Admin) */}
       <BulkFinalDecisionDialog
-        open={bulkFinalDecision !== null}
+        open={finalModal !== null}
         onOpenChange={(isOpen) => {
-          if (!isOpen) setBulkFinalDecision(null)
+          if (!isOpen) setFinalModal(null)
         }}
-        decision={bulkFinalDecision ?? 'FINAL_SHORTLISTED'}
-        count={selectedIds.length}
-        isPending={bulkFinalMutation.isPending}
+        decision={finalModal?.decision ?? 'FINAL_SHORTLISTED'}
+        count={finalModal?.singleRow ? 1 : selectedIds.length}
+        isPending={singleFinalMutation.isPending || bulkFinalMutation.isPending}
         onSubmitDecision={handleSubmitBulkFinal}
       />
     </div>

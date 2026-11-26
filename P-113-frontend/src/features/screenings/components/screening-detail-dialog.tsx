@@ -29,6 +29,7 @@ import { Textarea } from '@/components/ui/textarea'
 import ErrorState from '@/components/error-state'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
 import {
+  AgentRagAuditCard,
   analyzeEvidenceQuote,
   buildEvidenceExplanation,
   parseStructuredRationale,
@@ -438,6 +439,9 @@ export default function ScreeningDetailDialog({
                     </div>
                   </div>
                 )}
+
+                {/* RAG Standard JD References & LangGraph Agent Trace */}
+                <AgentRagAuditCard scoreBreakdown={detail.scoreBreakdown} />
 
                 {/* Candidate PII (Unlocked when shortlisted) */}
                 {detail.candidatePii && (

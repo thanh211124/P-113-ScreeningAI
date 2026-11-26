@@ -255,12 +255,56 @@ async def process_one_extraction_item(
             await db.execute(
                 update(CVExtractionItem)
                 .where(CVExtractionItem.id == item_id, CVExtractionItem.lease_token == token)
-                .values(stage_label="Đang chấm điểm AI Hybrid...")
+                .values(stage_label="Đang chạy LangGraph Agent & RAG JD chuẩn...")
             )
             await db.commit()
 
-        # 4. Stage 1 (Hard Gate) + Stage 2 (Async LLM Semantic Scoring)
-        evaluation = await evaluate_candidate(parsed_cv, job)
+        # 4. Truy xuất RAG JD chuẩn (short DB session, structured query + SQL pre-filtering) & chạy LangGraph Agent
+        from src.models.campaign_schemas import criteria_list
+        from src.services.jd_rag_service import (
+            build_structured_rag_query,
+            infer_level,
+            infer_role_family,
+            retrieve_standard_jds,
+        )
+
+        criteria = job.parsed_criteria or {}
+        mandatory_skills = criteria_list(criteria, "mandatory_skills")
+        scoring_mode_raw = str(criteria.get("scoring_mode") or "experienced").lower()
+        domain_hint = str(criteria.get("domain") or job.department or "") or None
+        role_family = infer_role_family(
+            job.title,
+            mandatory_skills=mandatory_skills,
+            domain=domain_hint,
+            scoring_mode=scoring_mode_raw,
+        )
+        level_hint = infer_level(
+            job.title,
+            scoring_mode=scoring_mode_raw,
+            experience_years_min=float(job.experience_years_min or 0.0) or None,
+            explicit_level=str(criteria.get("level") or "") or None,
+        )
+        rag_query = build_structured_rag_query(
+            job.title,
+            role_family=role_family,
+            level=level_hint,
+            mandatory_skills=mandatory_skills,
+            domain=domain_hint,
+        )
+        rag_matches = None
+        try:
+            async with session_factory() as rag_db:
+                rag_matches = await retrieve_standard_jds(
+                    rag_query,
+                    db=rag_db,
+                    role_family=role_family,
+                    level=level_hint,
+                    domain=domain_hint,
+                )
+        except Exception as rag_exc:  # noqa: BLE001 — không chặn chấm điểm nếu RAG tạm lỗi
+            logger.warning("Preload Standard JD RAG failed for job %s: %s", job_id, rag_exc)
+
+        evaluation = await evaluate_candidate(parsed_cv, job, preloaded_rag_matches=rag_matches)
 
         # 5. Lưu Candidate + Resume + ResumeAttachment + Screening vào PostgreSQL
         async with session_factory() as db:

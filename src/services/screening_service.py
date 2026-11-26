@@ -332,6 +332,8 @@ def _build_llm_user_prompt(
     mode: ScoringMode,
     mandatory_skills: list[str],
     preferred_skills: list[str],
+    *,
+    rag_context: str | None = None,
 ) -> str:
     criteria = target.parsed_criteria or {}
     responsibilities = criteria_list(criteria, "responsibilities")[:10]
@@ -359,10 +361,16 @@ def _build_llm_user_prompt(
     }
     # Giới hạn độ dài CV gửi LLM để kiểm soát token cost
     cv_excerpt = cv_data.anonymized_text[:12_000]
+    rag_section = (
+        f"\n\n=== THAM CHIẾU RUBRIC TỪ THƯ VIỆN JD CHUẨN (RAG) ===\n{rag_context}"
+        if rag_context
+        else ""
+    )
 
     return (
         "=== TIÊU CHÍ JD ===\n"
-        f"{json.dumps(jd_block, ensure_ascii=False, indent=2)}\n\n"
+        f"{json.dumps(jd_block, ensure_ascii=False, indent=2)}"
+        f"{rag_section}\n\n"
         "=== DỮ KIỆN ĐÃ XÁC MINH BẰNG CODE PYTHON ===\n"
         f"{json.dumps(deterministic_facts, ensure_ascii=False, indent=2)}\n\n"
         "=== NỘI DUNG CV ĐÃ ẨN DANH ===\n"
@@ -376,6 +384,8 @@ async def _evaluate_with_openai(
     mode: ScoringMode,
     mandatory_skills: list[str],
     preferred_skills: list[str],
+    *,
+    rag_context: str | None = None,
 ) -> tuple[CandidateEvaluationLLM, dict[str, Any]]:
     """Gọi AsyncOpenAI với Pydantic Structured Outputs (beta.parse -> fallback json_object)."""
     settings = get_settings()
@@ -387,7 +397,14 @@ async def _evaluate_with_openai(
         client_kwargs["base_url"] = settings.openai_base_url
 
     model = settings.model_classify or "gpt-4o-mini"
-    user_prompt = _build_llm_user_prompt(cv_data, target, mode, mandatory_skills, preferred_skills)
+    user_prompt = _build_llm_user_prompt(
+        cv_data,
+        target,
+        mode,
+        mandatory_skills,
+        preferred_skills,
+        rag_context=rag_context,
+    )
     messages = [
         {"role": "system", "content": _SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
@@ -496,8 +513,74 @@ def _deterministic_stage2_fallback(
     )
 
 
+class EvidenceRepairLLM(BaseModel):
+    evidence_quotes: list[str] = Field(
+        description="Danh sách 3-5 trích dẫn NGUYÊN VĂN (exact verbatim substring) lấy trực tiếp từ CV ẩn danh."
+    )
+
+
+async def _repair_evidence_with_openai(
+    cv_data: ParsedCV,
+    verified_quotes: list[str],
+    unverified_quotes: list[str],
+) -> tuple[list[str], dict[str, Any]]:
+    """1 lượt self-repair sửa các trích dẫn chưa khớp nguyên văn trong CV ẩn danh."""
+    settings = get_settings()
+    if not settings.openai_api_key or settings.openai_api_key.startswith("your-"):
+        raise RuntimeError("OPENAI_API_KEY chưa được cấu hình.")
+
+    client_kwargs: dict[str, Any] = {"api_key": settings.openai_api_key, "timeout": 30.0}
+    if settings.openai_base_url:
+        client_kwargs["base_url"] = settings.openai_base_url
+
+    model = settings.model_classify or "gpt-4o-mini"
+    schema_hint = json.dumps(EvidenceRepairLLM.model_json_schema(), ensure_ascii=False)
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Bạn là bộ kiểm duyệt trích dẫn CV (Evidence Grounding Repairer). "
+                "Giữ nguyên các trích dẫn đã xác minh và thay thế các trích dẫn chưa khớp bằng chuỗi con "
+                "NGUYÊN VĂN (exact substring, không dịch, không paraphrase) nằm trong CV ẩn danh.\n"
+                f"Trả về JSON đúng schema:\n{schema_hint}"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"Trích dẫn đã hợp lệ: {json.dumps(verified_quotes, ensure_ascii=False)}\n"
+                f"Trích dẫn bị lỗi (cần thay thế): {json.dumps(unverified_quotes, ensure_ascii=False)}\n\n"
+                f"=== NỘI DUNG CV ĐÃ ẨN DANH ===\n{cv_data.anonymized_text[:12_000]}"
+            ),
+        },
+    ]
+
+    async with AsyncOpenAI(**client_kwargs) as client:
+        completion = await client.chat.completions.create(
+            model=model,
+            messages=messages,  # type: ignore[arg-type]
+            temperature=0.0,
+            response_format={"type": "json_object"},
+        )
+        raw_content = completion.choices[0].message.content or "{}"
+        repaired = EvidenceRepairLLM.model_validate_json(raw_content)
+        usage = completion.usage
+
+    prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
+    completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    total_tokens = int(getattr(usage, "total_tokens", prompt_tokens + completion_tokens) or 0)
+    token_usage = {
+        "model": model,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "estimated_cost_usd": _estimate_cost(model, prompt_tokens, completion_tokens),
+    }
+    return [q.strip() for q in repaired.evidence_quotes if q and q.strip()][:5], token_usage
+
+
 # -----------------------------------------------------------------------------
-# Public Async Entrypoint — Dual-Engine Hybrid Pipeline
+# Public Async Entrypoint — LangGraph Dual-Engine Hybrid + RAG Agent
 # -----------------------------------------------------------------------------
 
 
@@ -506,226 +589,25 @@ async def evaluate_candidate(
     target: JobDescription,
     *,
     llm_evaluator: LLMEvaluatorFn | None = None,
+    db: Any = None,
+    evidence_repairer: Any = None,
+    rag_retriever: Any = None,
+    preloaded_rag_matches: Any = None,
 ) -> EvaluationResult:
-    """Đánh giá ứng viên qua kiến trúc Dual-Engine Hybrid:
+    """Đánh giá ứng viên qua LangGraph Screening Agent (Dual-Engine Hybrid + Standard JD RAG + Self-Repair):
     - Stage 1 (100% Python Code): Hard Knockout Gates -> Fail thì short-circuit ngay, KHÔNG gọi LLM.
-    - Stage 2 (AsyncOpenAI + Pydantic): Semantic scoring + verbatim evidence quotes.
+    - RAG Node: Truy xuất Top-K JD chuẩn (pgvector / lexical fallback) làm rubric tham chiếu.
+    - Stage 2 (AsyncOpenAI + Pydantic): Semantic scoring + verbatim evidence quotes + tối đa 1 lượt self-repair.
     - Final Aggregation (100% Python Code): Tính `overall_score` từ `target.weights` & gán `verdict`.
     """
-    criteria = target.parsed_criteria or {}
-    mode = _resolve_scoring_mode(target)
-    weights = _resolve_weights(target, mode)
-    experience_is_hard_filter = bool(
-        criteria.get("experience_is_hard_filter", get_profile(mode).experience_is_hard_filter)
-    )
+    from src.agents.screening_graph import run_screening_graph
 
-    mandatory_skills = criteria_list(criteria, "mandatory_skills")
-    preferred_skills = criteria_list(criteria, "preferred_skills")
-
-    det_skill, det_matched_m, det_missing_m, det_matched_p = _match_skills_deterministic(
-        cv_data.skills, mandatory_skills, preferred_skills
-    )
-
-    # =========================================================================
-    # STAGE 1: DETERMINISTIC HARD KNOCKOUT GATES (100% CODE — ZERO LLM)
-    # =========================================================================
-    knockout_passed, knockout_reasons, salary_exceeded = run_hard_knockout_gates(
+    return await run_screening_graph(
         cv_data,
         target,
-        mode=mode,
-        experience_is_hard_filter=experience_is_hard_filter,
-        mandatory_skills=mandatory_skills,
-        matched_mandatory=det_matched_m,
-    )
-
-    zero_tokens = {
-        "prompt_tokens": 0,
-        "completion_tokens": 0,
-        "total_tokens": 0,
-        "estimated_cost_usd": 0.0,
-    }
-
-    if not knockout_passed:
-        # Short-circuit ngay lập tức: KHÔNG gọi LLM -> tiết kiệm 100% token & loại bỏ ảo giác
-        rationale = (
-            f"[{cv_data.masked_code}] BỊ LOẠI TẠI VÒNG 1 (Hard Knockout Gate — không gọi LLM): "
-            + "; ".join(knockout_reasons)
-            + "."
-        )
-        return EvaluationResult(
-            knockout_passed=False,
-            knockout_reasons=knockout_reasons,
-            skill_score=0.0,
-            experience_score=0.0,
-            education_score=0.0,
-            domain_score=0.0,
-            overall_score=0.0,
-            deterministic_score=0.0,
-            semantic_score=0.0,
-            verdict=AIVerdict.NOT_FIT,
-            stage=ScreeningStage.REJECTED,
-            is_rejected=True,
-            confidence_score=1.0,
-            ai_rationale=rationale,
-            score_breakdown={
-                "evaluation_engine": "stage1_short_circuit",
-                "skill_score": 0.0,
-                "experience_score": 0.0,
-                "education_score": 0.0,
-                "domain_score": 0.0,
-                "overall_score": 0.0,
-                "deterministic_score": 0.0,
-                "semantic_score": 0.0,
-                "scoring_mode": mode.value,
-                "weights_used": weights,
-                "matched_mandatory_skills": det_matched_m,
-                "missing_mandatory_skills": det_missing_m,
-                "matched_preferred_skills": det_matched_p,
-                "evidence_quotes": [],
-            },
-            flags={
-                "knockout_passed": False,
-                "knockout_reasons": knockout_reasons,
-                "date_overlap_detected": cv_data.date_overlap_detected,
-                "date_overlap_months": cv_data.date_overlap_months,
-                "employment_gap_detected": cv_data.employment_gap_detected,
-                "max_employment_gap_years": cv_data.max_employment_gap_years,
-                "salary_expectation_exceeded": salary_exceeded,
-                "missing_mandatory_skills": det_missing_m,
-                "anomalies": list(cv_data.anomalies),
-            },
-            token_usage=zero_tokens,
-        )
-
-    # =========================================================================
-    # STAGE 2: SEMANTIC SCORING & EVIDENCE GROUNDING (ASYNC LLM + PYDANTIC)
-    # =========================================================================
-    evaluator = llm_evaluator or _evaluate_with_openai
-    evaluation_engine = "hybrid_llm"
-    token_usage = dict(zero_tokens)
-
-    try:
-        llm_out, token_usage = await evaluator(cv_data, target, mode, mandatory_skills, preferred_skills)
-    except Exception as exc:  # noqa: BLE001 — fallback an toàn nếu chưa cấu hình key hoặc API timeout
-        logger.warning(
-            "Stage 2 LLM evaluation unavailable for %s (%s). Falling back to deterministic scorer.",
-            cv_data.masked_code,
-            exc,
-        )
-        llm_out = _deterministic_stage2_fallback(cv_data, target, mode, mandatory_skills, preferred_skills)
-        evaluation_engine = "deterministic_fallback"
-        token_usage = dict(zero_tokens)
-
-    # =========================================================================
-    # FINAL AGGREGATION: 100% PYTHON ARITHMETIC (NO LLM ARITHMETIC)
-    # =========================================================================
-    skill_score = round(float(llm_out.skill_score), 2)
-    experience_score = round(float(llm_out.experience_score), 2)
-    education_score = round(float(llm_out.education_score), 2)
-    domain_score = round(float(llm_out.domain_score), 2)
-
-    overall_score = round(
-        weights["skill_weight"] * skill_score
-        + weights["experience_weight"] * experience_score
-        + weights["education_weight"] * education_score
-        + weights["domain_weight"] * domain_score,
-        2,
-    )
-
-    # Điểm tham chiếu thuần deterministic (phục vụ đối chiếu kiểm toán AI vs Code)
-    det_exp = _score_experience_deterministic(cv_data.total_experience_years, target, mode)
-    det_edu = _score_education_deterministic(cv_data.highest_education, target.education_level)
-    det_w_sum = weights["skill_weight"] + weights["experience_weight"] + weights["education_weight"]
-    deterministic_score = (
-        round(
-            (weights["skill_weight"] * det_skill + weights["experience_weight"] * det_exp + weights["education_weight"] * det_edu)
-            / det_w_sum,
-            2,
-        )
-        if det_w_sum > 0
-        else overall_score
-    )
-    semantic_score = overall_score
-
-    if overall_score >= STRONG_MATCH_THRESHOLD:
-        verdict = AIVerdict.STRONG_MATCH
-        stage = ScreeningStage.SCREENED
-        is_rejected = False
-    elif overall_score >= POTENTIAL_MATCH_THRESHOLD:
-        verdict = AIVerdict.POTENTIAL_MATCH
-        stage = ScreeningStage.SCREENED
-        is_rejected = False
-    else:
-        verdict = AIVerdict.NOT_FIT
-        stage = ScreeningStage.REJECTED
-        is_rejected = True
-
-    confidence = 0.92 if evaluation_engine == "hybrid_llm" else 0.78
-    if not cv_data.work_timeline and mode == ScoringMode.EXPERIENCED:
-        confidence -= 0.12
-    if cv_data.employment_gap_detected:
-        confidence -= 0.05
-    if cv_data.date_overlap_detected:
-        confidence -= 0.08
-    confidence_score = round(max(0.3, min(1.0, confidence)), 2)
-
-    # Đảm bảo ai_rationale luôn kèm dẫn chứng nếu có
-    rationale = llm_out.ai_rationale.strip()
-    if llm_out.evidence_quotes and "Dẫn chứng" not in rationale:
-        quotes_str = " ; ".join(f'"{q}"' for q in llm_out.evidence_quotes[:3])
-        rationale = f"{rationale}\nDẫn chứng từ CV: {quotes_str}"
-
-    verified_quotes, unverified_quotes = verify_evidence_quotes(
-        list(llm_out.evidence_quotes), cv_data.anonymized_text
-    )
-
-    score_breakdown: dict[str, Any] = {
-        "evaluation_engine": evaluation_engine,
-        "skill_score": skill_score,
-        "experience_score": experience_score,
-        "education_score": education_score,
-        "domain_score": domain_score,
-        "overall_score": overall_score,
-        "deterministic_score": deterministic_score,
-        "semantic_score": semantic_score,
-        "scoring_mode": mode.value,
-        "weights_used": weights,
-        "matched_mandatory_skills": list(llm_out.matched_mandatory_skills),
-        "missing_mandatory_skills": list(llm_out.missing_mandatory_skills),
-        "matched_preferred_skills": det_matched_p,
-        "evidence_quotes": list(llm_out.evidence_quotes),
-        "verified_evidence_quotes": verified_quotes,
-        "unverified_evidence_quotes": unverified_quotes,
-    }
-
-    flags: dict[str, Any] = {
-        "knockout_passed": True,
-        "knockout_reasons": [],
-        "date_overlap_detected": cv_data.date_overlap_detected,
-        "date_overlap_months": cv_data.date_overlap_months,
-        "employment_gap_detected": cv_data.employment_gap_detected,
-        "max_employment_gap_years": cv_data.max_employment_gap_years,
-        "salary_expectation_exceeded": False,
-        "missing_mandatory_skills": list(llm_out.missing_mandatory_skills),
-        "anomalies": list(cv_data.anomalies),
-    }
-
-    return EvaluationResult(
-        knockout_passed=True,
-        knockout_reasons=[],
-        skill_score=skill_score,
-        experience_score=experience_score,
-        education_score=education_score,
-        domain_score=domain_score,
-        overall_score=overall_score,
-        deterministic_score=deterministic_score,
-        semantic_score=semantic_score,
-        verdict=verdict,
-        stage=stage,
-        is_rejected=is_rejected,
-        confidence_score=confidence_score,
-        ai_rationale=rationale,
-        score_breakdown=score_breakdown,
-        flags=flags,
-        token_usage=token_usage,
+        db=db,
+        llm_evaluator=llm_evaluator,
+        evidence_repairer=evidence_repairer,
+        rag_retriever=rag_retriever,
+        preloaded_rag_matches=preloaded_rag_matches,
     )

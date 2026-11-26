@@ -201,7 +201,60 @@ async def parse_jd(
         )
         return baseline
 
-    return merge_ai_result(baseline, ai, text, vocabulary, model=get_settings().model_classify)
+    merged = merge_ai_result(baseline, ai, text, vocabulary, model=get_settings().model_classify)
+    await _attach_rag_benchmark_suggestions(merged, text)
+    return merged
+
+
+async def _attach_rag_benchmark_suggestions(parsed: ParsedJD, raw_text: str) -> None:
+    """Đối chiếu JD đã bóc tách với Thư viện JD chuẩn (RAG) để gợi ý tiêu chí thường thiếu (không tự bịa skill)."""
+    if not get_settings().rag_enabled:
+        return
+    try:
+        from src.services.jd_rag_service import (
+            build_structured_rag_query,
+            infer_level,
+            infer_role_family,
+            retrieve_standard_jds,
+        )
+
+        role_family = infer_role_family(
+            parsed.title,
+            mandatory_skills=parsed.mandatory_skills,
+            domain=parsed.domain,
+        )
+        level_hint = infer_level(
+            parsed.title,
+            experience_years_min=parsed.experience_years_min,
+            explicit_level=parsed.level,
+        )
+        query = build_structured_rag_query(
+            parsed.title,
+            role_family=role_family,
+            level=level_hint,
+            mandatory_skills=parsed.mandatory_skills,
+            domain=parsed.domain,
+        )
+        matches = await retrieve_standard_jds(
+            query,
+            role_family=role_family,
+            level=level_hint,
+            domain=parsed.domain,
+            top_k=2,
+            use_embeddings=False,
+        )
+        if not matches:
+            return
+        top = matches[0]
+        existing = {s.casefold() for s in (*parsed.mandatory_skills, *parsed.preferred_skills)}
+        missing_benchmark = [s for s in top.mandatory_skills if s.casefold() not in existing][:4]
+        if missing_benchmark:
+            parsed.warnings.append(
+                f"Tham chiếu JD chuẩn ({top.title}): cân nhắc bổ sung hoặc xác nhận các kỹ năng thường có — "
+                f"{', '.join(missing_benchmark)}."
+            )
+    except Exception as exc:  # noqa: BLE001 — RAG chỉ mang tính gợi ý, không bao giờ làm fail parse JD
+        logger.debug("JD RAG benchmark suggestion skipped: %s", type(exc).__name__)
 
 
 # -----------------------------------------------------------------------------

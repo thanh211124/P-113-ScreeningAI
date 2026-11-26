@@ -1,0 +1,310 @@
+[
+  {
+    "slug": "backend-python-senior",
+    "title": "Senior Backend Engineer (Python / FastAPI)",
+    "role_family": "backend",
+    "level": "senior",
+    "domain": "SaaS / Enterprise Backend",
+    "summary": "Thiết kế và vận hành hệ thống microservices hiệu năng cao bằng Python (FastAPI/Django), PostgreSQL, Redis và kiến trúc bất đồng bộ.",
+    "structured_criteria": {
+      "mandatory_skills": ["Python", "FastAPI", "PostgreSQL", "REST API", "Docker", "Git"],
+      "preferred_skills": ["Redis", "Kafka", "Kubernetes", "AWS", "CI/CD", "SQLAlchemy"],
+      "experience_years_min": 4,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Microservices Architecture", "High-Concurrency Systems", "API Security", "Database Optimization"]
+    },
+    "rubric_notes": "Ưu tiên bằng chứng về thiết kế hệ thống chịu tải cao, tối ưu truy vấn SQL/index, xử lý concurrency/race condition, giám sát production và code review/mentoring."
+  },
+  {
+    "slug": "backend-python-junior-mid",
+    "title": "Backend Engineer (Python / Node.js)",
+    "role_family": "backend",
+    "level": "middle",
+    "domain": "Web & API Services",
+    "summary": "Phát triển API RESTful, tích hợp cơ sở dữ liệu quan hệ, viết unit/integration test và triển khai dịch vụ containerized.",
+    "structured_criteria": {
+      "mandatory_skills": ["Python", "SQL", "PostgreSQL", "REST API", "Git"],
+      "preferred_skills": ["FastAPI", "Django", "Docker", "Redis", "Pytest", "Linux"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Authentication & Authorization (JWT/OAuth2)", "Caching", "Automated Testing"]
+    },
+    "rubric_notes": "Đánh giá cao ứng viên có dự án backend hoàn chỉnh end-to-end, hiểu rõ transaction/ORM, viết test tự động và biết debug lỗi thực tế."
+  },
+  {
+    "slug": "backend-java-golang-fintech",
+    "title": "Senior Backend Engineer (Java / Golang — Fintech)",
+    "role_family": "backend",
+    "level": "senior",
+    "domain": "Fintech / Banking / Payment",
+    "summary": "Xây dựng dịch vụ thanh toán, ví điện tử hoặc core banking yêu cầu tính nhất quán dữ liệu cao, idempotency và bảo mật nghiêm ngặt.",
+    "structured_criteria": {
+      "mandatory_skills": ["Java", "Spring Boot", "Golang", "PostgreSQL", "Microservices", "Docker"],
+      "preferred_skills": ["Kafka", "Redis", "gRPC", "Kubernetes", "PCI-DSS"],
+      "experience_years_min": 4,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Payment Gateway", "Idempotency & Distributed Transactions", "PCI-DSS Compliance", "Audit Logging"]
+    },
+    "rubric_notes": "Kiểm tra kỹ bằng chứng về xử lý giao dịch tài chính, chống trùng giao dịch (idempotency), đối soát (reconciliation) và hiệu năng thấp độ trễ."
+  },
+  {
+    "slug": "frontend-react-typescript-mid",
+    "title": "Frontend Engineer (React / TypeScript)",
+    "role_family": "frontend",
+    "level": "middle",
+    "domain": "SaaS / Web Application",
+    "summary": "Xây dựng giao diện web tương tác phức tạp bằng React, TypeScript, Tailwind CSS, quản lý state và tối ưu hiệu năng trình duyệt.",
+    "structured_criteria": {
+      "mandatory_skills": ["React", "TypeScript", "JavaScript", "HTML", "CSS", "REST API", "Git"],
+      "preferred_skills": ["Next.js", "Tailwind CSS", "TanStack Query", "Vite", "Playwright", "Jest"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Component Architecture", "Web Performance", "Responsive UI & Accessibility"]
+    },
+    "rubric_notes": "Đánh giá chất lượng tổ chức component, quản lý server state/caching, xử lý form phức tạp, tối ưu render và làm việc chặt với API backend."
+  },
+  {
+    "slug": "fullstack-engineer-mid-senior",
+    "title": "Fullstack Software Engineer (TypeScript / Python / Node.js)",
+    "role_family": "fullstack",
+    "level": "middle",
+    "domain": "Product Engineering / SaaS",
+    "summary": "Phát triển trọn vẹn tính năng từ UI React/Angular đến API Backend và cơ sở dữ liệu PostgreSQL/MongoDB.",
+    "structured_criteria": {
+      "mandatory_skills": ["TypeScript", "React", "Node.js", "PostgreSQL", "REST API", "Docker", "Git"],
+      "preferred_skills": ["Python", "Next.js", "Redis", "AWS", "CI/CD", "GraphQL"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["End-to-End Feature Delivery", "System Integration", "Database Design"]
+    },
+    "rubric_notes": "Cân bằng đánh giá giữa khả năng làm chủ cả Frontend lẫn Backend, sở hữu sản phẩm end-to-end và tư duy kiến trúc thực tế."
+  },
+  {
+    "slug": "ai-ml-engineer-llm",
+    "title": "AI / LLM Engineer (Python / RAG / Agents)",
+    "role_family": "ai_ml",
+    "level": "middle",
+    "domain": "Artificial Intelligence / Generative AI",
+    "summary": "Thiết kế hệ thống LLM ứng dụng thực tế: RAG, Agent orchestration (LangGraph/LangChain), đánh giá chất lượng (eval) và kiểm soát hallucination.",
+    "structured_criteria": {
+      "mandatory_skills": ["Python", "LLM", "RAG", "LangChain", "FastAPI", "SQL"],
+      "preferred_skills": ["LangGraph", "pgvector", "PyTorch", "Hugging Face", "Docker", "Prompt Engineering"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Retrieval-Augmented Generation", "Evaluation & Grounding", "Prompt Injection Defense", "Cost & Latency Optimization"]
+    },
+    "rubric_notes": "Trọng tâm là bằng chứng triển khai AI vào production (eval định lượng, chống hallucination, grounding, tối ưu token/latency), không chỉ dừng ở notebook thử nghiệm."
+  },
+  {
+    "slug": "data-engineer-analytics",
+    "title": "Data Engineer (Python / SQL / ETL)",
+    "role_family": "data",
+    "level": "middle",
+    "domain": "Data Platform / Analytics",
+    "summary": "Xây dựng pipeline ETL/ELT đáng tin cậy, quản trị kho dữ liệu và đảm bảo chất lượng dữ liệu phục vụ BI và ML.",
+    "structured_criteria": {
+      "mandatory_skills": ["Python", "SQL", "PostgreSQL", "ETL", "Airflow"],
+      "preferred_skills": ["Spark", "dbt", "BigQuery", "Snowflake", "Kafka", "Docker"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Data Modeling", "Data Quality & Lineage", "Batch & Streaming Pipelines"]
+    },
+    "rubric_notes": "Ưu tiên bằng chứng xử lý dữ liệu quy mô lớn, thiết kế star schema/data warehouse, giám sát data quality và tối ưu chi phí truy vấn."
+  },
+  {
+    "slug": "devops-cloud-engineer",
+    "title": "DevOps / Cloud Engineer (Docker / Kubernetes / CI-CD)",
+    "role_family": "devops",
+    "level": "middle",
+    "domain": "Cloud Infrastructure / Platform",
+    "summary": "Tự động hóa triển khai CI/CD, quản trị hạ tầng Cloud (AWS/GCP), container orchestration, bảo mật và observability.",
+    "structured_criteria": {
+      "mandatory_skills": ["Docker", "Linux", "CI/CD", "AWS", "Terraform", "Git"],
+      "preferred_skills": ["Kubernetes", "Prometheus", "Grafana", "Nginx", "Python", "Bash"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Infrastructure as Code", "Observability & Incident Response", "Cloud Security"]
+    },
+    "rubric_notes": "Đánh giá bằng chứng vận hành production uptime cao, thiết lập pipeline CI/CD an toàn, tự động hóa IaC và xử lý sự cố thực tế."
+  },
+  {
+    "slug": "qa-automation-engineer",
+    "title": "QA / Automation Test Engineer",
+    "role_family": "qa",
+    "level": "middle",
+    "domain": "Software Quality Assurance",
+    "summary": "Thiết kế test plan, kiểm thử API/E2E tự động và kiểm soát chất lượng phát hành trong quy trình Agile.",
+    "structured_criteria": {
+      "mandatory_skills": ["Software Testing", "API Testing", "SQL", "Test Automation", "Postman"],
+      "preferred_skills": ["Playwright", "Selenium", "Cypress", "Pytest", "CI/CD", "Jira"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Regression & Smoke Testing", "Defect Lifecycle", "Performance Testing"]
+    },
+    "rubric_notes": "Đánh giá khả năng thiết kế test case phủ edge case, tự động hóa kiểm thử API/UI tích hợp CI và phát hiện lỗi nghiêm trọng trước release."
+  },
+  {
+    "slug": "business-analyst-product-owner",
+    "title": "IT Business Analyst / Product Owner",
+    "role_family": "product_ba",
+    "level": "middle",
+    "domain": "Product Management / Digital Transformation",
+    "summary": "Phân tích yêu cầu nghiệp vụ, viết PRD/User Story, thiết kế luồng BPMN/wireframe và phối hợp đội kỹ thuật giao sản phẩm.",
+    "structured_criteria": {
+      "mandatory_skills": ["Business Analysis", "PRD", "User Stories", "SQL", "BPMN", "Agile"],
+      "preferred_skills": ["Figma", "Jira", "Data Analysis", "API Documentation", "UAT"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Requirement Elicitation", "Stakeholder Management", "Acceptance Criteria & UAT"]
+    },
+    "rubric_notes": "Chú trọng bằng chứng chuyển hóa yêu cầu mơ hồ thành tài liệu đặc tả rõ ràng, phối hợp UAT thành công và tác động đo lường được tới sản phẩm."
+  },
+  {
+    "slug": "software-engineer-intern-ojt",
+    "title": "Software Engineer Intern / Fresher (OJT)",
+    "role_family": "intern_ojt",
+    "level": "intern",
+    "domain": "Software Engineering",
+    "summary": "Vị trí thực tập sinh / fresher phát triển phần mềm: chú trọng nền tảng thuật toán, lập trình hướng đối tượng, SQL, Git và dự án học tập/cá nhân.",
+    "structured_criteria": {
+      "mandatory_skills": ["Git", "SQL", "OOP", "Data Structures"],
+      "preferred_skills": ["Python", "JavaScript", "TypeScript", "React", "Java", "Docker"],
+      "experience_years_min": 0,
+      "education_level": "Đại học",
+      "domain_knowledge": ["Web Fundamentals (HTTP/REST)", "Clean Code Basics", "Team Collaboration"]
+    },
+    "rubric_notes": "Chế độ OJT/Fresher: KHÔNG trừ nặng vì thiếu kinh nghiệm đi làm chính thức; đánh giá cao GPA/nền tảng CS, đồ án thực tế, GitHub và tốc độ học hỏi."
+  },
+  {
+    "slug": "mobile-engineer-flutter-react-native",
+    "title": "Mobile Engineer (Flutter / React Native / iOS / Android)",
+    "role_family": "mobile",
+    "level": "middle",
+    "domain": "Mobile Applications",
+    "summary": "Phát triển ứng dụng di động đa nền tảng hoặc native, tối ưu trải nghiệm mượt mà, offline sync và phát hành App Store / Google Play.",
+    "structured_criteria": {
+      "mandatory_skills": ["Flutter", "React Native", "REST API", "Git", "Mobile UI"],
+      "preferred_skills": ["Swift", "Kotlin", "Firebase", "CI/CD", "State Management"],
+      "experience_years_min": 2,
+      "education_level": "Đại học",
+      "domain_knowledge": ["App Store & Play Store Release", "Offline Caching", "Mobile Performance"]
+    },
+    "rubric_notes": "Đánh giá cao ứng viên đã có app publish thực tế, hiểu rõ vòng đời ứng dụng mobile, xử lý crash/analytics và tối ưu hiệu năng."
+  },
+  {
+    "slug": "senior-frontend-architect",
+    "title": "Senior Frontend Architect (React / TypeScript / Micro-frontends)",
+    "role_family": "frontend",
+    "level": "senior",
+    "domain": "Enterprise Web Platform / SaaS",
+    "summary": "Thiết kế kiến trúc frontend quy mô lớn với React, TypeScript, Micro-frontends, quản trị state phức tạp, tối ưu Core Web Vitals và dẫn dắt tiêu chuẩn kỹ thuật cho đội ngũ.",
+    "structured_criteria": {
+      "mandatory_skills": [
+        "React",
+        "TypeScript",
+        "Micro-frontends",
+        "Performance Optimization",
+        "State Architecture",
+        "Web Vitals"
+      ],
+      "preferred_skills": ["Next.js", "Module Federation", "Design Systems", "Playwright", "CI/CD", "GraphQL"],
+      "experience_years_min": 4,
+      "education_level": "Đại học",
+      "domain_knowledge": [
+        "Frontend System Design",
+        "Bundle & Rendering Optimization (SSR/ISR/Streaming)",
+        "Cross-Team Design System Governance",
+        "Production Frontend Observability"
+      ]
+    },
+    "rubric_notes": "Trọng tâm là tư duy System Design ở tầng trình duyệt, đánh đổi kiến trúc (SSR vs CSR, monorepo vs micro-frontends), bằng chứng cải thiện định lượng LCP/INP/CLS ở production và vai trò dẫn dắt kỹ thuật."
+  },
+  {
+    "slug": "senior-fullstack-lead",
+    "title": "Senior Fullstack Tech Lead (React / Node.js / Python / Cloud)",
+    "role_family": "fullstack",
+    "level": "senior",
+    "domain": "Scalable SaaS / Distributed Web Systems",
+    "summary": "Dẫn dắt thiết kế và triển khai hệ thống đầu-cuối (React + Node.js/Python + PostgreSQL + Cloud), đảm bảo khả năng mở rộng phân tán, độ tin cậy production và review kiến trúc toàn đội.",
+    "structured_criteria": {
+      "mandatory_skills": [
+        "React",
+        "Node.js",
+        "Python",
+        "Distributed Systems",
+        "Cloud Architecture",
+        "PostgreSQL",
+        "System Design"
+      ],
+      "preferred_skills": ["TypeScript", "FastAPI", "Redis", "Kafka", "Docker", "Kubernetes", "AWS"],
+      "experience_years_min": 4,
+      "education_level": "Đại học",
+      "domain_knowledge": [
+        "End-to-End System Design & Trade-offs",
+        "High-Availability Multi-Tenant Architecture",
+        "Database Scaling & Caching Strategies",
+        "Technical Leadership & Incident Postmortems"
+      ]
+    },
+    "rubric_notes": "Đánh giá cao năng lực thiết kế hệ thống phân tán end-to-end, quyết định trade-off giữa tính nhất quán và độ trễ, tối ưu PostgreSQL/cache dưới tải lớn và kinh nghiệm làm Tech Lead vận hành production."
+  },
+  {
+    "slug": "senior-devops-cloud-architect",
+    "title": "Senior DevOps / Cloud Architect (Kubernetes / AWS / GCP / Terraform)",
+    "role_family": "devops",
+    "level": "senior",
+    "domain": "Cloud Platform / High-Availability Infrastructure",
+    "summary": "Thiết kế hạ tầng đa vùng chịu lỗi cao trên AWS/GCP với Kubernetes và Terraform, xây dựng pipeline CI/CD zero-downtime, observability toàn diện và tối ưu chi phí cloud (FinOps).",
+    "structured_criteria": {
+      "mandatory_skills": [
+        "Kubernetes",
+        "AWS",
+        "GCP",
+        "Terraform",
+        "High Availability",
+        "Zero-downtime CI/CD",
+        "Observability",
+        "FinOps"
+      ],
+      "preferred_skills": ["Helm", "ArgoCD", "Prometheus", "Grafana", "OpenTelemetry", "Service Mesh", "Security Hardening"],
+      "experience_years_min": 5,
+      "education_level": "Đại học",
+      "domain_knowledge": [
+        "Multi-Region Disaster Recovery (RTO/RPO)",
+        "Blue-Green & Canary Deployments",
+        "Cloud Cost Governance (FinOps)",
+        "Zero-Trust Infrastructure Security"
+      ]
+    },
+    "rubric_notes": "Tập trung kiểm chứng kiến trúc HA/DR thực tế (SLA 99.9%+), thiết kế IaC tái sử dụng ở quy mô nhiều môi trường, chiến lược triển khai zero-downtime, xử lý sự cố production và tối ưu chi phí FinOps đo lường được."
+  },
+  {
+    "slug": "senior-ai-data-engineer",
+    "title": "Senior AI / Data Engineer (LLMOps / Distributed RAG / pgvector)",
+    "role_family": "ai_ml",
+    "level": "senior",
+    "domain": "Production Generative AI / Data Infrastructure",
+    "summary": "Kiến trúc và vận hành hệ thống AI/RAG phân tán chịu tải cao bằng Python, FastAPI, pgvector và LLMOps, đảm bảo grounding chống hallucination, kiểm soát độ trễ và chi phí token ở production.",
+    "structured_criteria": {
+      "mandatory_skills": [
+        "Python",
+        "LLMOps",
+        "High-throughput Vector Search",
+        "Distributed RAG",
+        "FastAPI",
+        "pgvector",
+        "Production Grounding"
+      ],
+      "preferred_skills": ["LangGraph", "PostgreSQL", "Redis", "Docker", "Evaluation Pipelines", "Hybrid Search", "AsyncIO"],
+      "experience_years_min": 4,
+      "education_level": "Đại học",
+      "domain_knowledge": [
+        "Large-Scale Vector Indexing (HNSW/IVFFlat) & Hybrid Retrieval",
+        "Automated Hallucination Detection & Self-Repair",
+        "LLM Latency, Rate-Limit & Token Cost Engineering",
+        "Offline/Online RAG Evaluation (Recall@K, Faithfulness)"
+      ]
+    },
+    "rubric_notes": "Ưu tiên bằng chứng đưa hệ thống RAG/Agent vào production thực tế: tối ưu chỉ mục vector (HNSW/pre-filtering), cơ chế grounding & self-repair chống ảo giác, đánh giá định lượng và quản trị trade-off giữa chất lượng, độ trễ và chi phí LLM."
+  }
+]

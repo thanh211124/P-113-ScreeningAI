@@ -14,9 +14,10 @@ langchain-openai>=1.6.0        # GPT series
 langchain-anthropic>=1.7.0     # Claude series
 # langchain-google-genai>=4.4.0 # Gemini series (uncomment nếu dùng)
 
-# Database (PostgreSQL + async SQLAlchemy + Alembic)
+# Database (PostgreSQL + async SQLAlchemy + Alembic + pgvector)
 sqlalchemy[asyncio]>=2.0.36
 asyncpg>=0.30.0
+pgvector>=0.3.6
 alembic>=1.14.0
 
 # Auth (JWT + Password hashing + Google OAuth)

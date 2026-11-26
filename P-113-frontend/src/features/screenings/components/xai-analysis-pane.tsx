@@ -1,9 +1,11 @@
 import {
   AlertTriangle,
   Award,
+  BookOpen,
   Calendar,
   CheckCircle2,
   Copy,
+  GitBranch,
   Lightbulb,
   Lock,
   MapPin,
@@ -377,7 +379,113 @@ function ScoreBar({
   )
 }
 
-export { analyzeEvidenceQuote, buildEvidenceExplanation, parseStructuredRationale }
+const AGENT_NODE_LABELS: Record<string, string> = {
+  hard_knockout_gate: '1. Hard Knockout Gate',
+  short_circuit_reject: 'Ngắt sớm (0 token)',
+  retrieve_jd_benchmark: '2. Truy xuất RAG JD chuẩn',
+  semantic_score: '3. Chấm ngữ nghĩa LLM',
+  verify_evidence: '4. Kiểm duyệt trích dẫn CV',
+  self_repair_evidence: '4b. Tự sửa trích dẫn (Self-Repair)',
+  compute_weighted_verdict: '5. Tính điểm trọng số (Python)',
+}
+
+function AgentRagAuditCard({ scoreBreakdown }: { scoreBreakdown: ScreeningDetail['scoreBreakdown'] }) {
+  const ragRefs = scoreBreakdown.ragReferences ?? []
+  const agentTrace = scoreBreakdown.agentTrace ?? []
+  const xaiWarnings = scoreBreakdown.xaiWarnings ?? []
+  if (ragRefs.length === 0 && agentTrace.length === 0 && xaiWarnings.length === 0) return null
+
+  return (
+    <div className="space-y-3 rounded-lg border bg-muted/15 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+          <GitBranch className="size-4 text-primary" />
+          Kiểm toán LangGraph Agent &amp; RAG JD chuẩn
+        </h3>
+        {scoreBreakdown.orchestrator && (
+          <Badge variant="outline" className="font-mono text-[10px]">
+            {scoreBreakdown.orchestrator}
+          </Badge>
+        )}
+      </div>
+
+      {xaiWarnings.length > 0 && (
+        <div className="space-y-1 rounded-md border border-amber-200/90 bg-amber-50/60 p-2.5 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+          <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
+            <AlertTriangle className="size-3.5 shrink-0" />
+            Cảnh báo kiểm duyệt dẫn chứng (XAI Grounding)
+          </div>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] leading-relaxed">
+            {xaiWarnings.map((w, idx) => (
+              <li key={idx}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {ragRefs.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+            <BookOpen className="size-3.5" />
+            Nguồn tham chiếu Thư viện JD chuẩn (RAG)
+          </div>
+          <div className="space-y-1.5">
+            {ragRefs.map((ref) => (
+              <div
+                key={ref.slug}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background/80 px-2.5 py-2 text-xs"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="font-medium text-foreground">{ref.title}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    {ref.domain} · Cấp bậc: <span className="uppercase">{ref.level}</span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Badge variant="secondary" className="font-mono text-[10px]">
+                    {Math.round(ref.similarity * 100)}% khớp
+                  </Badge>
+                  <Badge variant="outline" className="font-mono text-[10px] text-muted-foreground">
+                    {ref.retrievalMode}
+                  </Badge>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {agentTrace.length > 0 && (
+        <div className="space-y-1.5">
+          <div className="text-xs font-medium text-muted-foreground">Lộ trình điều phối LangGraph</div>
+          <ol className="space-y-1 text-xs">
+            {agentTrace.map((step, idx) => (
+              <li
+                key={`${step.node}-${idx}`}
+                className="flex items-start justify-between gap-2 rounded border bg-background/70 px-2.5 py-1.5"
+              >
+                <div className="min-w-0">
+                  <span className="font-medium text-foreground">{AGENT_NODE_LABELS[step.node] ?? step.node}</span>
+                  {step.detail && <p className="text-[11px] leading-snug text-muted-foreground">{step.detail}</p>}
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Badge variant="outline" className="font-mono text-[10px]">
+                    {step.status}
+                  </Badge>
+                  <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
+                    {step.durationMs.toFixed(0)}ms
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export { AgentRagAuditCard, analyzeEvidenceQuote, buildEvidenceExplanation, parseStructuredRationale }
 
 export default function XaiAnalysisPane({
   detail,
@@ -872,6 +980,9 @@ export default function XaiAnalysisPane({
           )}
         </div>
       </div>
+
+      {/* RAG Standard JD References & LangGraph Agent Trace */}
+      <AgentRagAuditCard scoreBreakdown={detail.scoreBreakdown} />
 
       {/* Candidate PII (Unlocked ONLY for HR Manager / Admin when FINAL_SHORTLISTED and Ẩn danh is turned off) */}
       {canCheck && detail.hitlStatus === 'final_shortlisted' && !blindMode && detail.candidatePii ? (

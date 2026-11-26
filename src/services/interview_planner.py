@@ -11,8 +11,7 @@ from openai import AsyncOpenAI
 from src.config import get_settings
 from src.interview_config import get_interview_settings
 from src.schemas.interview import PlanContent
-from src.services.interview_context import find_grounding_issues, normalize, validate_grounding
-from src.services.interview_errors import InterviewError
+from src.services.interview_context import normalize
 
 logger = logging.getLogger(__name__)
 MAX_GENERATED_QUESTION_WORDS = 35
@@ -104,6 +103,8 @@ def _snap_citations_to_source(content: PlanContent, context: dict) -> None:
 
 
 async def generate_interview_plan(context: dict) -> PlanContent:
+    from src.agents.interview_graph import run_interview_graph
+
     settings = get_settings()
     interview_settings = get_interview_settings()
     api_key = interview_settings.llm_api_key or settings.openai_api_key
@@ -120,49 +121,49 @@ async def generate_interview_plan(context: dict) -> PlanContent:
     if base_url:
         kwargs["base_url"] = base_url
 
-    async with AsyncOpenAI(**kwargs) as client:
-        messages = [
-            {"role": "system", "content": system_content},
-            {"role": "user", "content": user_content},
-        ]
-        result = await client.chat.completions.create(
-            model=model,
-            temperature=0,
-            messages=messages,
-            response_format={"type": "json_object"},
-        )
-        raw_reply = result.choices[0].message.content or "{}"
-        content = PlanContent.model_validate_json(raw_reply)
-        _snap_citations_to_source(content, context)
+    base_messages = [
+        {"role": "system", "content": system_content},
+        {"role": "user", "content": user_content},
+    ]
 
-        issues = find_grounding_issues(content, context) + _question_length_issues(content)
-        if issues:
-            # Một lượt sửa câu hỏi quá dài hoặc trích dẫn không hợp lệ.
-            logger.info("Interview plan issues (%d): %s", len(issues), " | ".join(issues))
+    async with AsyncOpenAI(**kwargs) as client:
+
+        async def _initial_plan(_ctx: dict) -> tuple[PlanContent, str]:
+            result = await client.chat.completions.create(
+                model=model,
+                temperature=0,
+                messages=base_messages,
+                response_format={"type": "json_object"},
+            )
+            raw_reply = result.choices[0].message.content or "{}"
+            return PlanContent.model_validate_json(raw_reply), raw_reply
+
+        async def _repair_plan(_ctx: dict, prev_reply: str, issues: list[str]) -> tuple[PlanContent, str]:
             repair_instruction = (
                 "JSON bạn vừa trả về có các lỗi sau:\n"
                 + "\n".join(f"- {msg}" for msg in issues)
-                + "\n\nChỉ sửa các câu bị lỗi, giữ nguyên cấu trúc JSON. Rút `questionText` dài "
-                "còn tối đa 35 từ, chỉ một ý chính. `contextCitation` phải là chuỗi con nguyên văn "
-                "(không dịch) nằm đúng trong `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
+                + "\n\nHãy giữ nguyên cấu trúc JSON hợp lệ và CHỈ sửa các câu bị lỗi. "
+                "Rút `questionText` dài còn tối đa 35 từ, chỉ một ý chính. "
+                "mỗi `contextCitation` PHẢI là chuỗi con nguyên văn (copy exact substring, KHÔNG dịch sang tiếng Việt nếu nguồn là tiếng Anh) "
+                "nằm đúng trong trường `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
             )
             repair_result = await client.chat.completions.create(
                 model=model,
                 temperature=0,
                 messages=[
-                    *messages,
-                    {"role": "assistant", "content": raw_reply},
+                    *base_messages,
+                    {"role": "assistant", "content": prev_reply},
                     {"role": "user", "content": repair_instruction},
                 ],
                 response_format={"type": "json_object"},
             )
-            content = PlanContent.model_validate_json(repair_result.choices[0].message.content or "{}")
-            _snap_citations_to_source(content, context)
-            remaining = find_grounding_issues(content, context) + _question_length_issues(content)
-            if remaining:
-                logger.warning("Interview plan still invalid after self-repair: %s", " | ".join(remaining))
-                if _question_length_issues(content):
-                    raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Câu hỏi được sinh quá dài; vui lòng tạo lại.")
+            raw_reply = repair_result.choices[0].message.content or "{}"
+            return PlanContent.model_validate_json(raw_reply), raw_reply
 
-    validate_grounding(content, context)
-    return content
+        content, _trace = await run_interview_graph(
+            context,
+            initial_plan_fn=_initial_plan,
+            repair_plan_fn=_repair_plan,
+            max_repairs=1,
+        )
+        return content
