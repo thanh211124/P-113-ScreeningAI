@@ -13,5 +13,5 @@ tests/
 docs/
 presentation/
 eval/
-scripts/
-data/
+scripts/*
+!scripts/seed_standard_jds.py
