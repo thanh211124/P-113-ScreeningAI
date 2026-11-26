@@ -9,6 +9,7 @@ langgraph>=1.2.0
 langchain-openai>=1.6.0
 sqlalchemy[asyncio]>=2.0.36
 asyncpg>=0.30.0
+pgvector>=0.3.6
 alembic>=1.14.0
 pyjwt>=2.10.0
 bcrypt>=4.2.0

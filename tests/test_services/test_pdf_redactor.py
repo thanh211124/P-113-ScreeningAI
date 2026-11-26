@@ -188,3 +188,61 @@ async def test_ensure_redacted_pdf_key_single_flight_deduplicates_concurrent_req
     assert storage.downloads == 1
     assert storage.uploads == 1
     assert db.commits == 1
+
+    from src.api.screenings import _REDACTION_LOCKS
+
+    assert (resume_id, "redacted_s3_key") not in _REDACTION_LOCKS
+
+
+@pytest.mark.asyncio
+async def test_ensure_redacted_pdf_key_cleans_up_refcounted_lock_on_error():
+    import uuid
+    from types import SimpleNamespace
+
+    from src.api.screenings import _REDACTION_LOCKS, _ensure_redacted_pdf_key
+
+    resume_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    candidate_id = uuid.uuid4()
+
+    class FailingDB:
+        async def get(self, _model, _pk, **_kwargs):
+            return None
+
+        async def scalar(self, *_args, **_kwargs):
+            return None
+
+    class FailingStorage:
+        async def download_file_bytes(self, _key: str) -> bytes:
+            raise RuntimeError("R2 download failed")
+
+    record = SimpleNamespace(
+        job_id=job_id,
+        candidate_id=candidate_id,
+        masked_code="CAND-ERR",
+        candidate=SimpleNamespace(full_name="Test", email="t@example.com"),
+        resume=SimpleNamespace(id=resume_id, parsed_data={}, anonymized_text="Sample"),
+    )
+
+    with pytest.raises(RuntimeError, match="R2 download failed"):
+        await _ensure_redacted_pdf_key(
+            FailingDB(),
+            record,
+            FailingStorage(),
+            source_s3_key="campaigns/1/orig.pdf",
+        )
+
+    assert (resume_id, "redacted_s3_key") not in _REDACTION_LOCKS
+
+
+def test_render_anonymized_text_to_pdf_handles_empty_short_and_multipage_bounds():
+    from src.services.pdf_redactor import MAX_REDACTION_PAGES, render_anonymized_text_to_pdf
+
+    for text in ("", "Short single line", "\n".join(f"Line {i}" for i in range(1, 2000))):
+        pdf_bytes = render_anonymized_text_to_pdf(text, masked_code="CAND-BOUND")
+        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            assert 1 <= doc.page_count <= MAX_REDACTION_PAGES
+            assert "CAND-BOUND" in doc[0].get_text("text")
+        finally:
+            doc.close()

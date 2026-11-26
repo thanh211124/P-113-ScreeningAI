@@ -23,6 +23,7 @@ from src.models.job import (
 )
 from src.models.reconciliation import CompensationReconciliation, DocumentReconciliation
 from src.models.screening import AIVerdict, Screening, ScreeningStage
+from src.models.standard_jd import StandardJDTemplate
 from src.models.user import RefreshToken, User, UserRole
 
 __all__ = [
@@ -50,10 +51,14 @@ __all__ = [
     "ResumeAttachment",
     "ResumeStatus",
     "ResumeDuplicateLog",
+    "CVExtractionBatch",
+    "CVExtractionItem",
     # Screening
     "Screening",
     "ScreeningStage",
     "AIVerdict",
+    # Standard JD RAG Library
+    "StandardJDTemplate",
     # HITL & Audit
     "HITLReview",
     "HITLAction",
