@@ -435,33 +435,32 @@ async def _query_pgvector(
 ) -> list[dict[str, Any]]:
     """Chạy SQL pre-filter theo `role_family` và `level` TRƯỚC khi tính khoảng cách vector `<=>`.
 
-    Khi `exclude_entry_levels=True` (JD cấp Senior/Lead), luôn loại trừ tuyệt đối các mẫu `intern`/`fresher`/`ojt`
-    ngay cả khi nới lỏng filter.
+    Lưu ý asyncpg/PostgreSQL: xây dựng mệnh đề `WHERE` động theo giá trị khác `None` thay vì
+    `(:param IS NULL OR col = :param)` để tránh lỗi `could not determine data type of parameter`.
     """
     for rf, lv in _filter_tiers(role_family, level):
+        clauses = ["embedding_vec IS NOT NULL"]
+        params: dict[str, Any] = {"vec": vec_lit, "k": k}
+        if rf is not None:
+            clauses.append("role_family = :role_family")
+            params["role_family"] = rf
+        if lv is not None:
+            clauses.append("level = :level")
+            params["level"] = lv
+        if exclude_entry_levels:
+            clauses.append("LOWER(level) NOT IN ('intern', 'fresher', 'ojt')")
+
+        where_sql = " AND ".join(clauses)
+        stmt = text(
+            "SELECT slug, title, role_family, level, domain, summary, structured_criteria, "
+            "rubric_notes, (1 - (embedding_vec <=> CAST(:vec AS vector))) AS similarity "
+            "FROM standard_jd_templates "
+            f"WHERE {where_sql} "
+            "ORDER BY similarity DESC "
+            "LIMIT :k"
+        )
         async with db.begin_nested():
-            rows = (
-                await db.execute(
-                    text(
-                        "SELECT slug, title, role_family, level, domain, summary, structured_criteria, "
-                        "rubric_notes, (1 - (embedding_vec <=> CAST(:vec AS vector))) AS similarity "
-                        "FROM standard_jd_templates "
-                        "WHERE embedding_vec IS NOT NULL "
-                        "  AND (:role_family IS NULL OR role_family = :role_family) "
-                        "  AND (:level IS NULL OR level = :level) "
-                        "  AND (:exclude_entry_levels = FALSE OR LOWER(level) NOT IN ('intern', 'fresher', 'ojt')) "
-                        "ORDER BY similarity DESC "
-                        "LIMIT :k"
-                    ),
-                    {
-                        "vec": vec_lit,
-                        "role_family": rf,
-                        "level": lv,
-                        "exclude_entry_levels": exclude_entry_levels,
-                        "k": k,
-                    },
-                )
-            ).mappings().all()
+            rows = (await db.execute(stmt, params)).mappings().all()
             if rows:
                 return [dict(r) for r in rows]
     return []

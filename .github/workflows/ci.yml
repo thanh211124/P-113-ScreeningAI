@@ -61,7 +61,6 @@ jobs:
 
   frontend-ci:
     name: Frontend Typecheck & Build
-    needs: backend-ci
     runs-on: [self-hosted, team-113]
     defaults:
       run:

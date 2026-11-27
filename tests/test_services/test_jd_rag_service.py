@@ -143,6 +143,7 @@ async def test_retrieve_standard_jds_pgvector_sql_prefilter_passes_metadata(monk
 
     monkeypatch.setattr(rag_mod, "embed_text", fake_embed)
 
+    captured_sql: list[str] = []
     captured_params: list[dict] = []
 
     class FakeResult:
@@ -169,7 +170,8 @@ async def test_retrieve_standard_jds_pgvector_sql_prefilter_passes_metadata(monk
         async def begin_nested(self):
             yield
 
-        async def execute(self, _stmt, params):
+        async def execute(self, stmt, params):
+            captured_sql.append(str(stmt))
             captured_params.append(dict(params))
             return FakeResult()
 
@@ -187,7 +189,8 @@ async def test_retrieve_standard_jds_pgvector_sql_prefilter_passes_metadata(monk
     assert matches[0].similarity == pytest.approx(0.8742)
     assert captured_params[0]["role_family"] == "backend"
     assert captured_params[0]["level"] == "senior"
-    assert captured_params[0]["exclude_entry_levels"] is True
+    assert "IS NULL" not in captured_sql[0]
+    assert "LOWER(level) NOT IN ('intern', 'fresher', 'ojt')" in captured_sql[0]
 
 
 def test_infer_level_maps_architect_lead_principal_and_years_to_senior():
