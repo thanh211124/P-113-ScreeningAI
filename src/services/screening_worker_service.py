@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from datetime import timedelta
 from typing import Any
@@ -39,14 +40,28 @@ logger = logging.getLogger(__name__)
 MAX_EXTRACTION_ATTEMPTS = 2
 LEASE_SECONDS = 180
 
-# Namespace trạng thái hàng đợi v2 (OCR + LangGraph + RAG):
-# Ngăn tuyệt đối các worker cũ (Render cũ / máy dev đồng đội chạy nhánh cũ dùng chung Neon DB)
-# vốn chỉ query `status = 'queued'` tranh mất CV scan và đánh rớt nhầm.
-QUEUE_STATUS_QUEUED = "queued_v2"
-QUEUE_STATUS_PROCESSING = "processing_v2"
-ALL_QUEUED_STATUSES = ("queued_v2", "queued")
-ALL_PROCESSING_STATUSES = ("processing_v2", "processing")
-ALL_PENDING_STATUSES = ("queued_v2", "queued", "processing_v2", "processing")
+# Cô lập hàng đợi theo môi trường (`queued_prod` trên EC2 vs `queued_dev` trên máy local):
+# Ngăn tuyệt đối máy laptop của đồng đội (chạy `APP_ENV=development` với key lỗi / thiếu Tesseract)
+# hoặc server Render cũ (`queued`) tranh mất CV của EC2 production khi dùng chung Neon DB.
+def resolve_queue_statuses() -> tuple[str, str]:
+    settings = get_settings()
+    raw_scope = (settings.worker_queue_scope or "").strip().lower()
+    if not raw_scope:
+        raw_scope = "prod" if settings.app_env == "production" else ("test" if settings.app_env == "test" else "dev")
+    clean_scope = re.sub(r"[^a-z0-9_]", "", raw_scope)[:16] or "dev"
+    return f"queued_{clean_scope}", f"processing_{clean_scope}"
+
+
+def is_queued_status(status_val: str | None) -> bool:
+    return bool(status_val and (status_val == "queued" or status_val.startswith("queued_")))
+
+
+def is_processing_status(status_val: str | None) -> bool:
+    return bool(status_val and (status_val == "processing" or status_val.startswith("processing_")))
+
+
+def is_pending_status(status_val: str | None) -> bool:
+    return is_queued_status(status_val) or is_processing_status(status_val)
 
 _WAKE_EVENT: asyncio.Event | None = None
 
@@ -69,7 +84,7 @@ async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None
     processed_count = sum(1 for it in items if it.status == "processed")
     duplicate_count = sum(1 for it in items if it.status == "duplicate")
     failed_count = sum(1 for it in items if it.status == "failed")
-    pending_count = sum(1 for it in items if it.status in ALL_PENDING_STATUSES)
+    pending_count = sum(1 for it in items if is_pending_status(it.status))
 
     batch.processed_count = processed_count
     batch.duplicate_count = duplicate_count
@@ -127,17 +142,22 @@ async def claim_next_extraction_item(
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str] | None:
     """Claim 1 CVExtractionItem đang queued bằng FOR UPDATE SKIP LOCKED."""
     now = utc_now()
+    queued_st, processing_st = resolve_queue_statuses()
     async with session_factory() as db:
-        # Đánh fail các item bị treo lease quá số lần thử tối đa
-        expired_stmt = update(CVExtractionItem).where(
-            CVExtractionItem.status.in_(ALL_PROCESSING_STATUSES),
+        # Đánh fail các item bị treo lease quá số lần thử tối đa bằng subquery FOR UPDATE SKIP LOCKED
+        # để không bao giờ gây lock contention giữa nhiều worker chạy đồng thời.
+        expired_ids_stmt = select(CVExtractionItem.id).where(
+            CVExtractionItem.status == processing_st,
             CVExtractionItem.lease_until < now,
             CVExtractionItem.attempts >= MAX_EXTRACTION_ATTEMPTS,
         )
         if batch_id is not None:
-            expired_stmt = expired_stmt.where(CVExtractionItem.batch_id == batch_id)
+            expired_ids_stmt = expired_ids_stmt.where(CVExtractionItem.batch_id == batch_id)
+        expired_ids_subq = expired_ids_stmt.with_for_update(skip_locked=True).scalar_subquery()
         await db.execute(
-            expired_stmt.values(
+            update(CVExtractionItem)
+            .where(CVExtractionItem.id.in_(expired_ids_subq))
+            .values(
                 status="failed",
                 stage_label="Quá thời gian xử lý",
                 error_code="EXTRACTION_LEASE_EXHAUSTED",
@@ -149,9 +169,9 @@ async def claim_next_extraction_item(
 
         item_stmt = select(CVExtractionItem).where(
             or_(
-                CVExtractionItem.status.in_(ALL_QUEUED_STATUSES),
+                CVExtractionItem.status == queued_st,
                 and_(
-                    CVExtractionItem.status.in_(ALL_PROCESSING_STATUSES),
+                    CVExtractionItem.status == processing_st,
                     CVExtractionItem.lease_until < now,
                 ),
             ),
@@ -172,7 +192,7 @@ async def claim_next_extraction_item(
             return None
 
         token = uuid.uuid4().hex
-        item.status = QUEUE_STATUS_PROCESSING
+        item.status = processing_st
         item.stage_label = "Đang tải file & bóc tách CV..."
         item.lease_token = token
         item.lease_until = now + timedelta(seconds=LEASE_SECONDS)
@@ -333,7 +353,7 @@ async def process_one_extraction_item(
         # 5. Lưu Candidate + Resume + ResumeAttachment + Screening vào PostgreSQL
         async with session_factory() as db:
             item = await db.get(CVExtractionItem, item_id, with_for_update=True)
-            if item is None or item.status not in ALL_PROCESSING_STATUSES or item.lease_token != token:
+            if item is None or not is_processing_status(item.status) or item.lease_token != token:
                 return True
 
             candidate = Candidate(
@@ -523,8 +543,9 @@ async def run_screening_worker_loop(
                     if not t.cancelled() and t.exception() is not None:
                         logger.error("Extraction worker task raised error: %s", t.exception())
 
-                # Kiểm tra nhanh xem còn item nào đang chờ không trước khi spawn thêm slot
+                # Kiểm tra nhanh xem còn item nào đang chờ trong đúng scope của worker hiện tại không
                 if len(active_tasks) < max_workers:
+                    queued_st, processing_st = resolve_queue_statuses()
                     async with session_factory() as db:
                         now = utc_now()
                         queued_count = len(
@@ -533,9 +554,9 @@ async def run_screening_worker_loop(
                                     select(CVExtractionItem.id)
                                     .where(
                                         or_(
-                                            CVExtractionItem.status.in_(ALL_QUEUED_STATUSES),
+                                            CVExtractionItem.status == queued_st,
                                             and_(
-                                                CVExtractionItem.status.in_(ALL_PROCESSING_STATUSES),
+                                                CVExtractionItem.status == processing_st,
                                                 CVExtractionItem.lease_until < now,
                                             ),
                                         ),

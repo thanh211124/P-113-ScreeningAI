@@ -1,7 +1,7 @@
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     llm_provider: Literal["openai", "anthropic", "google"] = "openai"
     openai_api_key: str = ""
     openai_base_url: str = ""  # Optional: e.g. https://openrouter.ai/api/v1
+
+    @field_validator("openai_api_key", "openai_base_url", mode="before")
+    @classmethod
+    def _strip_env_quotes_and_crlf(cls, value: object) -> object:
+        if isinstance(value, str):
+            return value.strip().strip("\"'").strip()
+        return value
     model_name: str = "gpt-4o"  # legacy alias cho model_generate
     model_classify: str = "gpt-4o-mini"  # cheap: classify / route / extraction
     model_generate: str = "gpt-4o"  # strong: sinh câu trả lời / câu hỏi phỏng vấn
@@ -74,6 +81,9 @@ class Settings(BaseSettings):
     # - False: chạy process worker độc lập qua `python -m src.workers.screening_worker`
     embedded_screening_worker: bool = True
     screening_worker_poll_seconds: float = Field(default=5.0, ge=0.2, le=30.0)
+    # Cô lập hàng đợi worker khi nhiều môi trường (EC2 production vs máy dev đồng đội) trỏ chung Neon DB.
+    # Mặc định tự tách theo `app_env` (`prod` vs `dev`); có thể đặt tên riêng (vd: `ec2_main`) nếu muốn cô lập tuyệt đối.
+    worker_queue_scope: str = ""
 
     # JD parser (UC-02): "auto" = rule-based + AI (LLM) khi có OPENAI_API_KEY, tự lùi về
     # rule-based nếu thiếu key / lỗi mạng; "rule_based" = tắt AI (test, chạy offline).
