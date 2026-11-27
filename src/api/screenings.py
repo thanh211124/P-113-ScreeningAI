@@ -121,7 +121,13 @@ from src.services.pii_vault import (
     vault_mode,
 )
 from src.services.screening_service import STRONG_MATCH_THRESHOLD, verify_evidence_quotes
-from src.services.screening_worker_service import wake_screening_worker
+from src.services.screening_worker_service import (
+    ALL_PENDING_STATUSES,
+    ALL_PROCESSING_STATUSES,
+    ALL_QUEUED_STATUSES,
+    QUEUE_STATUS_QUEUED,
+    wake_screening_worker,
+)
 from src.services.shortlist_service import rerank_campaign_screenings
 from src.services.storage_service import StorageError, StorageService, build_redacted_s3_key, get_storage_service
 
@@ -619,10 +625,15 @@ def _serialize_extraction_item(it: CVExtractionItem) -> BatchUploadItemResult:
             verdict_val = AIVerdict(it.verdict)
         except ValueError:
             verdict_val = None
+    public_status = (
+        "queued"
+        if it.status in ALL_QUEUED_STATUSES
+        else ("processing" if it.status in ALL_PROCESSING_STATUSES else it.status)
+    )
     return BatchUploadItemResult(
         id=str(it.id),
         filename=it.filename,
-        status=it.status,  # type: ignore[arg-type]
+        status=public_status,  # type: ignore[arg-type]
         stage_label=it.stage_label,
         screening_id=str(it.screening_id) if it.screening_id else None,
         masked_code=it.masked_code,
@@ -641,8 +652,8 @@ def _serialize_extraction_batch(
     items: list[CVExtractionItem],
     campaign_title: str = "",
 ) -> ExtractionBatchStatusResponse:
-    queued_count = sum(1 for it in items if it.status == "queued")
-    processing_count = sum(1 for it in items if it.status == "processing")
+    queued_count = sum(1 for it in items if it.status in ALL_QUEUED_STATUSES)
+    processing_count = sum(1 for it in items if it.status in ALL_PROCESSING_STATUSES)
     processed_count = sum(1 for it in items if it.status == "processed")
     duplicate_count = sum(1 for it in items if it.status == "duplicate")
     failed_count = sum(1 for it in items if it.status == "failed")
@@ -747,7 +758,7 @@ async def upload_resumes_batch(
         await db.execute(
             select(CVExtractionItem.file_hash).where(
                 CVExtractionItem.job_id == job.id,
-                CVExtractionItem.status.in_(["queued", "processing"]),
+                CVExtractionItem.status.in_(ALL_PENDING_STATUSES),
                 CVExtractionItem.file_hash.is_not(None),
             )
         )
@@ -871,7 +882,7 @@ async def upload_resumes_batch(
                 file_size_bytes=o["content_len"],
                 mime_type=o["mime_type"],
                 attachments_meta=o["attachments"],
-                status="queued",
+                status=QUEUE_STATUS_QUEUED,
                 stage_label="Đang chờ worker xử lý...",
                 attachment_count=len(o["attachments"]),
             )

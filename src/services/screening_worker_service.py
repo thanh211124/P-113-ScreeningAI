@@ -39,6 +39,15 @@ logger = logging.getLogger(__name__)
 MAX_EXTRACTION_ATTEMPTS = 2
 LEASE_SECONDS = 180
 
+# Namespace trạng thái hàng đợi v2 (OCR + LangGraph + RAG):
+# Ngăn tuyệt đối các worker cũ (Render cũ / máy dev đồng đội chạy nhánh cũ dùng chung Neon DB)
+# vốn chỉ query `status = 'queued'` tranh mất CV scan và đánh rớt nhầm.
+QUEUE_STATUS_QUEUED = "queued_v2"
+QUEUE_STATUS_PROCESSING = "processing_v2"
+ALL_QUEUED_STATUSES = ("queued_v2", "queued")
+ALL_PROCESSING_STATUSES = ("processing_v2", "processing")
+ALL_PENDING_STATUSES = ("queued_v2", "queued", "processing_v2", "processing")
+
 _WAKE_EVENT: asyncio.Event | None = None
 
 
@@ -60,7 +69,7 @@ async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None
     processed_count = sum(1 for it in items if it.status == "processed")
     duplicate_count = sum(1 for it in items if it.status == "duplicate")
     failed_count = sum(1 for it in items if it.status == "failed")
-    pending_count = sum(1 for it in items if it.status in ("queued", "processing"))
+    pending_count = sum(1 for it in items if it.status in ALL_PENDING_STATUSES)
 
     batch.processed_count = processed_count
     batch.duplicate_count = duplicate_count
@@ -121,7 +130,7 @@ async def claim_next_extraction_item(
     async with session_factory() as db:
         # Đánh fail các item bị treo lease quá số lần thử tối đa
         expired_stmt = update(CVExtractionItem).where(
-            CVExtractionItem.status == "processing",
+            CVExtractionItem.status.in_(ALL_PROCESSING_STATUSES),
             CVExtractionItem.lease_until < now,
             CVExtractionItem.attempts >= MAX_EXTRACTION_ATTEMPTS,
         )
@@ -140,9 +149,9 @@ async def claim_next_extraction_item(
 
         item_stmt = select(CVExtractionItem).where(
             or_(
-                CVExtractionItem.status == "queued",
+                CVExtractionItem.status.in_(ALL_QUEUED_STATUSES),
                 and_(
-                    CVExtractionItem.status == "processing",
+                    CVExtractionItem.status.in_(ALL_PROCESSING_STATUSES),
                     CVExtractionItem.lease_until < now,
                 ),
             ),
@@ -163,7 +172,7 @@ async def claim_next_extraction_item(
             return None
 
         token = uuid.uuid4().hex
-        item.status = "processing"
+        item.status = QUEUE_STATUS_PROCESSING
         item.stage_label = "Đang tải file & bóc tách CV..."
         item.lease_token = token
         item.lease_until = now + timedelta(seconds=LEASE_SECONDS)
@@ -324,7 +333,7 @@ async def process_one_extraction_item(
         # 5. Lưu Candidate + Resume + ResumeAttachment + Screening vào PostgreSQL
         async with session_factory() as db:
             item = await db.get(CVExtractionItem, item_id, with_for_update=True)
-            if item is None or item.status != "processing" or item.lease_token != token:
+            if item is None or item.status not in ALL_PROCESSING_STATUSES or item.lease_token != token:
                 return True
 
             candidate = Candidate(
@@ -524,9 +533,9 @@ async def run_screening_worker_loop(
                                     select(CVExtractionItem.id)
                                     .where(
                                         or_(
-                                            CVExtractionItem.status == "queued",
+                                            CVExtractionItem.status.in_(ALL_QUEUED_STATUSES),
                                             and_(
-                                                CVExtractionItem.status == "processing",
+                                                CVExtractionItem.status.in_(ALL_PROCESSING_STATUSES),
                                                 CVExtractionItem.lease_until < now,
                                             ),
                                         ),
