@@ -308,3 +308,71 @@ async def test_campaign_crud_lifecycle(api):
     assert res.status_code == 204
     res = await client.get(f"/api/campaigns/{exp['id']}", headers=h["recruiter_a"])
     assert res.status_code == 404
+
+
+async def test_expired_campaign_auto_closes_and_archive_removed(api):
+    """Đợt quá ngày kết thúc mà vẫn "Đang tuyển" → tự "Đã đóng"; không còn trạng thái "Lưu trữ"."""
+    from datetime import timedelta
+
+    from src.api.campaigns import _today
+
+    client, h = api
+    today = _today()
+    iso = lambda d: d.isoformat()  # noqa: E731
+    res = await client.post(
+        "/api/campaigns",
+        data={
+            "name": "Expiring",
+            "scoringMode": "ojt",
+            "jdText": JD_TEXT,
+            "startDate": iso(today - timedelta(days=30)),
+            "endDate": iso(today + timedelta(days=5)),
+        },
+        headers=h["recruiter_a"],
+    )
+    assert res.status_code == 201, res.text
+    cid = res.json()["id"]
+    url = f"/api/campaigns/{cid}"
+
+    res = await client.patch(url, json={"status": "published"}, headers=h["recruiter_a"])
+    assert res.status_code == 200 and res.json()["status"] == "published"
+
+    # Sửa ngày kết thúc về quá khứ khi đang tuyển → tự đóng
+    res = await client.patch(url, json={"endDate": iso(today - timedelta(days=1))}, headers=h["recruiter_a"])
+    assert res.status_code == 200 and res.json()["status"] == "closed"
+
+    # Không mở lại được khi chưa gia hạn; gia hạn cùng lúc thì được
+    res = await client.patch(url, json={"status": "published"}, headers=h["recruiter_a"])
+    assert res.status_code == 422 and res.json()["code"] == "CAMPAIGN_EXPIRED"
+    res = await client.patch(
+        url, json={"status": "published", "endDate": iso(today + timedelta(days=3))}, headers=h["recruiter_a"]
+    )
+    assert res.status_code == 200 and res.json()["status"] == "published"
+
+    # Thời gian trôi qua (giả lập bằng SQL) → danh sách & chi tiết đều thấy "closed"
+    async with async_session_factory() as session:
+        await session.execute(
+            text(
+                "UPDATE job_descriptions SET parsed_criteria = jsonb_set(parsed_criteria, '{campaign,end_date}', "
+                "to_jsonb(CAST(:d AS text))) WHERE id = :id"
+            ),
+            {"d": iso(today - timedelta(days=2)), "id": uuid.UUID(cid)},
+        )
+        await session.commit()
+    res = await client.get("/api/campaigns", params={"status": "published"}, headers=h["recruiter_a"])
+    assert cid not in {c["id"] for c in res.json()["items"]}
+    res = await client.get("/api/campaigns", params={"status": "closed"}, headers=h["recruiter_a"])
+    assert cid in {c["id"] for c in res.json()["items"]}
+    res = await client.get(url, headers=h["recruiter_a"])
+    assert res.json()["status"] == "closed"
+
+    # Không còn chuyển sang "archived"; dòng archived cũ được đọc thành "closed"
+    res = await client.patch(url, json={"status": "archived"}, headers=h["recruiter_a"])
+    assert res.status_code == 409 and res.json()["code"] == "INVALID_STATUS_TRANSITION"
+    async with async_session_factory() as session:
+        await session.execute(
+            text("UPDATE job_descriptions SET status = 'archived' WHERE id = :id"), {"id": uuid.UUID(cid)}
+        )
+        await session.commit()
+    res = await client.get(url, headers=h["recruiter_a"])
+    assert res.status_code == 200 and res.json()["status"] == "closed"

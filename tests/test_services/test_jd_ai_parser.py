@@ -276,3 +276,80 @@ async def test_domain_knowledge_grounded_and_classified():
     assert [d["name"] for d in parsed.domain_knowledge] == ["Hệ thống thanh toán quy mô lớn"]
     assert parsed.domain_knowledge[0]["is_mandatory"] is True
     assert any("Nghiệp vụ bảo hiểm" in w for w in parsed.warnings)
+
+
+# -----------------------------------------------------------------------------
+# RAG thư viện JD chuẩn — chỉ GỢI Ý (advisory), không điền hộ tiêu chí
+# -----------------------------------------------------------------------------
+
+
+def _standard_match(*, similarity: float = 0.82, mode: str = "pgvector"):
+    from src.services.jd_rag_service import StandardJDMatch
+
+    return StandardJDMatch(
+        slug="backend-python-senior",
+        title="Senior Backend Engineer (Python)",
+        role_family="backend",
+        level="senior",
+        domain="general",
+        summary="",
+        similarity=similarity,
+        retrieval_mode=mode,
+        mandatory_skills=["Python", "PostgreSQL", "Docker", "Redis", "Kafka", "SQL Query Optimization"],
+        domain_knowledge=["Thanh toán", "Database Indexing"],
+    )
+
+
+@pytest.fixture
+def fake_retrieve(monkeypatch):
+    calls: list[dict] = []
+    result: dict = {"matches": [_standard_match()]}
+
+    async def retrieve(query, **kwargs):
+        calls.append(kwargs)
+        return result["matches"]
+
+    monkeypatch.setattr("src.services.jd_rag_service.retrieve_standard_jds", retrieve)
+    return calls, result
+
+
+async def test_rag_suggestions_are_advisory_only(fake_retrieve):
+    parsed = await parse_jd(JD, VOCAB, extractor=_fake(_ai()))
+    suggestions = [w for w in parsed.warnings if w.startswith("Gợi ý từ JD chuẩn")]
+    assert len(suggestions) == 1
+    tip = suggestions[0].split("cân nhắc bổ sung", 1)[1]  # chỉ phần danh sách gợi ý (bỏ tên JD mẫu)
+    # Mục JD chưa nêu → được gợi ý
+    assert "Docker" in tip and "Redis" in tip and "SQL Query Optimization" in tip and "Database Indexing" in tip
+    # Mục JD đã có (Python, PostgreSQL, Kafka; "thanh toán" xuất hiện trong JD) → không gợi ý lại
+    assert "Python" not in tip and "PostgreSQL" not in tip and "Kafka" not in tip and "Thanh toán" not in tip
+    # KHÔNG trộn tiêu chí mẫu vào tiêu chí chấm của đợt
+    assert "Docker" not in parsed.mandatory_skills + parsed.preferred_skills
+    assert "Redis" not in parsed.mandatory_skills + parsed.preferred_skills
+    assert all(d["name"] != "Database Indexing" for d in parsed.domain_knowledge)
+
+
+async def test_rag_uses_pgvector_when_db_given(fake_retrieve):
+    calls, _ = fake_retrieve
+    sentinel_db = object()
+    await parse_jd(JD, VOCAB, extractor=_fake(_ai()), db=sentinel_db)  # type: ignore[arg-type]
+    assert calls[-1]["db"] is sentinel_db and calls[-1]["use_embeddings"] is True
+
+    await parse_jd(JD, VOCAB, extractor=_fake(_ai()))
+    assert calls[-1]["db"] is None and calls[-1]["use_embeddings"] is False
+
+
+async def test_rag_low_vector_similarity_is_ignored(fake_retrieve):
+    _, result = fake_retrieve
+    result["matches"] = [_standard_match(similarity=0.1)]
+    parsed = await parse_jd(JD, VOCAB, extractor=_fake(_ai()), db=object())  # type: ignore[arg-type]
+    assert not any(w.startswith("Gợi ý từ JD chuẩn") for w in parsed.warnings)
+
+
+async def test_rag_failure_never_breaks_parse(monkeypatch):
+    async def boom(query, **kwargs):
+        raise RuntimeError("pgvector missing")
+
+    monkeypatch.setattr("src.services.jd_rag_service.retrieve_standard_jds", boom)
+    parsed = await parse_jd(JD, VOCAB, extractor=_fake(_ai()))
+    assert parsed.parser == AI_PARSER
+    assert not any(w.startswith("Gợi ý từ JD chuẩn") for w in parsed.warnings)

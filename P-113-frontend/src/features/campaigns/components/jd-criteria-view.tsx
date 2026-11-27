@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
-import { Award, Briefcase, Compass, GraduationCap, Sparkles, TriangleAlert, Wrench } from 'lucide-react'
+import { Award, BookOpenCheck, Briefcase, Compass, GraduationCap, Sparkles, TriangleAlert, Wrench } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import SkillBadges from '@/features/campaigns/components/skill-badges'
 import { EMPLOYMENT_TYPE_LABELS, JOB_LEVEL_LABELS } from '@/features/campaigns/campaign-labels'
-import { formatCertificate, formatGpa, formatYears } from '@/features/campaigns/criteria-format'
+import { formatCertificate, formatGpa, formatYears, splitBenchmarkWarnings } from '@/features/campaigns/criteria-format'
 import { formatRange } from '@/lib/format'
 import type { ParsedJD } from '@/types/api'
 
@@ -60,6 +60,7 @@ function NamedBadges({
 
 export default function JDCriteriaView({ criteria: c, skillsSlot }: JDCriteriaViewProps) {
   const byAI = c.parser?.startsWith('llm') ?? false
+  const { checks, suggestions } = splitBenchmarkWarnings(c.warnings)
   const certs = (mandatory: boolean) =>
     c.certificates
       .filter((x) => x.isMandatory === mandatory)
@@ -80,13 +81,27 @@ export default function JDCriteriaView({ criteria: c, skillsSlot }: JDCriteriaVi
       </div>
       {c.summary && <p className="text-sm text-muted-foreground">{c.summary}</p>}
 
-      {c.warnings.length > 0 && (
+      {checks.length > 0 && (
         <Alert>
           <TriangleAlert className="size-4" />
           <AlertTitle>Cần kiểm tra lại</AlertTitle>
           <AlertDescription>
             <ul className="ml-4 list-disc">
-              {c.warnings.map((w) => (
+              {checks.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {suggestions.length > 0 && (
+        <Alert>
+          <BookOpenCheck className="size-4" />
+          <AlertTitle>Gợi ý bổ sung (tham khảo thư viện JD chuẩn)</AlertTitle>
+          <AlertDescription>
+            <ul className="ml-4 list-disc">
+              {suggestions.map((w) => (
                 <li key={w}>{w}</li>
               ))}
             </ul>
