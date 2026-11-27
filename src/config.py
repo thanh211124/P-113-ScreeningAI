@@ -90,6 +90,16 @@ class Settings(BaseSettings):
     rag_top_k: int = Field(default=3, ge=1, le=10)
     screening_evidence_max_repairs: int = Field(default=1, ge=0, le=2)
 
+    # Hybrid OCR cho PDF dạng scan & ảnh CV (Tesseract cục bộ -> fallback OpenAI Vision)
+    ocr_enabled: bool = True
+    ocr_engine: Literal["auto", "tesseract", "vision_llm", "off"] = "auto"
+    ocr_vision_fallback: bool = True
+    ocr_languages: str = "vie+eng"
+    ocr_dpi: int = Field(default=200, ge=120, le=300)
+    ocr_max_pages: int = Field(default=8, ge=1, le=20)
+    ocr_min_page_chars: int = Field(default=40, ge=10, le=200)
+    ocr_concurrency: int = Field(default=2, ge=1, le=6)
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -264,7 +264,7 @@ def test_unpack_cv_zip_and_parse_bytes():
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("__MACOSX/._cv1.txt", b"junk")
-        zf.writestr("notes.png", b"\x89PNG")
+        zf.writestr("notes.exe", b"MZ\x90\x00")
         zf.writestr(
             "batch/cv1.txt",
             b"Nguyen Van A\nEmail: a@test.com\nKinh nghiem:\n01/2021 - 12/2023 Python FastAPI PostgreSQL",

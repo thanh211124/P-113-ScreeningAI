@@ -236,9 +236,13 @@ async def process_one_extraction_item(
         )
 
         # 3b. Tạo bản sao PDF đã xóa vĩnh viễn PII (PyMuPDF) để xem trước trong Blind Mode
+        # LƯU Ý BẢO MẬT: Nếu là PDF dạng scan (ocr_used=True) hoặc file ảnh, `page.search_for()` không thể xóa chữ trên ảnh
+        # -> bắt buộc render bản PDF ẩn danh sạch từ `anonymized_text` để chống tuyệt đối rò rỉ PII trước Shortlist.
+        from src.services.pdf_redactor import render_anonymized_text_to_pdf
+
         is_pdf_resume = mime_type.lower() == "application/pdf" or filename.lower().endswith(".pdf")
         redacted_pdf_bytes: bytes | None = None
-        if is_pdf_resume:
+        if is_pdf_resume and not parsed_cv.ocr_used:
             try:
                 async with get_redaction_semaphore():
                     redacted_pdf_bytes = await asyncio.to_thread(
@@ -247,8 +251,19 @@ async def process_one_extraction_item(
                         parsed_cv.pii,
                         masked_code=parsed_cv.masked_code,
                     )
-            except Exception as redact_exc:  # noqa: BLE001 — không làm hỏng cả batch nếu PDF dị biệt
+            except Exception as redact_exc:  # noqa: BLE001 — fallback sang render PDF ẩn danh từ text
                 logger.warning("PDF PII redaction skipped for '%s': %s", filename, redact_exc)
+
+        if redacted_pdf_bytes is None:
+            try:
+                async with get_redaction_semaphore():
+                    redacted_pdf_bytes = await asyncio.to_thread(
+                        render_anonymized_text_to_pdf,
+                        parsed_cv.anonymized_text,
+                        masked_code=parsed_cv.masked_code,
+                    )
+            except Exception as render_exc:  # noqa: BLE001
+                logger.warning("Anonymized PDF fallback render failed for '%s': %s", filename, render_exc)
 
         # Cập nhật trạng thái stage để UI hiển thị realtime
         async with session_factory() as db:
