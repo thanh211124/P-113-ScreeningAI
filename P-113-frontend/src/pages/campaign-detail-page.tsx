@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from 'react-router'
-import { ArrowLeft, FileText, Lock, Trash2, Users } from 'lucide-react'
+import { ArrowLeft, CalendarX, FileText, Lock, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
@@ -61,6 +61,8 @@ export default function CampaignDetailPage() {
   }
 
   const archived = campaign.status === 'archived'
+  // endDate dạng yyyy-MM-dd → so sánh chuỗi với ngày hôm nay (giờ máy) là đủ.
+  const expired = Boolean(campaign.endDate && campaign.endDate < formatDate(new Date(), 'yyyy-MM-dd'))
   const scoringLocked = campaign.isLocked || archived
 
   function changeStatus(to: CampaignStatus) {
@@ -148,12 +150,22 @@ export default function CampaignDetailPage() {
         </div>
       </div>
 
+      {expired && campaign.status !== 'draft' && (
+        <Alert>
+          <CalendarX className="size-4" />
+          <AlertTitle>Đợt đã hết hạn ({formatDate(campaign.endDate)})</AlertTitle>
+          <AlertDescription>
+            Đợt quá ngày kết thúc được tự chuyển sang "Đã đóng". Muốn tuyển tiếp, hãy sửa ngày kết thúc rồi mở lại đợt.
+          </AlertDescription>
+        </Alert>
+      )}
+
       {campaign.isLocked && (
         <Alert>
           <Lock className="size-4" />
           <AlertTitle>Đợt đã có {campaign.screeningCount} hồ sơ được sàng lọc</AlertTitle>
           <AlertDescription>
-            JD và chế độ chấm điểm đã bị khoá để điểm số giữa các ứng viên nhất quán. Đợt không thể xoá, chỉ có thể đóng và lưu trữ.
+            JD và chế độ chấm điểm đã bị khoá để điểm số giữa các ứng viên nhất quán. Đợt không thể xoá, chỉ có thể đóng.
           </AlertDescription>
         </Alert>
       )}

@@ -4,8 +4,12 @@ export const CAMPAIGN_STATUS_LABELS: Record<CampaignStatus, string> = {
   draft: 'Nháp',
   published: 'Đang tuyển',
   closed: 'Đã đóng',
-  archived: 'Lưu trữ',
+  // Không còn chế độ lưu trữ — backend tự chuyển các dòng `archived` cũ về `closed`.
+  archived: 'Đã đóng',
 }
+
+/** Trạng thái hiển thị trong bộ lọc danh sách (không có "Lưu trữ"). */
+export const CAMPAIGN_STATUS_FILTERS: CampaignStatus[] = ['draft', 'published', 'closed']
 
 export const SCORING_MODE_LABELS: Record<ScoringMode, string> = {
   experienced: 'Experienced',
@@ -45,10 +49,7 @@ export const WEIGHT_LABELS: Record<string, string> = {
 export const STATUS_ACTIONS: Record<CampaignStatus, { to: CampaignStatus; label: string }[]> = {
   draft: [{ to: 'published', label: 'Mở đợt tuyển dụng' }],
   published: [{ to: 'closed', label: 'Đóng đợt' }],
-  closed: [
-    { to: 'published', label: 'Mở lại' },
-    { to: 'archived', label: 'Lưu trữ' },
-  ],
+  closed: [{ to: 'published', label: 'Mở lại' }],
   archived: [],
 }
 

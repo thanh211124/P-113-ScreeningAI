@@ -43,3 +43,14 @@ export function certificatesToLines(certs: Certificate[], isMandatory: boolean):
     .map(formatCertificate)
     .join('\n')
 }
+
+/** Khớp RAG_SUGGESTION_PREFIX ở backend (src/services/jd_ai_parser.py). */
+export const BENCHMARK_SUGGESTION_PREFIX = 'Gợi ý từ JD chuẩn'
+
+/** Tách cảnh báo thường và gợi ý tham khảo từ thư viện JD chuẩn (chỉ mang tính gợi ý, không phải tiêu chí chấm). */
+export function splitBenchmarkWarnings(warnings: string[]): { checks: string[]; suggestions: string[] } {
+  const checks: string[] = []
+  const suggestions: string[] = []
+  for (const w of warnings) (w.startsWith(BENCHMARK_SUGGESTION_PREFIX) ? suggestions : checks).push(w)
+  return { checks, suggestions }
+}
