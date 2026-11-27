@@ -56,7 +56,9 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
   const notifiedDoneRef = useRef<Set<string>>(new Set())
   const lastProcessedCountRef = useRef<Record<string, number>>({})
 
-  batchesRef.current = batches
+  useEffect(() => {
+    batchesRef.current = batches
+  }, [batches])
 
   const refreshCampaignViews = useCallback(
     (campaignId: string) => {
@@ -307,6 +309,7 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
   )
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function useExtractionQueue() {
   const ctx = useContext(ExtractionQueueContext)
   if (!ctx) {

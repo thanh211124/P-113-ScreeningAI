@@ -18,6 +18,7 @@ from langgraph.graph import END, StateGraph
 
 from src.schemas.interview import PlanContent
 from src.services.interview_context import find_grounding_issues, validate_grounding
+from src.services.interview_errors import InterviewError
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def build_interview_graph(
     repair_plan_fn: RepairPlanFn,
 ):
     """Compile LangGraph StateGraph cho quy trình lập kế hoạch phỏng vấn Vòng 2."""
-    from src.services.interview_planner import _snap_citations_to_source
+    from src.services.interview_planner import _question_length_issues, _snap_citations_to_source
 
     async def generate_initial_plan_node(state: InterviewGraphState) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -90,7 +91,7 @@ def build_interview_graph(
         t0 = time.perf_counter()
         content = state["content"]
         _snap_citations_to_source(content, state["context"])
-        issues = find_grounding_issues(content, state["context"])
+        issues = find_grounding_issues(content, state["context"]) + _question_length_issues(content)
         return {
             "content": content,
             "issues": issues,
@@ -98,7 +99,7 @@ def build_interview_graph(
                 state.get("agent_trace", []),
                 node="snap_and_check_grounding",
                 status="clean" if not issues else "needs_repair",
-                detail="Đạt grounding 100%" if not issues else f"Phát hiện {len(issues)} lỗi trích dẫn grounding",
+                detail="Đạt kiểm tra nội dung" if not issues else f"Phát hiện {len(issues)} lỗi nội dung",
                 started_at=t0,
             ),
         }
@@ -117,7 +118,7 @@ def build_interview_graph(
                 state.get("agent_trace", []),
                 node="self_repair_plan",
                 status="repaired",
-                detail=f"Tự sửa {len(issues)} lỗi trích dẫn (lượt {attempts})",
+                detail=f"Tự sửa {len(issues)} lỗi nội dung (lượt {attempts})",
                 started_at=t0,
             ),
         }
@@ -128,6 +129,8 @@ def build_interview_graph(
         remaining = state.get("issues") or []
         if remaining:
             logger.warning("Interview plan still invalid after self-repair: %s", " | ".join(remaining))
+        if _question_length_issues(content):
+            raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Câu hỏi được sinh quá dài; vui lòng tạo lại.")
         validate_grounding(content, state["context"])
         return {
             "content": content,

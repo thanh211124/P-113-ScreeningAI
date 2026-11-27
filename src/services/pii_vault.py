@@ -142,16 +142,17 @@ def audit_event(db: AsyncSession, user_id: uuid.UUID | None, screening_id: uuid.
 
 
 async def access_contact(db: AsyncSession, screening: Screening, user: User, reason: str,
-                         channel: str = "interview") -> tuple[dict[str, Any], uuid.UUID]:
+                         channel: str = "interview", fields: tuple[str, ...] = CONTACT_FIELDS) -> tuple[dict[str, Any], uuid.UUID]:
     from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_version
 
     await db.refresh(screening, attribute_names=["flags", "is_shortlisted", "is_rejected", "reviewed_by_id"], with_for_update=True)
     if derive_hitl_status(screening) != HITLStatus.FINAL_SHORTLISTED:
         raise InterviewError(403, "INTERVIEW_NOT_FINAL_SHORTLISTED", "Chỉ mở thông tin sau khi HR chốt Shortlist.")
     contact = await contact_for_candidate(db, screening.candidate)
+    selected = {field: contact.get(field) for field in fields}
     event = audit_event(db, user.id, screening.id, "PII_DE_ANONYMIZED", {
         "eventType": "PII_UNMASK", "reason": reason, "channel": channel,
         "hitlStatus": "final_shortlisted", "hitlVersion": get_hitl_version(screening),
-        "fields": [f for f in CONTACT_FIELDS if contact.get(f)], "requestId": uuid.uuid4().hex,
+        "fields": [field for field in fields if selected.get(field)], "requestId": uuid.uuid4().hex,
     })
-    return contact, event.id
+    return selected, event.id

@@ -14,6 +14,16 @@ from src.schemas.interview import PlanContent
 from src.services.interview_context import normalize
 
 logger = logging.getLogger(__name__)
+MAX_GENERATED_QUESTION_WORDS = 35
+
+
+def _question_length_issues(content: PlanContent) -> list[str]:
+    return [
+        f"Question #{index}: questionText có {len(question.question_text.split())} từ, "
+        f"vượt quá {MAX_GENERATED_QUESTION_WORDS} từ. Rút còn một câu hỏi trực tiếp, một ý chính."
+        for index, question in enumerate(content.questions)
+        if len(question.question_text.split()) > MAX_GENERATED_QUESTION_WORDS
+    ]
 
 
 def _compact_with_map(text: str) -> tuple[str, list[int]]:
@@ -130,9 +140,10 @@ async def generate_interview_plan(context: dict) -> PlanContent:
 
         async def _repair_plan(_ctx: dict, prev_reply: str, issues: list[str]) -> tuple[PlanContent, str]:
             repair_instruction = (
-                "JSON bạn vừa trả về bị từ chối bởi bộ kiểm duyệt grounding vì các lỗi sau:\n"
+                "JSON bạn vừa trả về có các lỗi sau:\n"
                 + "\n".join(f"- {msg}" for msg in issues)
-                + "\n\nHãy giữ nguyên cấu trúc JSON hợp lệ và CHỈ sửa các câu bị lỗi: "
+                + "\n\nHãy giữ nguyên cấu trúc JSON hợp lệ và CHỈ sửa các câu bị lỗi. "
+                "Rút `questionText` dài còn tối đa 35 từ, chỉ một ý chính. "
                 "mỗi `contextCitation` PHẢI là chuỗi con nguyên văn (copy exact substring, KHÔNG dịch sang tiếng Việt nếu nguồn là tiếng Anh) "
                 "nằm đúng trong trường `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
             )

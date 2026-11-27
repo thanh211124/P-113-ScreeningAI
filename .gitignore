@@ -55,6 +55,11 @@ DOCKER.md
 
 # Documentation & Specifications
 docs/
+!docs/
+docs/*
+!docs/specs/
+docs/specs/*
+!docs/specs/us19-21/
 ARCHITECTURE.md
 DEPLOY_AWS.md
 

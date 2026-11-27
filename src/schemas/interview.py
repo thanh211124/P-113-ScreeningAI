@@ -81,11 +81,14 @@ class ExportRequest(WireModel):
     include_pii: bool = False
     reason: Literal["interview_export"] | None = None
     calculation_id: UUID | None = None
+    questions_only: bool = False
 
     @model_validator(mode="after")
     def check_reason(self):
         if self.include_pii and self.reason is None:
             raise ValueError("Cần mục đích mở PII khi xuất thông tin liên hệ.")
+        if self.questions_only and (self.format != "pdf" or self.include_pii or self.calculation_id):
+            raise ValueError("PDF câu hỏi không kèm thông tin liên hệ hoặc bản tính đãi ngộ.")
         return self
 
 

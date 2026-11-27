@@ -11,8 +11,9 @@ from src.models.screening import Screening
 from src.schemas.interview import PlanContent
 from src.services.interview_errors import InterviewError
 
-PROMPT_VERSION = "bo01-interview-v1"
+PROMPT_VERSION = "bo01-interview-v2"
 PII_PATTERN = re.compile(r"[\w.+-]+@[\w.-]+\.[a-zA-Z]{2,}|(?:https?://|www\.)\S+|(?<!\d)(?:\+84|0)[\d .-]{8,12}(?!\d)")
+DECISION_CATEGORIES = frozenset({"technical_depth", "missing_skill", "project_probe"})
 
 
 def anonymous_text(text: str) -> str:
@@ -55,6 +56,7 @@ def _build_jd_fallback_text(job: JobDescription) -> str:
     for key, label in (
         ("requirements", "Requirements"),
         ("responsibilities", "Responsibilities"),
+        ("project_requirements", "Project Requirements"),
     ):
         vals = criteria.get(key)
         if isinstance(vals, list) and vals:
@@ -67,16 +69,28 @@ def _build_jd_fallback_text(job: JobDescription) -> str:
     return "\n".join(lines)
 
 
+def _skill_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [anonymous_text(skill).strip() for skill in value if isinstance(skill, str) and skill.strip()][:8]
+
+
 def build_interview_context(screening: Screening, job: JobDescription) -> dict[str, Any]:
     bd = screening.score_breakdown or {}
+    criteria = job.parsed_criteria if isinstance(job.parsed_criteria, dict) else {}
     cv = anonymous_text(remove_candidate_name(screening.resume.anonymized_text or "", screening.candidate.full_name))
-    jd = anonymous_text(job.raw_text or "")
-    if len(jd.strip()) < 20:
-        jd = anonymous_text(_build_jd_fallback_text(job))
+    raw_jd = anonymous_text(job.raw_text or "")
+    criteria_jd = anonymous_text(_build_jd_fallback_text(job))
+    jd = f"{raw_jd}\n{criteria_jd}" if len(raw_jd.strip()) >= 20 else criteria_jd
+    mandatory_skills = _skill_list(criteria.get("mandatory_skills"))
+    missing_skills = _skill_list(bd.get("missing_mandatory_skills"))
+    mandatory_lookup = {normalize(skill) for skill in mandatory_skills}
+    priority_gaps = [skill for skill in missing_skills if not mandatory_lookup or normalize(skill) in mandatory_lookup][:3]
     context = {
         "promptVersion": PROMPT_VERSION, "screeningId": str(screening.id), "jobTitle": job.title,
-        "mode": (job.parsed_criteria or {}).get("scoring_mode", "experienced"), "cv": cv, "jd": jd,
-        "missingSkills": bd.get("missing_mandatory_skills", []), "matchedSkills": bd.get("matched_mandatory_skills", []),
+        "mode": criteria.get("scoring_mode", "experienced"), "cv": cv, "jd": jd,
+        "mandatorySkills": mandatory_skills, "priorityGaps": priority_gaps,
+        "missingSkills": missing_skills, "matchedSkills": bd.get("matched_mandatory_skills", []),
         "warnings": [anonymous_text(str(s)) for s in (screening.flags or {}).get("anomalies", [])],
         "verifiedQuotes": [q for q in bd.get("verified_evidence_quotes", []) if normalize(q) in normalize(cv)],
     }
@@ -127,8 +141,16 @@ def find_grounding_issues(content: PlanContent, context: dict[str, Any]) -> list
         issues.append(
             "Cần ít nhất 3 câu có contextCitation hợp lệ, trong đó ít nhất 1 câu từ 'cv' và đúng 1 câu 'compensation_expectation'."
         )
+    if sum(q.category in DECISION_CATEGORIES for q in content.questions) < len(content.questions) - 2:
+        issues.append("Cần dành phần lớn câu hỏi cho năng lực quyết định của vị trí (technical_depth/missing_skill/project_probe).")
     if context.get("missingSkills") and "missing_skill" not in categories:
         issues.append("Có missingSkills nhưng thiếu câu hỏi category='missing_skill' trích từ 'jd'.")
+    if context.get("priorityGaps") and not any(
+        q.category == "missing_skill" and q.citation_source == "jd"
+        and normalize(q.target_skill_or_gap) in {normalize(skill) for skill in context["priorityGaps"]}
+        for q in content.questions
+    ):
+        issues.append("Thiếu câu hỏi kiểm chứng một priorityGap, targetSkillOrGap phải khớp kỹ năng và citationSource='jd'.")
     if context.get("warnings") and not categories.intersection({"timeline_verification", "document_clarification"}):
         issues.append("Có warnings nhưng thiếu câu hỏi category='timeline_verification' hoặc 'document_clarification'.")
     if PII_PATTERN.search(content.model_dump_json()):
@@ -151,8 +173,16 @@ def validate_grounding(content: PlanContent, context: dict[str, Any]) -> None:
             raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Câu hỏi chuyên môn phải có căn cứ CV/JD.")
     if grounded < 3 or cv_grounded < 1 or "compensation_expectation" not in categories:
         raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Cần ít nhất 3 câu có căn cứ, có câu gắn CV riêng và một câu kỳ vọng đãi ngộ.")
+    if sum(q.category in DECISION_CATEGORIES for q in content.questions) < len(content.questions) - 2:
+        raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Phần lớn câu hỏi phải kiểm tra năng lực quyết định của vị trí.")
     if context.get("missingSkills") and "missing_skill" not in categories:
         raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Cần hỏi kiểm chứng kỹ năng còn thiếu.")
+    if context.get("priorityGaps") and not any(
+        q.category == "missing_skill" and q.citation_source == "jd"
+        and normalize(q.target_skill_or_gap) in {normalize(skill) for skill in context["priorityGaps"]}
+        for q in content.questions
+    ):
+        raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Cần kiểm chứng kỹ năng bắt buộc còn thiếu với căn cứ từ JD.")
     if context.get("warnings") and not categories.intersection({"timeline_verification", "document_clarification"}):
         raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Cần hỏi làm rõ cảnh báo hồ sơ.")
     if PII_PATTERN.search(content.model_dump_json()):

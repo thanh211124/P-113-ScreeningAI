@@ -2,7 +2,7 @@
 
 Không dùng bảng riêng: mỗi đợt tuyển dụng = 1 dòng `job_descriptions` (schema V1 của nhóm).
 - Tên đợt              -> job_descriptions.title
-- Trạng thái           -> job_descriptions.status (job_status_enum: draft/published/closed/archived)
+- Trạng thái           -> job_descriptions.status (draft → published ⇄ closed; tự đóng khi quá end_date)
 - Tiêu chí đã bóc tách -> các cột lương/kinh nghiệm/học vấn + parsed_criteria (JSONB)
 - Chế độ chấm điểm     -> parsed_criteria['scoring_mode'] + job_descriptions.weights
 - Mô tả, thời gian, nguồn JD -> parsed_criteria['campaign'] (CAMPAIGN_META_KEY)
@@ -25,12 +25,12 @@ Khi đợt đã có hồ sơ sàng lọc (screenings.job_id) thì khoá JD + mod
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Annotated, Any, TypeAlias
 
 from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 
@@ -66,12 +66,19 @@ DB: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
 DEFAULT_DEPARTMENT = "Chưa phân loại"
 CAMPAIGN_META_KEY = "campaign"
 
+# Không còn chế độ "Lưu trữ" (archived): vòng đời đợt chỉ là draft → published ⇄ closed.
+# Giá trị `archived` vẫn còn trong job_status_enum (schema nhóm) — dòng cũ được chuyển về `closed`
+# khi đọc (xem `close_expired_campaigns`).
 _ALLOWED_TRANSITIONS: dict[JobStatus, set[JobStatus]] = {
-    JobStatus.DRAFT: {JobStatus.PUBLISHED, JobStatus.ARCHIVED},
+    JobStatus.DRAFT: {JobStatus.PUBLISHED},
     JobStatus.PUBLISHED: {JobStatus.CLOSED},
-    JobStatus.CLOSED: {JobStatus.PUBLISHED, JobStatus.ARCHIVED},
+    JobStatus.CLOSED: {JobStatus.PUBLISHED},
     JobStatus.ARCHIVED: set(),
 }
+
+# Ngày kết thúc đợt tính theo giờ Việt Nam (UTC+7) — đợt hết hạn từ 00:00 ngày sau end_date.
+_CAMPAIGN_TZ = timezone(timedelta(hours=7))
+_ISO_DATE_PATTERN = r"^\d{4}-\d{2}-\d{2}$"
 
 
 # -----------------------------------------------------------------------------
@@ -142,6 +149,47 @@ def _meta_date(meta: dict[str, Any], key: str) -> date | None:
         return date.fromisoformat(str(raw))
     except ValueError:
         return None
+
+
+def _today() -> date:
+    return datetime.now(_CAMPAIGN_TZ).date()
+
+
+def _is_expired(job: JobDescription, today: date | None = None) -> bool:
+    end = _meta_date(_meta(job), "end_date")
+    return end is not None and end < (today or _today())
+
+
+def _needs_auto_close(job: JobDescription) -> bool:
+    """Đợt đang tuyển nhưng đã quá ngày kết thúc, hoặc dòng cũ ở trạng thái `archived` (đã bỏ)."""
+    return job.status == JobStatus.ARCHIVED or (job.status == JobStatus.PUBLISHED and _is_expired(job))
+
+
+async def close_expired_campaigns(db: AsyncSession, job_id: uuid.UUID | None = None) -> int:
+    """Tự chuyển sang `closed`: đợt `published` đã quá `end_date`, và đợt `archived` cũ. Trả về số dòng đổi.
+
+    So sánh chuỗi ISO `YYYY-MM-DD` trong parsed_criteria['campaign']['end_date'] (đúng thứ tự thời gian),
+    chỉ áp dụng cho giá trị đúng định dạng để không lỗi cast với dữ liệu lạ.
+    """
+    end_text = JobDescription.parsed_criteria[CAMPAIGN_META_KEY]["end_date"].astext
+    expired = and_(
+        JobDescription.status == JobStatus.PUBLISHED,
+        end_text.op("~")(_ISO_DATE_PATTERN),
+        end_text < _today().isoformat(),
+    )
+    stmt = (
+        update(JobDescription)
+        .where(or_(expired, JobDescription.status == JobStatus.ARCHIVED))
+        .values(status=JobStatus.CLOSED, updated_at=func.now())
+        .execution_options(synchronize_session=False)
+    )
+    if job_id is not None:
+        stmt = stmt.where(JobDescription.id == job_id)
+    result = await db.execute(stmt)
+    changed = int(result.rowcount or 0)
+    if changed:
+        await db.commit()
+    return changed
 
 
 def _scoring_mode(job: JobDescription) -> ScoringMode:
@@ -244,6 +292,8 @@ async def _get_campaign(db: AsyncSession, campaign_id: uuid.UUID, user: User) ->
     # Không phân biệt "không tồn tại" và "không có quyền" — tránh lộ ID đợt của người khác.
     if not job or (not _can_see_all(user) and job.created_by_id != user.id):
         raise CampaignError(404, "CAMPAIGN_NOT_FOUND", "Không tìm thấy đợt tuyển dụng.")
+    if _needs_auto_close(job) and await close_expired_campaigns(db, job.id):
+        job.status = JobStatus.CLOSED
     return job
 
 
@@ -349,7 +399,7 @@ def _clean(value: str | None) -> str | None:
 
 def _ensure_editable(job: JobDescription) -> None:
     if job.status == JobStatus.ARCHIVED:
-        raise CampaignError(409, "CAMPAIGN_ARCHIVED", "Đợt tuyển dụng đã lưu trữ, không thể chỉnh sửa.")
+        raise CampaignError(409, "CAMPAIGN_ARCHIVED", "Đợt tuyển dụng đã đóng vĩnh viễn, không thể chỉnh sửa.")
 
 
 def _locked_error() -> CampaignError:
@@ -391,7 +441,7 @@ async def preview_jd(
     """Đọc thử JD và trả về tiêu chí bóc tách — không ghi DB."""
     text, source_type, filename = await _read_jd_input(jd_file, jd_text)
     vocab, _ = await _load_skill_index(db)
-    parsed = await parse_jd(text, known_skills=vocab)
+    parsed = await parse_jd(text, known_skills=vocab, db=db)
     return JDPreviewResponse(
         source_type=source_type,
         filename=filename,
@@ -418,7 +468,7 @@ async def create_campaign(
     _validate_dates(start_date, end_date)
     text, source_type, filename = await _read_jd_input(jd_file, jd_text)
     vocab, skill_ids = await _load_skill_index(db)
-    parsed = await parse_jd(text, known_skills=vocab)
+    parsed = await parse_jd(text, known_skills=vocab, db=db)
 
     job = JobDescription(
         code=_new_code(),
@@ -461,6 +511,7 @@ async def list_campaigns(
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> CampaignListResponse:
     """Danh sách đợt tuyển dụng (mới nhất trước). Recruiter chỉ thấy đợt của mình."""
+    await close_expired_campaigns(db)  # đợt hết hạn mà vẫn "Đang tuyển" → "Đã đóng" trước khi lọc
     conditions = []
     if not _can_see_all(current_user):
         conditions.append(JobDescription.created_by_id == current_user.id)
@@ -633,7 +684,16 @@ async def update_campaign(
                 "INVALID_STATUS_TRANSITION",
                 f"Không thể chuyển trạng thái từ '{job.status.value}' sang '{payload.status.value}'.",
             )
+        if payload.status == JobStatus.PUBLISHED and _is_expired(job):
+            raise CampaignError(
+                422,
+                "CAMPAIGN_EXPIRED",
+                "Đợt tuyển dụng đã quá ngày kết thúc — hãy gia hạn ngày kết thúc trước khi mở đợt.",
+            )
         job.status = payload.status
+    elif job.status == JobStatus.PUBLISHED and _is_expired(job):
+        # Sửa ngày kết thúc về quá khứ khi đợt đang tuyển → tự đóng.
+        job.status = JobStatus.CLOSED
 
     await db.commit()
     return await _to_detail(db, await _get_campaign(db, campaign_id, current_user))
@@ -655,7 +715,7 @@ async def replace_campaign_jd(
 
     text, source_type, filename = await _read_jd_input(jd_file, jd_text)
     vocab, skill_ids = await _load_skill_index(db)
-    parsed = await parse_jd(text, known_skills=vocab)
+    parsed = await parse_jd(text, known_skills=vocab, db=db)
     _apply_parsed(job, parsed, text, _scoring_mode(job), department=None, fallback_department=job.department)
     _set_meta(job, jd_source_type=source_type.value, jd_source_filename=filename)
     await _sync_jd_skills(db, job.id, job.parsed_criteria, skill_ids)
@@ -665,13 +725,13 @@ async def replace_campaign_jd(
 
 @router.delete("/{campaign_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_campaign(campaign_id: uuid.UUID, current_user: CampaignUser, db: DB) -> None:
-    """Xoá đợt (JD + jd_skills). Đợt đã có hồ sơ sàng lọc phải lưu trữ (archive) thay vì xoá."""
+    """Xoá đợt (JD + jd_skills). Đợt đã có hồ sơ sàng lọc không xoá được — chỉ đóng đợt."""
     job = await _get_campaign(db, campaign_id, current_user)
     if await _screening_count(db, job.id) > 0:
         raise CampaignError(
             409,
             "CAMPAIGN_HAS_SCREENINGS",
-            "Đợt đã có hồ sơ sàng lọc — hãy đóng và lưu trữ thay vì xoá.",
+            "Đợt đã có hồ sơ sàng lọc — không thể xoá, hãy đóng đợt.",
         )
     # Core DELETE: tránh ORM cascade lazy-load (không chạy được trong async session).
     await db.execute(delete(JDSkill).where(JDSkill.job_id == job.id))

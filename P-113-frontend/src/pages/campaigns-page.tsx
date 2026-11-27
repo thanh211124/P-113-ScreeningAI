@@ -14,7 +14,12 @@ import EmptyState from '@/components/empty-state'
 import ErrorState from '@/components/error-state'
 import PageHeader from '@/components/page-header'
 import CampaignStatusBadge from '@/features/campaigns/components/campaign-status-badge'
-import { CAMPAIGN_STATUS_LABELS, JD_SOURCE_LABELS, SCORING_MODE_LABELS } from '@/features/campaigns/campaign-labels'
+import {
+  CAMPAIGN_STATUS_FILTERS,
+  CAMPAIGN_STATUS_LABELS,
+  JD_SOURCE_LABELS,
+  SCORING_MODE_LABELS,
+} from '@/features/campaigns/campaign-labels'
 import { getErrorMessage } from '@/api/api-error'
 import { ROUTES } from '@/constants/routes'
 import { useCampaigns } from '@/hooks/use-campaigns'
@@ -71,7 +76,7 @@ export default function CampaignsPage() {
         >
           <TabsList>
             <TabsTrigger value={ALL}>Tất cả</TabsTrigger>
-            {(Object.keys(CAMPAIGN_STATUS_LABELS) as CampaignStatus[]).map((s) => (
+            {CAMPAIGN_STATUS_FILTERS.map((s) => (
               <TabsTrigger key={s} value={s}>
                 {CAMPAIGN_STATUS_LABELS[s]}
               </TabsTrigger>

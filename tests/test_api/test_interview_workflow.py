@@ -153,6 +153,18 @@ async def test_full_approval_worker_reveal_edit_calculate_export_and_revoke(work
                                      "includePii": True, "reason": "interview_export", "calculationId": calculation.json()["savedCalculationId"]})
         assert exported.status_code == 200, exported.text[:200]
         assert exported.content.startswith(b"%PDF") if fmt == "pdf" else "Phiếu phỏng vấn" in exported.text
+    questions_pdf = await client.post(base + "/interview/export", json={
+        "format": "pdf", "expectedVersion": version, "questionsOnly": True,
+    })
+    assert questions_pdf.status_code == 200, questions_pdf.text[:200]
+    assert questions_pdf.content.startswith(b"%PDF")
+    assert "filename*=UTF-8''%E1%BB%A8ng%20vi%C3%AAn%20Ki%E1%BB%83m%20Th%E1%BB%AD.pdf" in questions_pdf.headers["content-disposition"]
+    async with w["factory"]() as db:
+        name_access = (await db.scalars(select(AuditLog).where(
+            AuditLog.entity_id == w["screening_id"], AuditLog.action == "PII_DE_ANONYMIZED",
+        ))).all()
+        assert any((row.new_values or {}).get("channel") == "export_questions_pdf"
+                   and (row.new_values or {}).get("fields") == ["full_name"] for row in name_access)
     from src.services.interview_repository import load_screening
     async with w["factory"]() as db:
         screening, _ = await load_screening(db, w["screening_id"], lock=True)

@@ -36,6 +36,7 @@ from typing import Any, Protocol
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.agents.prompts import load_prompt
 from src.config import get_settings
@@ -176,8 +177,13 @@ async def parse_jd(
     known_skills: Iterable[tuple[str, Iterable[str]]] | None = None,
     *,
     extractor: JDExtractor | None = None,
+    db: AsyncSession | None = None,
 ) -> ParsedJD:
-    """Bóc tách JD: rule-based baseline + AI hiểu ngữ cảnh. Luôn trả kết quả (không fail vì AI)."""
+    """Bóc tách JD: rule-based baseline + AI hiểu ngữ cảnh. Luôn trả kết quả (không fail vì AI).
+
+    `db` (tuỳ chọn): khi có, bước đối chiếu Thư viện JD chuẩn dùng pgvector thật (embedding), không có thì
+    lùi về so khớp lexical. Kết quả đối chiếu CHỈ là gợi ý (warnings) — xem `_attach_rag_benchmark_suggestions`.
+    """
     known = [(name, list(aliases)) for name, aliases in (known_skills or [])]
     baseline = parse_jd_text(text, known_skills=known)  # raise JDParseError nếu JD quá ngắn/dài
 
@@ -199,62 +205,127 @@ async def parse_jd(
         baseline.warnings.append(
             "Không gọi được AI để phân tích JD (lỗi kết nối hoặc hết hạn mức) — đang dùng kết quả theo quy tắc."
         )
+        await _attach_rag_benchmark_suggestions(baseline, text, db=db)
         return baseline
 
     merged = merge_ai_result(baseline, ai, text, vocabulary, model=get_settings().model_classify)
-    await _attach_rag_benchmark_suggestions(merged, text)
+    await _attach_rag_benchmark_suggestions(merged, text, db=db)
     return merged
 
 
-async def _attach_rag_benchmark_suggestions(parsed: ParsedJD, raw_text: str) -> None:
-    """Đối chiếu JD đã bóc tách với Thư viện JD chuẩn (RAG) để gợi ý tiêu chí thường thiếu (không tự bịa skill)."""
+# Ngưỡng tương đồng tối thiểu (cosine) để JD chuẩn tìm bằng vector được dùng làm tham chiếu —
+# tránh gợi ý từ một mẫu không liên quan khi thư viện không có vị trí tương tự.
+RAG_MIN_VECTOR_SIMILARITY = 0.3
+RAG_SUGGESTION_TIMEOUT_SECONDS = 20.0
+RAG_MAX_SKILL_SUGGESTIONS = 5
+RAG_MAX_DOMAIN_SUGGESTIONS = 3
+RAG_SUGGESTION_PREFIX = "Gợi ý từ JD chuẩn"
+
+
+async def _attach_rag_benchmark_suggestions(
+    parsed: ParsedJD,
+    raw_text: str,
+    *,
+    db: AsyncSession | None = None,
+) -> None:
+    """Đối chiếu JD đã bóc tách với Thư viện JD chuẩn (RAG) → gợi ý các mục thường có mà JD đang thiếu.
+
+    Vai trò ADVISORY (chỉ gợi ý):
+    - JD chuẩn KHÔNG được đưa vào prompt bóc tách và KHÔNG được ghi vào mandatory/preferred_skills,
+      domain_knowledge... của đợt → không trộn tiêu chí mẫu vào JD thật, giữ nguyên kiểm chứng `is_grounded`.
+    - Chỉ thêm 1 dòng vào `warnings` để recruiter tự cân nhắc bổ sung khi rà soát tiêu chí (HITL).
+    - Mục nào đã xuất hiện trong văn bản JD thì không gợi ý lại.
+    - Mọi lỗi (thiếu pgvector, embedding API lỗi, timeout...) đều bị nuốt — không bao giờ làm fail parse JD.
+    """
     if not get_settings().rag_enabled:
         return
     try:
-        from src.services.jd_rag_service import (
-            build_structured_rag_query,
-            infer_level,
-            infer_role_family,
-            retrieve_standard_jds,
+        await asyncio.wait_for(
+            _rag_benchmark_suggestions(parsed, raw_text, db=db),
+            timeout=RAG_SUGGESTION_TIMEOUT_SECONDS,
         )
-
-        role_family = infer_role_family(
-            parsed.title,
-            mandatory_skills=parsed.mandatory_skills,
-            domain=parsed.domain,
-        )
-        level_hint = infer_level(
-            parsed.title,
-            experience_years_min=parsed.experience_years_min,
-            explicit_level=parsed.level,
-        )
-        query = build_structured_rag_query(
-            parsed.title,
-            role_family=role_family,
-            level=level_hint,
-            mandatory_skills=parsed.mandatory_skills,
-            domain=parsed.domain,
-        )
-        matches = await retrieve_standard_jds(
-            query,
-            role_family=role_family,
-            level=level_hint,
-            domain=parsed.domain,
-            top_k=2,
-            use_embeddings=False,
-        )
-        if not matches:
-            return
-        top = matches[0]
-        existing = {s.casefold() for s in (*parsed.mandatory_skills, *parsed.preferred_skills)}
-        missing_benchmark = [s for s in top.mandatory_skills if s.casefold() not in existing][:4]
-        if missing_benchmark:
-            parsed.warnings.append(
-                f"Tham chiếu JD chuẩn ({top.title}): cân nhắc bổ sung hoặc xác nhận các kỹ năng thường có — "
-                f"{', '.join(missing_benchmark)}."
-            )
-    except Exception as exc:  # noqa: BLE001 — RAG chỉ mang tính gợi ý, không bao giờ làm fail parse JD
+    except Exception as exc:  # noqa: BLE001 — RAG chỉ mang tính gợi ý
         logger.debug("JD RAG benchmark suggestion skipped: %s", type(exc).__name__)
+
+
+async def _rag_benchmark_suggestions(parsed: ParsedJD, raw_text: str, *, db: AsyncSession | None) -> None:
+    from src.services.jd_rag_service import (
+        build_structured_rag_query,
+        infer_level,
+        infer_role_family,
+        retrieve_standard_jds,
+    )
+
+    role_family = infer_role_family(
+        parsed.title,
+        mandatory_skills=parsed.mandatory_skills,
+        domain=parsed.domain,
+    )
+    level_hint = infer_level(
+        parsed.title,
+        experience_years_min=parsed.experience_years_min,
+        explicit_level=parsed.level,
+    )
+    query = build_structured_rag_query(
+        parsed.title,
+        role_family=role_family,
+        level=level_hint,
+        mandatory_skills=parsed.mandatory_skills,
+        domain=parsed.domain,
+    )
+    matches = await retrieve_standard_jds(
+        query,
+        db=db,
+        role_family=role_family,
+        level=level_hint,
+        domain=parsed.domain,
+        top_k=2,
+        use_embeddings=db is not None,  # có db → pgvector thật; không có → lexical fallback
+    )
+    if not matches:
+        return
+    top = matches[0]
+    if top.retrieval_mode != "lexical_fallback" and top.similarity < RAG_MIN_VECTOR_SIMILARITY:
+        return
+
+    text_folded = _fold(raw_text)
+    existing = {
+        _fold(s)
+        for s in (
+            *parsed.mandatory_skills,
+            *parsed.preferred_skills,
+            *(str(d.get("name") or "") for d in parsed.domain_knowledge),
+            *(str(c.get("name") or "") for c in parsed.certificates),
+        )
+        if s
+    }
+
+    def _missing(items: Iterable[str], limit: int) -> list[str]:
+        out: list[str] = []
+        for item in items:
+            name = (item or "").strip()
+            if not name or _fold(name) in existing or _term_in_text([name], text_folded):
+                continue
+            if name.casefold() not in (o.casefold() for o in out):
+                out.append(name)
+            if len(out) >= limit:
+                break
+        return out
+
+    missing_skills = _missing(top.mandatory_skills, RAG_MAX_SKILL_SUGGESTIONS)
+    missing_domain = _missing(top.domain_knowledge, RAG_MAX_DOMAIN_SUGGESTIONS)
+    if not missing_skills and not missing_domain:
+        return
+
+    parts: list[str] = []
+    if missing_skills:
+        parts.append(f"kỹ năng — {', '.join(missing_skills)}")
+    if missing_domain:
+        parts.append(f"nghiệp vụ — {', '.join(missing_domain)}")
+    parsed.warnings.append(
+        f"{RAG_SUGGESTION_PREFIX} ({top.title}): JD chưa nêu một số mục vị trí tương tự thường yêu cầu; "
+        f"cân nhắc bổ sung nếu phù hợp ({'; '.join(parts)}). Hệ thống KHÔNG tự thêm vào tiêu chí chấm."
+    )
 
 
 # -----------------------------------------------------------------------------

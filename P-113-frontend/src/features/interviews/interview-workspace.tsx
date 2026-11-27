@@ -39,7 +39,11 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   const [includeCalculation, setIncludeCalculation] = useState(false)
   const [editorEpoch, setEditorEpoch] = useState(0)
   const reveal = useMutation({ mutationFn: () => revealInterviewContact(campaignId, screeningId) })
-  const exporter = useMutation({ mutationFn: (format: 'md' | 'pdf') => exportInterview(campaignId, screeningId, { format, expectedVersion: plan.data?.activeVersion ?? 0, includePii, calculationId: includeCalculation ? calculationId : undefined }) })
+  const exporter = useMutation({ mutationFn: ({ format, questionsOnly = false }: { format: 'md' | 'pdf'; questionsOnly?: boolean }) => exportInterview(campaignId, screeningId, {
+    format, expectedVersion: plan.data?.activeVersion ?? 0, questionsOnly,
+    includePii: questionsOnly ? false : includePii,
+    calculationId: questionsOnly ? undefined : includeCalculation ? calculationId : undefined,
+  }) })
   const version = plan.data?.activeVersion ?? 0
   const archived = campaign.data?.status === 'archived'
   const busy = actions.generate.isPending || actions.activate.isPending || actions.save.isPending
@@ -63,8 +67,9 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   return <div className="space-y-5 rounded-lg border bg-card p-4 md:p-6">
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-xl font-semibold">{data.maskedCode ?? maskedCode}</h2><div className="mt-2 flex gap-2"><Badge variant="secondary">{statusLabel[data.state] ?? data.state}</Badge><Badge variant="outline">v{version}</Badge>{archived && <Badge variant="outline">Đợt đã lưu trữ</Badge>}</div></div>
-      <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => void plan.refetch()}><RefreshCw className="mr-2 size-4" />Tải trạng thái</Button>
-        <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => actions.generate.mutate({ mode: data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial', version })}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button></div>
+      <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => void plan.refetch()}><RefreshCw className="mr-2 size-4" />Tải trạng thái</Button>
+        <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => actions.generate.mutate({ mode: data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial', version })}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button>
+        <Button variant="outline" size="sm" disabled={!data.activePlan || data.sourceChanged || busy || exporter.isPending} onClick={() => exporter.mutate({ format: 'pdf', questionsOnly: true })}><Download className="mr-2 size-4" />{exporter.isPending ? 'Đang xuất PDF…' : 'Xuất PDF câu hỏi'}</Button></div>
     </header>
     {data.sourceChanged && <p role="alert" className="rounded-md border p-3 text-sm">Nguồn hồ sơ hoặc lần duyệt đã thay đổi. Hãy sinh và duyệt bản nháp mới trước khi xuất phiếu.</p>}
     {data.job?.errorCode && <p role="alert" className="text-sm text-destructive">{jobErrorMessage[data.job.errorCode] ?? `Tác vụ chưa hoàn tất (${data.job.attempts} lần thử; mã lỗi: ${data.job.errorCode}).`}</p>}
@@ -85,7 +90,7 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
       <label className="flex items-center gap-2"><Checkbox checked={includePii} onCheckedChange={(checked) => setIncludePii(checked === true)} />Kèm thông tin liên hệ (ghi audit)</label>
       <label className="flex items-center gap-2"><Checkbox checked={includeCalculation} disabled={!calculationId} onCheckedChange={(checked) => setIncludeCalculation(checked === true)} />Kèm bản tính đã lưu</label></div>
       <p className="text-xs text-muted-foreground">Phiếu dùng phiên bản đã lưu. Lưu nội dung đang sửa trước khi xuất.</p>
-      <div className="flex gap-2">{(['md', 'pdf'] as const).map((format) => <Button key={format} variant="outline" disabled={exporter.isPending || data.sourceChanged} onClick={() => exporter.mutate(format)}><Download className="mr-2 size-4" />Xuất {format === 'md' ? 'Markdown' : 'PDF'}</Button>)}</div>
+      <div className="flex gap-2">{(['md', 'pdf'] as const).map((format) => <Button key={format} variant="outline" disabled={exporter.isPending || data.sourceChanged} onClick={() => exporter.mutate({ format })}><Download className="mr-2 size-4" />Xuất {format === 'md' ? 'Markdown' : 'PDF'}</Button>)}</div>
     </footer>}
   </div>
 }
