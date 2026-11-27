@@ -37,9 +37,10 @@ data/*
 *.db
 *.sqlite3
 
-# Logs
+# Logs & deploy state
 logs/
 *.log
+.last_deployed_sha
 
 # Test coverage
 htmlcov/
