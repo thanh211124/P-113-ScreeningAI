@@ -18,8 +18,9 @@ class ScoringMode(enum.StrEnum):
 
 
 class JDSourceType(enum.StrEnum):
-    """Nguồn JD — lưu ở parsed_criteria['campaign']['jd_source_type']."""
+    """Nguồn JD / CV — lưu ở parsed_criteria['campaign']['jd_source_type'] hoặc ParsedCV."""
 
     PDF = "pdf"
     DOCX = "docx"
     TEXT = "text"
+    IMAGE = "image"

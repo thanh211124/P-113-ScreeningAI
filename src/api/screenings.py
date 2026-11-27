@@ -1737,8 +1737,9 @@ async def _ensure_redacted_pdf_key(
                     record.resume.parsed_data = fresh_data
                     return fresh_existing.strip()
 
+            is_scanned_ocr = bool(parsed_data.get("ocr_used"))
             redacted_bytes: bytes | None = None
-            if is_source_pdf:
+            if is_source_pdf and not is_scanned_ocr:
                 raw_key = await resolve_private_storage_key(db, record.resume.id, source_s3_key)
                 raw_bytes = await storage.download_file_bytes(raw_key)
                 if raw_bytes.lstrip().startswith(b"%PDF"):

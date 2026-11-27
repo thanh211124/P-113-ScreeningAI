@@ -15,7 +15,10 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app
-RUN useradd --uid 10001 --create-home appuser \
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --uid 10001 --create-home appuser \
     && mkdir -p /app/data \
     && chown appuser:appuser /app/data
 

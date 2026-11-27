@@ -24,15 +24,15 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useExtractionQueue } from '@/contexts/extraction-queue-context'
 import { formatBytes } from '@/features/screenings/screening-labels'
 import { cn } from '@/lib/utils'
 
-const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md', '.zip']
-const ACCEPT_ATTR = '.pdf,.docx,.txt,.md,.zip,application/pdf,application/zip'
+const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md', '.zip', '.png', '.jpg', '.jpeg', '.webp']
+const ACCEPT_ATTR =
+  '.pdf,.docx,.txt,.md,.zip,.png,.jpg,.jpeg,.webp,application/pdf,application/zip,image/png,image/jpeg,image/webp'
 
 const CERT_HINT_RE =
   /(?:^|[^a-z0-9])(cert|certificate|chung[_-\s]?chi|degree|diploma|bang[_-\s]?(?:cap|dai[_-\s]?hoc|cu[_-\s]?nhan|tot[_-\s]?nghiep|diem)|ielts|toeic|toefl|jlpt|aws|gcp|azure|transcript)(?:[^a-z0-9]|$)/i
@@ -154,7 +154,7 @@ export default function BatchResumeUploadDialog({
           {triggerLabel}
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-3xl">
+      <DialogContent className="flex max-h-[85vh] flex-col overflow-hidden sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Tải lên CV hàng loạt (Batch Screening)</DialogTitle>
           <DialogDescription>
@@ -232,7 +232,7 @@ export default function BatchResumeUploadDialog({
               <Upload className="size-8 text-muted-foreground" />
               <div className="text-sm font-medium">Kéo thả file CV / Chứng chỉ vào đây hoặc bấm để chọn file</div>
               <p className="text-xs text-muted-foreground">
-                Định dạng hỗ trợ: .pdf, .docx, .txt, .md, .zip — Bạn sẽ được xem lại & loại bỏ file trước khi trích xuất
+                Định dạng hỗ trợ: .pdf (cả bản scan OCR), .docx, .txt, .md, .png, .jpg, .webp, .zip — Bạn sẽ được xem lại &amp; loại bỏ file trước khi trích xuất
               </p>
             </div>
           )}
@@ -276,10 +276,10 @@ export default function BatchResumeUploadDialog({
                 </div>
               </div>
 
-              {/* Staged Files Table */}
-              <ScrollArea className="max-h-60 rounded-md border">
+              {/* Staged Files Table — native overflow-y-auto avoids Radix ScrollArea max-h overlap bug */}
+              <div className="max-h-[260px] overflow-x-auto overflow-y-auto rounded-md border">
                 <Table>
-                  <TableHeader>
+                  <TableHeader className="sticky top-0 z-10 bg-background">
                     <TableRow>
                       <TableHead>Tên file</TableHead>
                       <TableHead className="w-24">Định dạng</TableHead>
@@ -347,7 +347,7 @@ export default function BatchResumeUploadDialog({
                     })}
                   </TableBody>
                 </Table>
-              </ScrollArea>
+              </div>
 
               {/* Auto-Shortlist Options */}
               <div className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-muted/20 px-4 py-3">

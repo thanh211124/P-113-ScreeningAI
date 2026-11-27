@@ -26,9 +26,11 @@ bcrypt>=4.2.0
 google-auth>=2.36.0
 python-multipart>=0.0.18
 
-# Storage (MinIO / S3) & PDF Parsing
+# Storage (MinIO / S3) & PDF/Image OCR Parsing
 boto3>=1.35.0
 pymupdf>=1.25.0
+pillow>=11.0.0
+pytesseract>=0.3.13
 cryptography>=44.0.0
 reportlab>=4.2.0
 

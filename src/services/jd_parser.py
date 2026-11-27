@@ -49,13 +49,32 @@ class JDParseError(ValueError):
 # -----------------------------------------------------------------------------
 
 _TEXT_EXTENSIONS = (".txt", ".md", ".text")
+_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 
 
-def detect_source_type(filename: str | None, content: bytes) -> JDSourceType:
+def _is_image_bytes(content: bytes) -> bool:
+    """Nhận diện ảnh PNG / JPEG / WEBP bằng magic bytes."""
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return True
+    if content.startswith(b"\xff\xd8\xff"):
+        return True
+    if len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def detect_source_type(
+    filename: str | None,
+    content: bytes,
+    *,
+    allow_images: bool = False,
+) -> JDSourceType:
     """Nhận diện định dạng bằng magic bytes (không tin đuôi file / content-type từ client)."""
     name = (filename or "").lower()
     if content.startswith(b"%PDF"):
         return JDSourceType.PDF
+    if allow_images and _is_image_bytes(content):
+        return JDSourceType.IMAGE
     if content.startswith(b"PK\x03\x04"):
         if name.endswith(".docx") or _is_docx_zip(content):
             return JDSourceType.DOCX
@@ -67,7 +86,14 @@ def detect_source_type(filename: str | None, content: bytes) -> JDSourceType:
         )
     if not name or name.endswith(_TEXT_EXTENSIONS):
         return JDSourceType.TEXT
-    raise JDParseError("UNSUPPORTED_JD_FORMAT", "Chỉ hỗ trợ JD dạng PDF, DOCX hoặc Text (.txt, .md).")
+    if allow_images and name.endswith(_IMAGE_EXTENSIONS):
+        raise JDParseError("CORRUPTED_JD_FILE", "File ảnh bị hỏng hoặc không đúng định dạng PNG/JPG/WEBP.")
+    supported_msg = (
+        "Chỉ hỗ trợ CV dạng PDF, DOCX, Text (.txt, .md) hoặc Ảnh (.png, .jpg, .webp)."
+        if allow_images
+        else "Chỉ hỗ trợ JD dạng PDF, DOCX hoặc Text (.txt, .md)."
+    )
+    raise JDParseError("UNSUPPORTED_JD_FORMAT", supported_msg)
 
 
 def _is_docx_zip(content: bytes) -> bool:
@@ -78,37 +104,88 @@ def _is_docx_zip(content: bytes) -> bool:
         return False
 
 
-def extract_text(content: bytes, source_type: JDSourceType) -> str:
+def extract_text_with_meta(
+    content: bytes,
+    source_type: JDSourceType,
+    *,
+    enable_ocr: bool = True,
+) -> tuple[str, bool, str | None]:
+    """Trích xuất văn bản kèm metadata OCR: `(normalized_text, used_ocr, ocr_engine)`."""
     if not content:
         raise JDParseError("EMPTY_JD_FILE", "File JD rỗng.")
     if source_type == JDSourceType.PDF:
-        text = _extract_pdf(content)
-    elif source_type == JDSourceType.DOCX:
-        text = _extract_docx(content)
-    else:
-        text = _decode_text(content)
-    return normalize_text(text)
+        text, used_ocr, engine = _extract_pdf_with_meta(content, enable_ocr=enable_ocr)
+        return normalize_text(text), used_ocr, engine
+    if source_type == JDSourceType.IMAGE:
+        if not enable_ocr:
+            raise JDParseError("JD_NO_TEXT_LAYER", "File ảnh cần bật OCR để trích xuất văn bản.")
+        from src.services.ocr_service import extract_image_text_with_ocr
+
+        ocr_res = extract_image_text_with_ocr(content)
+        normalized = normalize_text(ocr_res.text)
+        if len(normalized) < MIN_JD_TEXT_LENGTH:
+            raise JDParseError(
+                "JD_NO_TEXT_LAYER",
+                "Không thể OCR đủ nội dung từ file ảnh (ảnh quá mờ hoặc thiếu chữ). Vui lòng tải ảnh nét hơn hoặc PDF.",
+            )
+        return normalized, ocr_res.used_ocr, ocr_res.engine
+    if source_type == JDSourceType.DOCX:
+        return normalize_text(_extract_docx(content)), False, None
+    return normalize_text(_decode_text(content)), False, None
 
 
-def _extract_pdf(content: bytes) -> str:
+def extract_text(content: bytes, source_type: JDSourceType) -> str:
+    text, _, _ = extract_text_with_meta(content, source_type, enable_ocr=True)
+    return text
+
+
+def _extract_pdf_with_meta(content: bytes, *, enable_ocr: bool = True) -> tuple[str, bool, str | None]:
     import fitz  # pymupdf — import muộn để module dùng được khi chỉ parse text
 
+    from src.config import get_settings
+    from src.services.ocr_service import PYMUPDF_LOCK
+
+    min_page_chars = get_settings().ocr_min_page_chars
+    has_scanned_page = False
     try:
-        with fitz.open(stream=content, filetype="pdf") as doc:
-            if doc.needs_pass:
-                raise JDParseError("ENCRYPTED_JD_FILE", "File PDF có mật khẩu, không đọc được.")
-            pages = [page.get_text("text", sort=True) for page in doc]
+        with PYMUPDF_LOCK:
+            with fitz.open(stream=content, filetype="pdf") as doc:
+                if doc.needs_pass:
+                    raise JDParseError("ENCRYPTED_JD_FILE", "File PDF có mật khẩu, không đọc được.")
+                pages: list[str] = []
+                for page in doc:
+                    p_text = page.get_text("text", sort=True) or ""
+                    if len(p_text.strip()) < min_page_chars:
+                        has_scanned_page = True
+                    pages.append(p_text)
     except JDParseError:
         raise
     except Exception as exc:  # pymupdf ném nhiều loại lỗi khác nhau cho file hỏng
         raise JDParseError("CORRUPTED_JD_FILE", "File PDF bị hỏng hoặc không đọc được.") from exc
 
     text = "\n".join(pages)
+    ocr_warnings: list[str] = []
+    if (has_scanned_page or len(text.strip()) < MIN_JD_TEXT_LENGTH) and enable_ocr and get_settings().ocr_enabled:
+        from src.services.ocr_service import extract_pdf_text_with_ocr
+
+        ocr_res = extract_pdf_text_with_ocr(content)
+        ocr_warnings = list(ocr_res.warnings)
+        if len(ocr_res.text.strip()) > len(text.strip()):
+            text = ocr_res.text
+            if len(text.strip()) >= MIN_JD_TEXT_LENGTH:
+                return text, ocr_res.used_ocr, ocr_res.engine
+
     if len(text.strip()) < MIN_JD_TEXT_LENGTH:
+        extra = f" ({'; '.join(ocr_warnings)})" if ocr_warnings else ""
         raise JDParseError(
             "JD_NO_TEXT_LAYER",
-            "PDF không có lớp văn bản (có thể là bản scan). Vui lòng tải file PDF xuất từ Word hoặc dán nội dung JD.",
+            f"PDF không có lớp văn bản (bản scan không đọc được chữ){extra}. Vui lòng tải bản scan rõ nét hơn hoặc PDF xuất từ Word.",
         )
+    return text, False, None
+
+
+def _extract_pdf(content: bytes) -> str:
+    text, _, _ = _extract_pdf_with_meta(content, enable_ocr=True)
     return text
 
 

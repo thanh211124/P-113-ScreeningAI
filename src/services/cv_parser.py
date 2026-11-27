@@ -31,7 +31,7 @@ from src.services.jd_parser import (
     _to_number,
     build_skill_vocabulary,
     detect_source_type,
-    extract_text,
+    extract_text_with_meta,
     normalize_text,
 )
 
@@ -119,6 +119,8 @@ class ParsedCV:
     anomalies: list[str] = field(default_factory=list)
     evidence_lines: list[str] = field(default_factory=list)
     attachment_texts: dict[str, str] = field(default_factory=dict)
+    ocr_used: bool = False
+    ocr_engine: str | None = None
 
     def to_parsed_data(self) -> dict[str, Any]:
         """Serialize sang JSONB `resumes.parsed_data` (KHÔNG chứa PII)."""
@@ -136,6 +138,8 @@ class ParsedCV:
             "anomalies": list(self.anomalies),
             "work_timeline": [asdict(item) for item in self.work_timeline],
             "evidence_lines": list(self.evidence_lines[:30]),
+            "ocr_used": self.ocr_used,
+            "ocr_engine": self.ocr_engine,
             "parser": "deterministic_cv_v1",
         }
 
@@ -144,7 +148,7 @@ class ParsedCV:
 # 2. Hỗ trợ giải nén batch ZIP & kiểm tra file
 # -----------------------------------------------------------------------------
 
-_SUPPORTED_CV_EXTS = (".pdf", ".docx", ".txt", ".md", ".text")
+_SUPPORTED_CV_EXTS = (".pdf", ".docx", ".txt", ".md", ".text", ".png", ".jpg", ".jpeg", ".webp")
 _PRIMARY_CV_NAME_RE = re.compile(
     r"(?:^|[^a-z0-9])(cv|resume|curriculum[_\-\s]?vitae|so[_\-\s]?yeu|profile)(?:[^a-z0-9]|$)",
     re.I,
@@ -240,8 +244,9 @@ def _extract_filename_person_slug(filename: str) -> str:
 
 def _safe_extract_text_for_matching(filename: str, content: bytes) -> str:
     try:
-        source_type = detect_source_type(filename, content)
-        return extract_text(content, source_type)
+        source_type = detect_source_type(filename, content, allow_images=True)
+        text, _, _ = extract_text_with_meta(content, source_type, enable_ocr=False)
+        return text
     except Exception:  # noqa: BLE001 — file ảnh scan không có text layer vẫn ghép được qua tên file
         return ""
 
@@ -1436,18 +1441,21 @@ def parse_cv_bytes(
         )
 
     try:
-        source_type = detect_source_type(filename, content)
-        raw_text = extract_text(content, source_type)
+        source_type = detect_source_type(filename, content, allow_images=True)
+        raw_text, ocr_used, ocr_engine = extract_text_with_meta(content, source_type, enable_ocr=True)
     except JDParseError as exc:
         raise CVParseError(exc.code.replace("JD_", "CV_"), exc.message) from exc
 
-    return parse_cv_text(
+    parsed = parse_cv_text(
         raw_text,
         source_type=source_type,
         file_hash=compute_file_hash(content),
         known_skills=known_skills,
         reference_date=reference_date,
     )
+    parsed.ocr_used = ocr_used
+    parsed.ocr_engine = ocr_engine
+    return parsed
 
 
 def parse_cv_text(
@@ -1526,15 +1534,16 @@ def parse_cv_text(
 
 
 def _extract_attachment_text_safe(filename: str, content: bytes) -> str:
-    """Trích xuất văn bản chứng chỉ/bằng cấp trong RAM; không làm lỗi hồ sơ nếu là bản scan ảnh."""
+    """Trích xuất văn bản chứng chỉ/bằng cấp trong RAM (có hỗ trợ OCR cho PDF scan & ảnh)."""
     if not content:
         return "[Tệp đính kèm rỗng]"
     try:
-        source_type = detect_source_type(filename, content)
-        return extract_text(content, source_type)
+        source_type = detect_source_type(filename, content, allow_images=True)
+        text, _, _ = extract_text_with_meta(content, source_type, enable_ocr=True)
+        return text
     except JDParseError as exc:
         if exc.code == "JD_NO_TEXT_LAYER":
-            return "[Tệp đính kèm dạng bản scan/ảnh không có lớp văn bản]"
+            return "[Tệp đính kèm dạng bản scan/ảnh không đọc được chữ]"
         return f"[Không đọc được văn bản tệp đính kèm: {exc.message}]"
     except Exception:  # noqa: BLE001 — không để 1 chứng chỉ lỗi làm hỏng cả CV chính
         return "[Không thể trích xuất văn bản từ tệp đính kèm]"
