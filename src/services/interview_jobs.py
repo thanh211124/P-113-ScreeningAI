@@ -16,9 +16,10 @@ from src.interview_config import get_interview_settings
 from src.models.base import utc_now
 from src.models.interview_workflow import InterviewGenerationJob
 from src.models.screening import Screening
-from src.services.interview_context import PROMPT_VERSION, build_interview_context, context_hash, validate_grounding
+from src.services.interview_context import PROMPT_VERSION, context_hash, validate_grounding
 from src.services.interview_errors import InterviewError
 from src.services.interview_planner import generate_interview_plan
+from src.services.manager_preferences import build_context
 
 logger = logging.getLogger(__name__)
 
@@ -184,7 +185,7 @@ async def process_one(session_factory, generator=generate_interview_plan,
             require_final(screening, campaign, mutation=True)
             if get_hitl_version(screening) != approval_version:
                 raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Lần duyệt đã thay đổi.")
-            context = build_interview_context(screening, campaign)
+            context = await build_context(db, screening, campaign)
             fingerprint = context_hash(context)
         content = await asyncio.wait_for(generator(context), timeout=get_interview_settings().llm_timeout_seconds)
         validate_grounding(content, context)
@@ -194,7 +195,7 @@ async def process_one(session_factory, generator=generate_interview_plan,
             if job.state != "running" or job.lease_token != token or job.lease_until <= utc_now():
                 return True
             require_final(screening, campaign, mutation=True)
-            if get_hitl_version(screening) != approval_version or context_hash(build_interview_context(screening, campaign)) != fingerprint:
+            if get_hitl_version(screening) != approval_version or context_hash(await build_context(db, screening, campaign)) != fingerprint:
                 raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Nguồn hồ sơ đã thay đổi.")
             state = await plan_state(db, screening.id)
             revision = await add_revision(db, state, screening, content, source="ai", input_hash=fingerprint, user_id=job.created_by_id)

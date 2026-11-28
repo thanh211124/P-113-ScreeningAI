@@ -12,6 +12,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import ErrorState from '@/components/error-state'
 import PlanEditor from '@/features/interviews/plan-editor'
 import CompensationPanel from '@/features/interviews/compensation-panel'
+import ManagerPreferenceForm from '@/features/interviews/manager-preference-form'
 import { exportInterview, revealInterviewContact } from '@/api/interviews'
 import { getErrorMessage } from '@/api/api-error'
 import { useCampaign } from '@/hooks/use-campaigns'
@@ -82,8 +83,9 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
       <ol className="space-y-4">{data.draft.questions.map((q) => <li key={q.orderIndex} className="rounded-md border p-3"><p className="font-medium">{q.orderIndex + 1}. {q.questionText}</p><p className="mt-1 text-sm text-muted-foreground">{q.rationale}</p><p className="mt-2 text-xs">Căn cứ: {q.contextCitation ?? 'Trao đổi kỳ vọng đãi ngộ'}</p></li>)}</ol>
       <AlertDialog><AlertDialogTrigger asChild><Button disabled={archived || busy}>Dùng bản nháp này</Button></AlertDialogTrigger><AlertDialogContent><AlertDialogHeader><AlertDialogTitle>Thay kế hoạch đang sử dụng?</AlertDialogTitle><AlertDialogDescription>Bản đang dùng vẫn được giữ trong lịch sử. Nội dung đã sửa trên màn hình cần lưu trước khi thay thế.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>Hủy</AlertDialogCancel><AlertDialogAction onClick={() => actions.activate.mutate({ revisionId: data.draft!.revisionId, version }, { onSuccess: () => setEditorEpoch((value) => value + 1) })}>Xác nhận dùng bản nháp</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     </DialogContent></Dialog>}
-    <Tabs defaultValue="plan"><TabsList><TabsTrigger value="plan">Kế hoạch & Câu hỏi</TabsTrigger><TabsTrigger value="compensation">Đãi ngộ Gross/Net</TabsTrigger></TabsList>
+    <Tabs defaultValue="plan"><TabsList><TabsTrigger value="plan">Kế hoạch & Câu hỏi</TabsTrigger><TabsTrigger value="preferences">Tiêu chí ưu tiên</TabsTrigger><TabsTrigger value="compensation">Đãi ngộ Gross/Net</TabsTrigger></TabsList>
       <TabsContent value="plan" className="mt-4">{data.activePlan ? <PlanEditor key={`${data.activePlan.planId}:${editorEpoch}`} content={data.activePlan} version={version} disabled={archived || busy} onSave={save} /> : <div className="rounded-lg border border-dashed p-8 text-center"><p className="font-medium">{data.state === 'running' ? 'Đang chuẩn bị câu hỏi theo hồ sơ' : 'Kế hoạch phỏng vấn chưa sẵn sàng'}</p><p className="mt-2 text-sm text-muted-foreground">Trạng thái tự cập nhật. Khi tác vụ hoàn tất, kế hoạch và câu hỏi sẽ xuất hiện ở đây.</p></div>}</TabsContent>
+      <TabsContent value="preferences" className="mt-4"><ManagerPreferenceForm campaignId={campaignId} screeningId={screeningId} disabled={archived} suggestedTopics={data.activePlan?.source === 'manual' ? data.activePlan.questions.filter((question) => ['technical_depth', 'missing_skill', 'project_probe'].includes(question.category)).map((question) => question.targetSkillOrGap).filter(Boolean) : []} /></TabsContent>
       <TabsContent value="compensation" className="mt-4"><CompensationPanel campaignId={campaignId} screeningId={screeningId} disabled={archived} onSaved={(id) => { setCalculationId(id); setIncludeCalculation(Boolean(id)) }} /></TabsContent>
     </Tabs>
     {data.activePlan && <footer className="space-y-3 border-t pt-4"><h3 className="font-semibold">Xuất phiếu cho hội đồng</h3><div className="flex flex-wrap gap-4 text-sm">
