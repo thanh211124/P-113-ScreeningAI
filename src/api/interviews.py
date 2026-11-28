@@ -40,7 +40,6 @@ from src.services.interview_context import context_hash, validate_grounding
 from src.services.interview_errors import InterviewError
 from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
 from src.services.interview_jobs import on_final_decision
-from src.services.manager_preferences import build_context, get_preference, preference_out, save_preference
 from src.services.interview_repository import (
     activate_revision,
     add_revision,
@@ -49,6 +48,7 @@ from src.services.interview_repository import (
     load_screening,
     plan_state,
 )
+from src.services.manager_preferences import build_context, get_preference, preference_out, save_preference
 from src.services.pii_vault import access_contact, audit_event
 
 router = APIRouter(tags=["Interview Round 2"])
