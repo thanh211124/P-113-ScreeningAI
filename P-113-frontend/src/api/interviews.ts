@@ -1,5 +1,5 @@
 import { api } from '@/api/client'
-import type { CompensationRequest, CompensationResult, InterviewCandidate, InterviewContact, InterviewContent, InterviewEnvelope } from '@/types/interviews'
+import type { CompensationRequest, CompensationResult, InterviewCandidate, InterviewContact, InterviewContent, InterviewEnvelope, ManagerPreference } from '@/types/interviews'
 
 const base = (campaignId: string, screeningId: string) => `/campaigns/${campaignId}/screenings/${screeningId}`
 
@@ -9,6 +9,14 @@ export async function getInterviewCandidates(campaignId: string, page = 1) {
 
 export async function getInterviewPlan(campaignId: string, screeningId: string) {
   return (await api.get<InterviewEnvelope>(`${base(campaignId, screeningId)}/interview/plan`)).data
+}
+
+export async function getManagerPreference(campaignId: string, screeningId: string) {
+  return (await api.get<ManagerPreference>(`${base(campaignId, screeningId)}/interview/preferences`)).data
+}
+
+export async function updateManagerPreference(campaignId: string, screeningId: string, preference: Pick<ManagerPreference, 'priorityTopics' | 'interviewStyle' | 'evaluationFocus'>) {
+  return (await api.put<ManagerPreference>(`${base(campaignId, screeningId)}/interview/preferences`, preference)).data
 }
 
 export async function generateInterviewPlan(campaignId: string, screeningId: string, mode: 'initial' | 'retry' | 'regenerate', expectedVersion: number) {

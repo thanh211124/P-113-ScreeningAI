@@ -1,10 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { activateInterviewDraft, generateInterviewPlan, getInterviewCandidates, getInterviewPlan, updateInterviewPlan } from '@/api/interviews'
+import { activateInterviewDraft, generateInterviewPlan, getInterviewCandidates, getInterviewPlan, getManagerPreference, updateInterviewPlan, updateManagerPreference } from '@/api/interviews'
+import type { ManagerPreference } from '@/types/interviews'
 import type { InterviewContent } from '@/types/interviews'
 
 export const interviewKeys = {
   candidates: (campaignId: string) => ['interviews', campaignId, 'candidates'] as const,
   plan: (campaignId: string, screeningId: string) => ['interviews', campaignId, screeningId, 'plan'] as const,
+  preference: (campaignId: string, screeningId: string) => ['interviews', campaignId, screeningId, 'preference'] as const,
+}
+
+export function useManagerPreference(campaignId: string, screeningId: string) {
+  const client = useQueryClient()
+  const queryKey = interviewKeys.preference(campaignId, screeningId)
+  const preference = useQuery({ queryKey, queryFn: () => getManagerPreference(campaignId, screeningId), enabled: Boolean(campaignId && screeningId), retry: false })
+  const save = useMutation({
+    mutationFn: (value: Pick<ManagerPreference, 'priorityTopics' | 'interviewStyle' | 'evaluationFocus'>) => updateManagerPreference(campaignId, screeningId, value),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey }),
+        client.invalidateQueries({ queryKey: interviewKeys.plan(campaignId, screeningId) }),
+      ])
+    },
+  })
+  return { preference, save }
 }
 
 export function useInterviewCandidates(campaignId: string, page = 1) {

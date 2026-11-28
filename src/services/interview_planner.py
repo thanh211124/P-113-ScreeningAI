@@ -7,6 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from openai import AsyncOpenAI
+from pydantic import ValidationError
 
 from src.config import get_settings
 from src.interview_config import get_interview_settings
@@ -128,15 +129,39 @@ async def generate_interview_plan(context: dict) -> PlanContent:
 
     async with AsyncOpenAI(**kwargs) as client:
 
+        async def _create_valid_plan(messages: list[dict[str, str]]) -> tuple[PlanContent, str]:
+            for attempt in range(2):
+                result = await client.chat.completions.create(
+                    model=model,
+                    temperature=0,
+                    messages=messages,
+                    response_format={"type": "json_object"},
+                )
+                raw_reply = result.choices[0].message.content or "{}"
+                try:
+                    return PlanContent.model_validate_json(raw_reply), raw_reply
+                except ValidationError as exc:
+                    if attempt:
+                        raise
+                    fields = [
+                        f"{'.'.join(map(str, issue['loc'])) or 'root'} ({issue['type']})"
+                        for issue in exc.errors(include_input=False, include_context=False, include_url=False)[:12]
+                    ]
+                    logger.warning("Interview plan schema rejected; requesting one repair (%d validation issues)", exc.error_count())
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": raw_reply},
+                        {"role": "user", "content": (
+                            "JSON vừa trả về không đúng schema kế hoạch. Các trường lỗi: "
+                            + "; ".join(fields)
+                            + ". Trả lại toàn bộ một JSON object đúng schema đã cung cấp; "
+                            "giữ 5–8 câu hỏi, orderIndex liên tục từ 0 và tổng thời lượng agenda bằng durationMinutes."
+                        )},
+                    ]
+            raise AssertionError("Unreachable schema repair state")
+
         async def _initial_plan(_ctx: dict) -> tuple[PlanContent, str]:
-            result = await client.chat.completions.create(
-                model=model,
-                temperature=0,
-                messages=base_messages,
-                response_format={"type": "json_object"},
-            )
-            raw_reply = result.choices[0].message.content or "{}"
-            return PlanContent.model_validate_json(raw_reply), raw_reply
+            return await _create_valid_plan(base_messages)
 
         async def _repair_plan(_ctx: dict, prev_reply: str, issues: list[str]) -> tuple[PlanContent, str]:
             repair_instruction = (
@@ -147,18 +172,11 @@ async def generate_interview_plan(context: dict) -> PlanContent:
                 "mỗi `contextCitation` PHẢI là chuỗi con nguyên văn (copy exact substring, KHÔNG dịch sang tiếng Việt nếu nguồn là tiếng Anh) "
                 "nằm đúng trong trường `cv` hoặc `jd` của dữ liệu gốc. Trả về đầy đủ JSON theo đúng schema."
             )
-            repair_result = await client.chat.completions.create(
-                model=model,
-                temperature=0,
-                messages=[
-                    *base_messages,
-                    {"role": "assistant", "content": prev_reply},
-                    {"role": "user", "content": repair_instruction},
-                ],
-                response_format={"type": "json_object"},
-            )
-            raw_reply = repair_result.choices[0].message.content or "{}"
-            return PlanContent.model_validate_json(raw_reply), raw_reply
+            return await _create_valid_plan([
+                *base_messages,
+                {"role": "assistant", "content": prev_reply},
+                {"role": "user", "content": repair_instruction},
+            ])
 
         content, _trace = await run_interview_graph(
             context,

@@ -60,6 +60,24 @@ class PlanEdit(PlanContent):
     expected_version: int = Field(ge=0)
 
 
+class ManagerPreferenceInput(WireModel):
+    priority_topics: list[str] = Field(default_factory=list, max_length=8)
+    interview_style: str = Field(default="", max_length=500)
+    evaluation_focus: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def clean_topics(self):
+        topics = [topic.strip() for topic in self.priority_topics]
+        if any(not topic or len(topic) > 100 for topic in topics):
+            raise ValueError("Mỗi chủ đề phải có 1–100 ký tự.")
+        if len({topic.casefold() for topic in topics}) != len(topics):
+            raise ValueError("Chủ đề ưu tiên không được trùng nhau.")
+        self.priority_topics = topics
+        self.interview_style = self.interview_style.strip()
+        self.evaluation_focus = self.evaluation_focus.strip()
+        return self
+
+
 class GenerateRequest(WireModel):
     mode: Literal["initial", "retry", "regenerate"] = "initial"
     expected_version: int = Field(default=0, ge=0)

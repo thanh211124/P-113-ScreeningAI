@@ -28,6 +28,7 @@ from src.schemas.interview import (
     CompensationInput,
     ExportRequest,
     GenerateRequest,
+    ManagerPreferenceInput,
     PlanContent,
     PlanEdit,
     RevealRequest,
@@ -35,10 +36,11 @@ from src.schemas.interview import (
 from src.security.dependencies import get_current_user
 from src.services.compensation_calculator import calculate_compensation, policy_for
 from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_version, user_role_str
-from src.services.interview_context import build_interview_context, context_hash, validate_grounding
+from src.services.interview_context import context_hash, validate_grounding
 from src.services.interview_errors import InterviewError
 from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
 from src.services.interview_jobs import on_final_decision
+from src.services.manager_preferences import build_context, get_preference, preference_out, save_preference
 from src.services.interview_repository import (
     activate_revision,
     add_revision,
@@ -88,7 +90,7 @@ async def envelope(db, screening, campaign):
     return {"screeningId": str(screening.id), "maskedCode": screening.candidate.masked_code, "state": status,
             "activeVersion": state.edit_version if state else 0,
             "sourceChanged": bool(active and (active.approval_version != get_hitl_version(screening) or
-                                              active.input_hash != context_hash(build_interview_context(screening, campaign)))),
+                                              active.input_hash != context_hash(await build_context(db, screening, campaign)))),
             "activePlan": {"planId": str(state.active_plan_id), **revision_out(active)} if active else None,
             "draft": revision_out(draft),
             "job": {"id": str(job.id), "state": job.state, "attempts": job.attempts, "errorCode": job.error_code} if job else None}
@@ -129,6 +131,25 @@ async def reveal_pii(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload: R
 async def get_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: DB):
     screening, campaign = await scoped(db, campaign_id, screening_id, user)
     return await envelope(db, screening, campaign)
+
+
+@router.get(BASE + "/interview/preferences")
+async def get_manager_preference(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: DB):
+    screening, campaign = await scoped(db, campaign_id, screening_id, user)
+    return {**preference_out(await get_preference(db, screening.reviewed_by_id, campaign.department), campaign.department),
+            "canEdit": screening.reviewed_by_id == user.id}
+
+
+@router.put(BASE + "/interview/preferences")
+async def put_manager_preference(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload: ManagerPreferenceInput,
+                                 user: CurrentUser, db: DB):
+    screening, campaign = await scoped(db, campaign_id, screening_id, user, mutation=True)
+    if screening.reviewed_by_id != user.id:
+        raise InterviewError(403, "PREFERENCE_OWNER_REQUIRED", "Chỉ người chốt shortlist được sửa tiêu chí ưu tiên của mình.")
+    row = await save_preference(db, user, campaign.department, payload)
+    result = preference_out(row, campaign.department)
+    await db.commit()
+    return {**result, "canEdit": True}
 
 
 @router.post(BASE + "/interview/generations")
@@ -184,7 +205,7 @@ async def edit_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload: Pl
     if not state.active_revision_id:
         raise InterviewError(409, "INTERVIEW_PLAN_NOT_READY", "Chưa có kế hoạch để chỉnh sửa.")
     content = PlanContent.model_validate(payload.model_dump(exclude={"expected_version"}))
-    context = build_interview_context(screening, campaign)
+    context = await build_context(db, screening, campaign)
     validate_grounding(content, context)
     revision = await add_revision(db, state, screening, content, source="manual", input_hash=context_hash(context), user_id=user.id)
     await activate_revision(db, state, screening, revision, user.id)
@@ -200,7 +221,7 @@ async def activate_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload
     revision = await db.get(InterviewPlanRevision, payload.draft_revision_id)
     if revision is None or revision.screening_id != screening.id:
         raise InterviewError(404, "INTERVIEW_RESOURCE_NOT_FOUND", "Không tìm thấy bản nháp.")
-    context = build_interview_context(screening, campaign)
+    context = await build_context(db, screening, campaign)
     if revision.input_hash != context_hash(context):
         raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Nguồn hồ sơ đã thay đổi.")
     validate_grounding(PlanContent.model_validate(revision.payload), context)
@@ -255,7 +276,7 @@ async def export_interview(campaign_id: uuid.UUID, screening_id: uuid.UUID, payl
     state = await plan_state(db, screening.id)
     check_version(state, payload.expected_version)
     revision = await db.get(InterviewPlanRevision, state.active_revision_id) if state.active_revision_id else None
-    if revision is None or revision.approval_version != get_hitl_version(screening) or revision.input_hash != context_hash(build_interview_context(screening, campaign)):
+    if revision is None or revision.approval_version != get_hitl_version(screening) or revision.input_hash != context_hash(await build_context(db, screening, campaign)):
         raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Chưa có kế hoạch hợp lệ cho lần duyệt này.")
     contact = None
     candidate_label = screening.candidate.masked_code

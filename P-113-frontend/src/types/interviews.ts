@@ -35,6 +35,14 @@ export interface InterviewEnvelope {
   job: { id: string; state: string; attempts: number; errorCode: string | null } | null
 }
 
+export interface ManagerPreference {
+  department: string
+  priorityTopics: string[]
+  interviewStyle: string
+  evaluationFocus: string
+  canEdit: boolean
+}
+
 export interface InterviewCandidate {
   screeningId: string
   maskedCode: string
