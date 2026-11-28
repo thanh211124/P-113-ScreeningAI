@@ -1,4 +1,48 @@
-import type { AIVerdict, HITLStatus, ScreeningStage } from '@/types/api'
+import type {
+  AIVerdict,
+  CertificateCheckStatus,
+  CertificateRequirementStatus,
+  HITLStatus,
+  ScreeningStage,
+} from '@/types/api'
+
+export const CERT_CHECK_STATUS_META: Record<CertificateCheckStatus, { label: string; className: string }> = {
+  verified: {
+    label: 'Đúng chủ sở hữu',
+    className:
+      'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300',
+  },
+  unconfirmed: {
+    label: 'Chưa xác minh',
+    className:
+      'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300',
+  },
+  name_mismatch: {
+    label: 'Sai tên — đã loại',
+    className:
+      'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300',
+  },
+  unreadable: {
+    label: 'Không đọc được',
+    className:
+      'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300',
+  },
+}
+
+export const CERT_REQUIREMENT_STATUS_META: Record<CertificateRequirementStatus, { label: string; className: string }> = {
+  met: { label: 'Đạt', className: CERT_CHECK_STATUS_META.verified.className },
+  needs_review: { label: 'Cần kiểm tra', className: CERT_CHECK_STATUS_META.unconfirmed.className },
+  score_below: { label: 'Điểm thấp', className: CERT_CHECK_STATUS_META.name_mismatch.className },
+  mentioned_in_cv: { label: 'Chỉ nhắc trong CV', className: CERT_CHECK_STATUS_META.unconfirmed.className },
+  missing: { label: 'Thiếu', className: CERT_CHECK_STATUS_META.name_mismatch.className },
+}
+
+export const CERT_IDENTIFIER_LABELS: Record<string, string> = {
+  name: 'họ tên',
+  email: 'email',
+  phone: 'SĐT',
+  dob: 'ngày sinh',
+}
 
 export const VERDICT_META: Record<
   AIVerdict,
@@ -102,6 +146,12 @@ export const WARNING_FLAG_META: Record<string, { label: string; shortLabel: stri
     shortLabel: 'Chờ duyệt điểm',
     className:
       'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300',
+  },
+  certificate_issue: {
+    label: 'Chứng chỉ cần kiểm tra (sai tên / hết hạn / thiếu bắt buộc)',
+    shortLabel: 'Chứng chỉ',
+    className:
+      'border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-900 dark:bg-orange-950/50 dark:text-orange-300',
   },
   anomaly_other: {
     label: 'Cảnh báo bất thường khác',

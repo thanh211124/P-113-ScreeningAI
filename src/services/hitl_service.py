@@ -26,6 +26,7 @@ from src.models.base import utc_now
 from src.models.hitl import AuditLog, HITLAction, HITLReview
 from src.models.screening import AIVerdict, Screening, ScreeningStage
 from src.models.user import User, UserRole
+from src.services.certificate_verifier import CERT_ANOMALY_PREFIXES
 from src.services.shortlist_service import rerank_campaign_screenings
 
 
@@ -201,14 +202,18 @@ def compute_warning_flags(screening: Screening) -> list[str]:
         codes.append("salary_exceeded")
     if has_pending_override(screening):
         codes.append("pending_override")
+    if bool(flags.get("certificate_issue", False)):
+        codes.append("certificate_issue")
     anomalies = flags.get("anomalies") or []
     has_other_anomaly = any(
         isinstance(a, str)
         and "chồng lấn thời gian" not in a.lower()
         and "khoảng trống việc làm" not in a.lower()
+        and not a.startswith(CERT_ANOMALY_PREFIXES)  # đã có mã riêng `certificate_issue`
         for a in anomalies
     )
-    if has_other_anomaly or (anomalies and not any(c in codes for c in ("date_overlap", "employment_gap"))):
+    known_codes = ("date_overlap", "employment_gap", "certificate_issue")
+    if has_other_anomaly or (anomalies and not any(c in codes for c in known_codes)):
         codes.append("anomaly_other")
     return codes
 

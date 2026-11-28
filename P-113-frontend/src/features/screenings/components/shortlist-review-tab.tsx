@@ -127,6 +127,7 @@ const FLAG_FILTER_LABELS: Record<string, string> = {
   employment_gap: 'Gap việc làm',
   salary_exceeded: 'Vượt ngân sách',
   pending_override: 'Chờ duyệt sửa điểm',
+  certificate_issue: 'Chứng chỉ cần kiểm tra',
 }
 
 const VERDICT_FILTER_LABELS: Record<string, string> = {
@@ -839,6 +840,7 @@ export default function CampaignScreeningTab({
                       <SelectItem value="employment_gap">Gap việc làm</SelectItem>
                       <SelectItem value="salary_exceeded">Vượt ngân sách</SelectItem>
                       <SelectItem value="pending_override">Chờ duyệt sửa điểm</SelectItem>
+                      <SelectItem value="certificate_issue">Chứng chỉ cần kiểm tra</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>

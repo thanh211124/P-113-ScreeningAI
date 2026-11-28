@@ -22,6 +22,25 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from src.models.campaign import JDSourceType
+from src.services.certificate_verifier import (
+    EMBEDDED_LINKS_HEADER,
+    STATUS_NAME_MISMATCH,
+    STATUS_VERIFIED,
+    CertificateCheck,
+    CertificateLink,
+    CvCertificateMention,
+    attach_link_context,
+    build_anomalies,
+    build_cv_certificate_anomalies,
+    classify_url,
+    detect_certificate_type,
+    extract_cv_certificate_mentions,
+    extract_holder_name,
+    find_text_links,
+    fold_text,
+    mask_urls,
+    verify_certificate,
+)
 from src.services.jd_parser import (
     _EDUCATION_LEVELS,
     _MONEY,
@@ -119,6 +138,10 @@ class ParsedCV:
     anomalies: list[str] = field(default_factory=list)
     evidence_lines: list[str] = field(default_factory=list)
     attachment_texts: dict[str, str] = field(default_factory=dict)
+    certificate_checks: list[CertificateCheck] = field(default_factory=list)
+    certificate_links: list[CertificateLink] = field(default_factory=list)
+    certificate_mentions: list[CvCertificateMention] = field(default_factory=list)
+    certificate_reference_date: str | None = None
     ocr_used: bool = False
     ocr_engine: str | None = None
 
@@ -140,6 +163,10 @@ class ParsedCV:
             "evidence_lines": list(self.evidence_lines[:30]),
             "ocr_used": self.ocr_used,
             "ocr_engine": self.ocr_engine,
+            "certificate_checks": [c.to_dict() for c in self.certificate_checks],
+            "certificate_links": [lk.to_dict() for lk in self.certificate_links],
+            "certificate_mentions": [m.to_dict() for m in self.certificate_mentions],
+            "certificate_reference_date": self.certificate_reference_date,
             "parser": "deterministic_cv_v1",
         }
 
@@ -306,6 +333,8 @@ def select_primary_and_attachments(
 
 def group_flat_files_into_bundles(
     raw_files: list[tuple[str, bytes]],
+    *,
+    ambiguous: list[str] | None = None,
 ) -> tuple[list[CandidateFileBundle], list[tuple[str, bytes]]]:
     """Tự động phân loại CV vs Chứng chỉ và ghép từng Chứng chỉ vào đúng CV trong batch phẳng.
 
@@ -315,6 +344,9 @@ def group_flat_files_into_bundles(
     3. `pii_name` (0.92): Họ tên ứng viên (không dấu) xuất hiện trong nội dung chứng chỉ.
     4. `filename_name` (0.85): Tên ứng viên trùng giữa tên file CV và tên file chứng chỉ
        (hoạt động ngay cả khi chứng chỉ là PDF ảnh scan không có lớp text).
+
+    Nếu >= 2 CV khớp NGANG NHAU (vd 2 ứng viên trùng họ tên) thì KHÔNG tự gán: chứng chỉ được trả về
+    unmatched và tên file được ghi vào `ambiguous` (nếu truyền) để recruiter tự xử lý.
 
     Trả về: (bundles, unmatched_certificates)
     """
@@ -367,6 +399,7 @@ def group_flat_files_into_bundles(
         best_idx: int | None = None
         best_method = ""
         best_score = 0.0
+        is_tie = False
 
         for idx, cv in enumerate(cv_entries):
             method = ""
@@ -398,8 +431,15 @@ def group_flat_files_into_bundles(
                 best_score = score
                 best_method = method
                 best_idx = idx
+                is_tie = False
+            elif score > 0 and score == best_score:
+                is_tie = True
 
-        if best_idx is not None:
+        if best_idx is not None and is_tie:
+            unmatched.append((cert["filename"], cert["content"]))
+            if ambiguous is not None:
+                ambiguous.append(cert["filename"])
+        elif best_idx is not None:
             cv_entries[best_idx]["attachments"].append(
                 MatchedAttachment(
                     filename=cert["filename"],
@@ -923,8 +963,11 @@ def _mask_candidate_name(text: str, full_name: str | None, replacement: str) -> 
     return masked
 
 
-def _anonymize_text(text: str, pii: CandidatePII, masked_code: str) -> str:
+def _anonymize_text(text: str, pii: CandidatePII, masked_code: str, *, number_links: bool = True) -> str:
     masked = unicodedata.normalize("NFC", text)
+    # Che URL TRƯỚC email/SĐT/tên: URL chứng chỉ thường chứa họ tên (credly.com/users/nguyen-van-an) và
+    # che từng phần sẽ làm lệch thứ tự đánh số [CERT_LINK #n] so với find_text_links().
+    masked = mask_urls(masked, numbered=number_links)
     masked = _EMAIL_RE.sub("[EMAIL]", masked)
     masked = _PHONE_RE.sub("[PHONE]", masked)
     masked = _INTL_PHONE_RE.sub("[PHONE]", masked)
@@ -1455,7 +1498,118 @@ def parse_cv_bytes(
     )
     parsed.ocr_used = ocr_used
     parsed.ocr_engine = ocr_engine
+    _merge_embedded_links(parsed, extract_embedded_links(content, source_type))
     return parsed
+
+
+MAX_EMBEDDED_LINKS = 50
+
+
+def extract_embedded_links(content: bytes, source_type: JDSourceType) -> list[tuple[str, str]]:
+    """Link gắn vào chữ (chữ "Xem chứng chỉ" trỏ tới Credly) — không xuất hiện trong văn bản đã trích.
+
+    Trả về [(url, chữ_gắn_link)]. PDF: annotation URI của pymupdf; DOCX: quan hệ hyperlink External.
+    Lỗi đọc → [] (không chặn việc parse CV).
+    """
+    try:
+        if source_type == JDSourceType.PDF:
+            return _pdf_links(content)
+        if source_type == JDSourceType.DOCX:
+            return _docx_links(content)
+    except Exception:  # noqa: BLE001 — link nhúng chỉ là thông tin phụ
+        return []
+    return []
+
+
+def _pdf_links(content: bytes) -> list[tuple[str, str]]:
+    import fitz
+
+    from src.services.ocr_service import PYMUPDF_LOCK
+
+    out: list[tuple[str, str]] = []
+    with PYMUPDF_LOCK, fitz.open(stream=content, filetype="pdf") as doc:
+        for page in doc:
+            for link in page.get_links():
+                uri = str(link.get("uri") or "")
+                if not uri.lower().startswith(("http://", "https://")):
+                    continue
+                anchor = ""
+                rect = link.get("from")
+                if rect is not None:
+                    anchor = (page.get_textbox(rect) or "").strip()
+                out.append((uri, re.sub(r"\s+", " ", anchor)[:200]))
+                if len(out) >= MAX_EMBEDDED_LINKS:
+                    return out
+    return out
+
+
+_DOCX_REL_RE = re.compile(r"<Relationship\b[^>]*>", re.I)
+_DOCX_HYPERLINK_RE = re.compile(r"<w:hyperlink\b[^>]*r:id=\"([^\"]+)\"[^>]*>(.*?)</w:hyperlink>", re.S)
+_DOCX_TEXT_RE = re.compile(r"<w:t[^>]*>([^<]*)</w:t>")
+_MAX_DOCX_XML_BYTES = 5 * 1024 * 1024
+
+
+def _docx_links(content: bytes) -> list[tuple[str, str]]:
+    import html
+
+    with zipfile.ZipFile(io.BytesIO(content)) as zf:
+        names = set(zf.namelist())
+        rels_name, doc_name = "word/_rels/document.xml.rels", "word/document.xml"
+        if rels_name not in names:
+            return []
+        if zf.getinfo(rels_name).file_size > _MAX_DOCX_XML_BYTES:
+            return []
+        rels_xml = zf.read(rels_name).decode("utf-8", errors="ignore")
+        doc_xml = ""
+        if doc_name in names and zf.getinfo(doc_name).file_size <= _MAX_DOCX_XML_BYTES:
+            doc_xml = zf.read(doc_name).decode("utf-8", errors="ignore")
+
+    targets: dict[str, str] = {}
+    for tag in _DOCX_REL_RE.findall(rels_xml):
+        if 'TargetMode="External"' not in tag:
+            continue
+        rid = re.search(r'Id="([^"]+)"', tag)
+        target = re.search(r'Target="([^"]+)"', tag)
+        if rid and target and target.group(1).lower().startswith(("http://", "https://")):
+            targets[rid.group(1)] = html.unescape(target.group(1))
+    anchors = {
+        rid: " ".join(_DOCX_TEXT_RE.findall(inner)).strip()
+        for rid, inner in _DOCX_HYPERLINK_RE.findall(doc_xml)
+    }
+    return [(url, html.unescape(anchors.get(rid, ""))[:200]) for rid, url in list(targets.items())[:MAX_EMBEDDED_LINKS]]
+
+
+def _merge_embedded_links(parsed: ParsedCV, embedded: list[tuple[str, str]]) -> None:
+    """Thêm link nhúng chưa có trong văn bản vào danh sách; URL đầy đủ ghi vào khối cuối `raw_text` (riêng tư)
+    để endpoint mở link sau Shortlist đọc lại được bằng `collect_certificate_links()` theo đúng thứ tự."""
+    def _key(u: str) -> str:
+        return re.sub(r"^(?:https?://)?(?:www\.)?", "", u.strip(), flags=re.I).rstrip("/").lower()
+
+    known = {_key(lk.url) for lk in parsed.certificate_links}
+    new_urls: list[str] = []
+    for url, anchor in embedded:
+        key = _key(url)
+        info = classify_url(url)
+        if info["kind"] != "cert" or key in known:
+            continue
+        known.add(key)
+        new_urls.append(url)
+        context = _anonymize_text(anchor, parsed.pii, parsed.masked_code, number_links=False) if anchor else ""
+        parsed.certificate_links.append(
+            CertificateLink(
+                index=len(parsed.certificate_links) + 1,
+                url=url,
+                host=info["host"],
+                platform=info["platform"],
+                is_suspicious=info["suspicious"],
+                imitates=info["imitates"],
+                source="embedded",
+                context=context[:200],
+                cert_type=detect_certificate_type(context),
+            )
+        )
+    if new_urls:
+        parsed.raw_text = f"{parsed.raw_text}\n\n{EMBEDDED_LINKS_HEADER}\n" + "\n".join(new_urls)
 
 
 def parse_cv_text(
@@ -1510,6 +1664,12 @@ def parse_cv_text(
     current_title = _extract_current_title(lines, pii)
     evidence_lines = _extract_evidence_lines(sections, anon_lines)
 
+    # Link chứng chỉ + chứng chỉ tự khai trong thân CV (URL đầy đủ chỉ nằm trong `normalized` = raw_text riêng tư)
+    cert_links = find_text_links(normalized)
+    attach_link_context(cert_links, anonymized)
+    ref = reference_date or datetime.now(UTC)
+    cert_mentions = extract_cv_certificate_mentions(anonymized, reference_date=ref)
+
     return ParsedCV(
         masked_code=masked_code,
         raw_text=normalized,
@@ -1530,6 +1690,9 @@ def parse_cv_text(
         max_employment_gap_years=max_gap_years,
         anomalies=anomalies,
         evidence_lines=evidence_lines,
+        certificate_links=cert_links,
+        certificate_mentions=cert_mentions,
+        certificate_reference_date=ref.date().isoformat(),
     )
 
 
@@ -1569,23 +1732,73 @@ def parse_cv_bundle(
         known_skills=known_skills,
         reference_date=reference_date,
     )
-    if not attachments:
-        return parsed
+    if attachments:
+        _merge_attachments(parsed, attachments, known_skills=known_skills, reference_date=reference_date)
 
+    # Chứng chỉ tự khai / link trong thân CV — đối chiếu chéo với tệp đính kèm (điểm lệch, hết hạn, link nghi vấn)
+    for warning in build_cv_certificate_anomalies(
+        parsed.certificate_mentions, parsed.certificate_links, parsed.certificate_checks
+    ):
+        if warning not in parsed.anomalies:
+            parsed.anomalies.append(warning)
+    return parsed
+
+
+def _merge_attachments(
+    parsed: ParsedCV,
+    attachments: list[MatchedAttachment] | list[tuple[str, bytes]],
+    *,
+    known_skills: Iterable[tuple[str, Iterable[str]]] | None,
+    reference_date: datetime | None,
+) -> None:
     attachment_blocks: list[str] = []
     combined_att_anon_lines: list[str] = []
 
-    for item in attachments:
+    for idx, item in enumerate(attachments, start=1):
         if isinstance(item, MatchedAttachment):
-            att_name, att_bytes = item.filename, item.content
+            att_name, att_bytes, att_method = item.filename, item.content, item.match_method
         else:
             att_name, att_bytes = item
+            att_method = "folder"
 
         raw_att = _extract_attachment_text_safe(att_name, att_bytes)
-        anon_att = _anonymize_text(raw_att, parsed.pii, parsed.masked_code)
+        # Kiểm tra chủ sở hữu trên văn bản GỐC (trước khi che PII) — xem src/services/certificate_verifier.py
+        check = verify_certificate(
+            raw_att,
+            pii=parsed.pii,
+            file_hash=compute_file_hash(att_bytes),
+            index=idx,
+            match_method=att_method,
+            reference_date=reference_date,
+        )
+        # Không đánh số link trong tệp đính kèm để không trùng [CERT_LINK #n] của thân CV
+        anon_att = _anonymize_text(raw_att, parsed.pii, parsed.masked_code, number_links=False)
+        if check.status == STATUS_NAME_MISMATCH:
+            # Tên người khác không bị che bởi PII của ứng viên → che riêng để không lưu/hiển thị PII bên thứ ba
+            holder = extract_holder_name(raw_att)
+            if holder:
+                anon_att = _mask_candidate_name(anon_att, holder, "[NGƯỜI KHÁC]")
+        check.searchable_text = fold_text(anon_att)
+        parsed.certificate_checks.append(check)
         parsed.attachment_texts[att_name] = anon_att
-        attachment_blocks.append(f"--- Attachment: {att_name} ---\n{anon_att}")
+
+        # Tiêu đề khối dùng số thứ tự thay cho tên file (tên file thường chứa họ tên ứng viên)
+        label = f"Tệp đính kèm #{idx}" + (f" — {check.cert_type}" if check.cert_type else "")
+        if check.status == STATUS_NAME_MISMATCH:
+            attachment_blocks.append(f"--- {label} [ĐÃ LOẠI: họ tên trên chứng chỉ không khớp ứng viên] ---")
+            continue
+        if not check.used_for_scoring:
+            attachment_blocks.append(f"--- {label} [CHƯA XÁC MINH: không đọc được nội dung] ---\n{anon_att}")
+            continue
+        status_note = "đã xác minh chủ sở hữu" if check.status == STATUS_VERIFIED else "chưa xác minh chủ sở hữu"
+        if check.is_expired:
+            status_note += "; đã hết hạn"
+        attachment_blocks.append(f"--- {label} [{status_note}] ---\n{anon_att}")
         combined_att_anon_lines.extend(line for line in anon_att.split("\n") if line.strip())
+
+    for warning in build_anomalies(parsed.certificate_checks):
+        if warning not in parsed.anomalies:
+            parsed.anomalies.append(warning)
 
     if attachment_blocks:
         section_text = "\n\n[ATTACHMENTS & CERTIFICATES]\n" + "\n\n".join(attachment_blocks)
@@ -1612,5 +1825,3 @@ def parse_cv_bundle(
         for line in combined_att_anon_lines:
             if len(line) >= 15 and not line.startswith("[") and len(parsed.evidence_lines) < 30:
                 parsed.evidence_lines.append(line[:300])
-
-    return parsed

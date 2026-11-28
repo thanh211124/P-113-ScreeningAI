@@ -127,6 +127,8 @@ export const jdCriteriaSchema = z
     gpaScale: z.enum(['4', '10', '100']),
     mandatoryCertificates: z.string(),
     preferredCertificates: z.string(),
+    /** Tên chứng chỉ (chữ thường) được chấp nhận dù đã hết hạn. */
+    acceptExpiredCertificates: z.array(z.string()),
     // 4. Lĩnh vực / Domain
     domain: z.string().trim().max(100, 'Lĩnh vực tối đa 100 ký tự'),
     mandatoryDomain: z.string(),

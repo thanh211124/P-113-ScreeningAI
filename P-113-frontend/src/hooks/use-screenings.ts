@@ -4,6 +4,7 @@ import {
   bulkProposeScreenings,
   decideDraftOverride,
   exportScreeningsFile,
+  getCertificateLinks,
   getOriginalResumeFile,
   getScreeningDetail,
   getScreenings,
@@ -35,6 +36,13 @@ export function useScreenings(campaignId: string, params: ScreeningListParams) {
     queryFn: () => getScreenings(campaignId, params),
     enabled: Boolean(campaignId),
     placeholderData: keepPreviousData,
+  })
+}
+
+/** Mỗi lần mở là 1 lượt truy cập PII có ghi audit ở backend → dùng mutation, không cache. */
+export function useCertificateLinkUrls(campaignId: string, screeningId: string) {
+  return useMutation({
+    mutationFn: () => getCertificateLinks(campaignId, screeningId),
   })
 }
 

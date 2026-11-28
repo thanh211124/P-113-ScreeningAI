@@ -21,6 +21,8 @@ import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import CertificateCheckPanel from '@/features/screenings/components/certificate-check-panel'
+import { CERT_CHECK_STATUS_META } from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
 import { useOriginalResumeFile } from '@/hooks/use-screenings'
 import { cn } from '@/lib/utils'
@@ -345,6 +347,7 @@ export default function CvDocumentPane({
             </div>
           )}
 
+          <CertificateCheckPanel campaignId={campaignId} detail={detail} />
           {detail.attachments.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 p-2">
               <Button
@@ -364,9 +367,17 @@ export default function CvDocumentPane({
                   variant={activeS3Key === att.s3Key ? 'default' : 'outline'}
                   className="h-7 max-w-[220px] px-2.5 text-xs"
                   onClick={() => handleSelectFileKey(att.s3Key)}
-                  title={`${att.fileName} (Ghép: ${att.matchMethod} · ${Math.round(att.matchConfidence * 100)}%)`}
+                  title={`${att.fileName} (Ghép: ${att.matchMethod} · ${Math.round(att.matchConfidence * 100)}%)${
+                    att.verification ? ` · ${CERT_CHECK_STATUS_META[att.verification.status].label}` : ''
+                  }`}
                 >
-                  <Award className="mr-1 size-3 shrink-0" />
+                  <Award
+                    className={cn(
+                      'mr-1 size-3 shrink-0',
+                      att.verification?.status === 'name_mismatch' && 'text-rose-600',
+                      att.verification?.status === 'verified' && !att.verification.isExpired && 'text-emerald-600',
+                    )}
+                  />
                   <span className="truncate">{att.fileName}</span>
                 </Button>
               ))}

@@ -1,9 +1,10 @@
 import { useState, type ReactNode } from 'react'
-import { Controller, useForm } from 'react-hook-form'
+import { Controller, useForm, useWatch } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -56,6 +57,7 @@ function toFormValues(c: CampaignDetail): JDCriteriaInput {
     gpaScale: j.gpaScale === 10 ? '10' : j.gpaScale === 100 ? '100' : '4',
     mandatoryCertificates: certificatesToLines(j.certificates, true),
     preferredCertificates: certificatesToLines(j.certificates, false),
+    acceptExpiredCertificates: j.certificates.filter((c) => c.acceptExpired).map((c) => c.name.toLowerCase()),
     domain: j.domain ?? '',
     mandatoryDomain: domainLines(true),
     preferredDomain: domainLines(false),
@@ -101,7 +103,7 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
           certificates: [
             ...parseCertificateLines(v.mandatoryCertificates, true),
             ...parseCertificateLines(v.preferredCertificates, false),
-          ],
+          ].map((c) => ({ ...c, acceptExpired: v.acceptExpiredCertificates.includes(c.name.toLowerCase()) })),
           domain: v.domain || null,
           domainKnowledge: [
             ...toLines(v.mandatoryDomain).map((name) => ({ name, isMandatory: true })),
@@ -120,6 +122,17 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
   })
 
   const busy = update.isPending
+  const [mandatoryCertText, preferredCertText] = useWatch({
+    control: form.control,
+    name: ['mandatoryCertificates', 'preferredCertificates'],
+  })
+  const certNames = [
+    ...new Set(
+      [...parseCertificateLines(mandatoryCertText, true), ...parseCertificateLines(preferredCertText, false)].map(
+        (c) => c.name,
+      ),
+    ),
+  ]
 
   return (
     <Dialog
@@ -291,6 +304,40 @@ export default function JDCriteriaDialog({ campaign, disabled }: JDCriteriaDialo
                 <Textarea id="jd-certs-preferred" rows={3} disabled={busy} {...form.register('preferredCertificates')} />
                 <FieldDescription>VD: AWS Solutions Architect, JLPT N2</FieldDescription>
               </Field>
+              {certNames.length > 0 && (
+                <Field className="sm:col-span-2">
+                  <FieldLabel>Chấp nhận chứng chỉ đã hết hạn</FieldLabel>
+                  <Controller
+                    control={form.control}
+                    name="acceptExpiredCertificates"
+                    render={({ field }) => (
+                      <div className="flex flex-wrap gap-x-5 gap-y-2">
+                        {certNames.map((name) => {
+                          const key = name.toLowerCase()
+                          return (
+                            <label key={key} className="flex items-center gap-2 text-sm">
+                              <Checkbox
+                                checked={field.value.includes(key)}
+                                disabled={busy}
+                                onCheckedChange={(checked) =>
+                                  field.onChange(
+                                    checked ? [...field.value, key] : field.value.filter((v) => v !== key),
+                                  )
+                                }
+                              />
+                              {name}
+                            </label>
+                          )
+                        })}
+                      </div>
+                    )}
+                  />
+                  <FieldDescription>
+                    Mặc định chứng chỉ quá hạn (IELTS/TOEIC quá 2 năm, AWS quá 3 năm…) bị đánh dấu "Cần kiểm tra". Tick để
+                    vẫn tính là đạt.
+                  </FieldDescription>
+                </Field>
+              )}
             </Section>
 
             <Section title="4. Lĩnh vực / Domain">
