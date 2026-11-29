@@ -18,6 +18,7 @@ import { getErrorMessage } from '@/api/api-error'
 import { useCampaign } from '@/hooks/use-campaigns'
 import { useInterviewActions, useInterviewPlan } from '@/hooks/use-interviews'
 import type { InterviewContent } from '@/types/interviews'
+import { useInterviewGenerationQueue } from '@/contexts/interview-generation-queue-context'
 
 interface Props { campaignId: string; screeningId: string; maskedCode: string }
 
@@ -35,6 +36,7 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   const plan = useInterviewPlan(campaignId, screeningId)
   const campaign = useCampaign(campaignId)
   const actions = useInterviewActions(campaignId, screeningId)
+  const generationQueue = useInterviewGenerationQueue()
   const [includePii, setIncludePii] = useState(false)
   const [calculationId, setCalculationId] = useState<string>()
   const [includeCalculation, setIncludeCalculation] = useState(false)
@@ -50,6 +52,15 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   const busy = actions.generate.isPending || actions.activate.isPending || actions.save.isPending
   const actionError = actions.generate.error || actions.activate.error || exporter.error || reveal.error
   const resetReveal = reveal.reset
+  useEffect(() => {
+    const tracked = generationQueue.jobs.find((job) => job.campaignId === campaignId && job.screeningId === screeningId)
+    if (!tracked || !plan.data?.job) return
+    const job = plan.data.job
+    const status = job.state as 'pending' | 'running' | 'ready' | 'failed' | 'cancelled'
+    if (tracked.status !== status || tracked.errorMessage !== job.errorCode) {
+      generationQueue.update(tracked.id, { status, errorMessage: job.errorCode })
+    }
+  }, [campaignId, generationQueue, plan.data?.job, screeningId])
   useEffect(() => {
     if (plan.isError) resetReveal()
     return () => resetReveal()
@@ -69,7 +80,7 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-xl font-semibold">{data.maskedCode ?? maskedCode}</h2><div className="mt-2 flex gap-2"><Badge variant="secondary">{statusLabel[data.state] ?? data.state}</Badge><Badge variant="outline">v{version}</Badge>{archived && <Badge variant="outline">Đợt đã lưu trữ</Badge>}</div></div>
       <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => void plan.refetch()}><RefreshCw className="mr-2 size-4" />Tải trạng thái</Button>
-        <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => actions.generate.mutate({ mode: data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial', version })}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button>
+        <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => { const mode = data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial'; const id = generationQueue.track({ campaignId, screeningId, maskedCode: data.maskedCode ?? maskedCode, status: 'pending' }); actions.generate.mutate({ mode, version }, { onError: (error) => generationQueue.update(id, { status: 'failed', errorMessage: getErrorMessage(error) }) }) }}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button>
         <Button variant="outline" size="sm" disabled={!data.activePlan || data.sourceChanged || busy || exporter.isPending} onClick={() => exporter.mutate({ format: 'pdf', questionsOnly: true })}><Download className="mr-2 size-4" />{exporter.isPending ? 'Đang xuất PDF…' : 'Xuất PDF câu hỏi'}</Button></div>
     </header>
     {data.sourceChanged && <p role="alert" className="rounded-md border p-3 text-sm">Nguồn hồ sơ hoặc lần duyệt đã thay đổi. Hãy sinh và duyệt bản nháp mới trước khi xuất phiếu.</p>}
