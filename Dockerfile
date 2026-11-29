@@ -16,7 +16,7 @@ ENV PATH="/opt/venv/bin:$PATH" \
 
 WORKDIR /app
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng \
+    && apt-get install -y --no-install-recommends tzdata tesseract-ocr tesseract-ocr-vie tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 10001 --create-home appuser \
     && mkdir -p /app/data \
@@ -24,6 +24,7 @@ RUN apt-get update \
 
 COPY --from=builder /opt/venv /opt/venv
 COPY --chown=appuser:appuser src/ ./src/
+COPY --chown=appuser:appuser config/ ./config/
 COPY --chown=appuser:appuser prompts/ ./prompts/
 COPY --chown=appuser:appuser data/standard_jds/ ./data/standard_jds/
 COPY --chown=appuser:appuser scripts/seed_standard_jds.py ./scripts/seed_standard_jds.py

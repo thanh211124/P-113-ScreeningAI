@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Annotated, Any, Literal, TypeAlias
 
 from fastapi import APIRouter, Body, Depends, FastAPI, File, Query, Request, UploadFile, status
@@ -313,7 +314,13 @@ def _build_interview_focus_points(s: Screening) -> list[InterviewFocusPointOut]:
     return points
 
 
-def _to_summary(s: Screening, *, blind_mode: bool = False, contact: dict | None = None) -> ScreeningSummary:
+def _to_summary(
+    s: Screening,
+    *,
+    blind_mode: bool = False,
+    contact: dict | None = None,
+    email_summary: tuple[str, str, datetime | None, str | None] | None = None,
+) -> ScreeningSummary:
     flags = safe_dict(s.flags)
     bd = safe_dict(s.score_breakdown)
     pd = safe_dict(getattr(s.resume, "parsed_data", None) if s.resume else None)
@@ -406,6 +413,10 @@ def _to_summary(s: Screening, *, blind_mode: bool = False, contact: dict | None 
         matched_preferred_skills=[str(x) for x in (bd.get("matched_preferred_skills") or [])],
         evidence_quote_count=len(bd.get("evidence_quotes") or []),
         candidate_pii=summary_pii,
+        email_draft_status=email_summary[0] if email_summary else None,
+        email_draft_id=email_summary[1] if email_summary else None,
+        interview_start_utc=email_summary[2] if email_summary else None,
+        interview_tz=email_summary[3] if email_summary else None,
         created_at=s.created_at,
         updated_at=s.updated_at,
     )
@@ -1358,7 +1369,14 @@ async def list_screenings(
             await db.commit()
 
     return ScreeningListResponse(
-        items=[_to_summary(row, blind_mode=effective_blind, contact=contacts.get(row.id)) for row in page_rows],
+        items=[
+            _to_summary(
+                row,
+                blind_mode=effective_blind,
+                contact=contacts.get(row.id),
+            )
+            for row in page_rows
+        ],
         total=total,
         total_count=len(all_rows),
         page=page,

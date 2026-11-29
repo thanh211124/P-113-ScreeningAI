@@ -110,6 +110,20 @@ class Settings(BaseSettings):
     ocr_min_page_chars: int = Field(default=40, ge=10, le=200)
     ocr_concurrency: int = Field(default=2, ge=1, le=6)
 
+    # Outbound Interview Invitation Email (SMTP / Dry-run)
+    company_name: str = "ScreeningAI"
+    smtp_host: str = ""
+    smtp_port: int = Field(default=587, ge=1, le=65535)
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = "no-reply@screeningai.local"
+    smtp_from_name: str = "ScreeningAI Recruitment"
+    smtp_use_tls: bool = True
+    smtp_use_ssl: bool = False
+    smtp_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+    email_send_rate_limit_per_minute: int = Field(default=20, ge=1, le=200)
+    email_schedule_config_path: str = "config/interview_schedule.yaml"
+
 
 @lru_cache
 def get_settings() -> Settings:

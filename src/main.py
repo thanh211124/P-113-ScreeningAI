@@ -1,14 +1,17 @@
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from src.api.auth import router as auth_router
 from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
+from src.api.interview_emails import router as interview_emails_router
 from src.api.interviews import router as interviews_router
 from src.api.routes import router
 from src.api.screenings import candidate_documents_router, register_screening_error_handlers
@@ -91,18 +94,88 @@ app.include_router(candidate_documents_router, prefix="/api")
 app.include_router(candidate_documents_router, prefix="/api/v1")
 app.include_router(interviews_router, prefix="/api")
 app.include_router(interviews_router, prefix="/api/v1")
+app.include_router(interview_emails_router, prefix="/api")
+app.include_router(interview_emails_router, prefix="/api/v1")
 register_campaign_error_handlers(app)
 register_screening_error_handlers(app)
 
 
+def _get_request_id(request: Request) -> str:
+    rid = getattr(request.state, "request_id", None)
+    if isinstance(rid, str) and rid:
+        return rid
+    rid = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    request.state.request_id = rid
+    return rid
+
+
 @app.exception_handler(InterviewError)
 async def interview_error_handler(request: Request, exc: InterviewError):
-    return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "message": exc.message})
+    payload: dict[str, object] = {
+        "code": exc.code,
+        "message": exc.message,
+        "request_id": _get_request_id(request),
+    }
+    if exc.field:
+        payload["field"] = exc.field
+    return JSONResponse(status_code=exc.status_code, content=payload)
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_error_handler(request: Request, exc: RequestValidationError):
+    fields: dict[str, str] = {}
+    first_field: str | None = None
+    messages: list[str] = []
+    for err in exc.errors():
+        loc = [str(part) for part in err.get("loc", ()) if part not in ("body", "query", "path")]
+        raw_msg = str(err.get("msg") or "Dữ liệu không hợp lệ.")
+        if raw_msg.startswith("Value error, "):
+            raw_msg = raw_msg[len("Value error, ") :]
+        field_name = loc[-1] if loc else ("endUtc" if "kết thúc" in raw_msg.lower() else "payload")
+        if first_field is None:
+            first_field = field_name
+        fields[field_name] = raw_msg
+        messages.append(raw_msg)
+    payload: dict[str, object] = {
+        "code": "VALIDATION_ERROR",
+        "message": messages[0] if len(messages) == 1 else "; ".join(dict.fromkeys(messages)),
+        "fields": fields,
+        "request_id": _get_request_id(request),
+    }
+    if first_field:
+        payload["field"] = first_field
+    return JSONResponse(status_code=422, content=payload)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    request_id = _get_request_id(request)
+    logger.exception("Unhandled error [%s] %s %s", request_id, request.method, request.url.path)
+    err_text = str(exc)
+    if "UndefinedTableError" in err_text or "does not exist" in err_text:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "code": "DB_SCHEMA_NOT_READY",
+                "message": "Cơ sở dữ liệu chưa được cập nhật bảng dữ liệu mới (migration chưa chạy).",
+                "request_id": request_id,
+            },
+        )
+    return JSONResponse(
+        status_code=500,
+        content={
+            "code": "INTERNAL_SERVER_ERROR",
+            "message": "Hệ thống gặp sự cố khi xử lý yêu cầu.",
+            "request_id": request_id,
+        },
+    )
 
 
 @app.middleware("http")
 async def private_api_responses(request: Request, call_next):
+    request_id = _get_request_id(request)
     response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
     return response

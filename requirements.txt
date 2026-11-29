@@ -45,3 +45,4 @@ httpx>=0.28.0
 
 # Eval
 pyyaml>=6.0
+tzdata>=2024.1

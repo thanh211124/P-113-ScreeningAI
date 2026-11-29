@@ -4,12 +4,17 @@ export interface ApiError {
   status: number
   code: string
   message: string
+  field?: string
+  requestId?: string
   fieldErrors?: Record<string, string>
 }
 
 export interface ApiErrorResponse {
   code?: string
   message?: string
+  field?: string
+  request_id?: string
+  requestId?: string
   fieldErrors?: Record<string, string>
   fields?: Record<string, string>
 }
@@ -450,6 +455,10 @@ export interface ScreeningSummary {
   matchedPreferredSkills: string[]
   evidenceQuoteCount: number
   candidatePii?: CandidatePII | null
+  emailDraftStatus?: 'draft' | 'sending' | 'sent' | 'failed' | 'unknown' | null
+  emailDraftId?: string | null
+  interviewStartUtc?: string | null
+  interviewTz?: string | null
   createdAt: string
   updatedAt: string
 }
