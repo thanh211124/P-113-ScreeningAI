@@ -27,6 +27,7 @@ from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
 from src.models.job import JobDescription
 from src.models.screening import Screening
 from src.models.user import User
+from src.services.certificate_verifier import evaluate_certificate_requirements, has_certificate_issue
 from src.services.cv_parser import CVParseError, MatchedAttachment, parse_cv_bundle
 from src.services.hitl_service import HITLStatus, ProposeAction, apply_propose_review
 from src.services.pdf_redactor import get_redaction_semaphore, redact_pdf_pii
@@ -236,6 +237,8 @@ async def process_one_extraction_item(
             mime_type = item.mime_type
             attachments_meta: list[dict[str, Any]] = list(item.attachments_meta or [])
             uploaded_by_id = batch.uploaded_by_id
+            # Hạn chứng chỉ tính theo NGÀY UPLOAD (không theo lúc xem) để kết quả không tự đổi theo thời gian
+            uploaded_at = item.created_at
             vocab, _ = await _load_skill_index(db)
 
         # 2. Tải file gốc & chứng chỉ đính kèm từ Object Storage (R2/S3) vào RAM
@@ -262,6 +265,7 @@ async def process_one_extraction_item(
             primary_bytes,
             matched_attachments,
             known_skills=vocab,
+            reference_date=uploaded_at,
         )
 
         # 3b. Tạo bản sao PDF đã xóa vĩnh viễn PII (PyMuPDF) để xem trước trong Blind Mode
@@ -432,6 +436,27 @@ async def process_one_extraction_item(
 
             initial_flags = dict(evaluation.flags)
             initial_flags.setdefault("hitl_status", HITLStatus.PENDING_REVIEW.value)
+            cert_requirements = evaluate_certificate_requirements(
+                criteria.get("certificates"),
+                parsed_cv.certificate_checks,
+                parsed_cv.anonymized_text.split("[ATTACHMENTS & CERTIFICATES]")[0],
+                mentions=parsed_cv.certificate_mentions,
+                links=parsed_cv.certificate_links,
+            )
+            initial_flags["certificate_requirements"] = cert_requirements
+            initial_flags["certificate_issue"] = has_certificate_issue(
+                parsed_payload.get("certificate_checks"),
+                cert_requirements,
+                parsed_payload.get("certificate_links"),
+            )
+            # Yêu cầu chứng chỉ bắt buộc chưa đạt → cảnh báo hồ sơ (module phỏng vấn sẽ sinh câu `document_clarification`)
+            anomalies = list(initial_flags.get("anomalies") or [])
+            for item_req in cert_requirements["items"]:
+                if item_req["name"] in cert_requirements["mandatoryUnmet"] and item_req["status"] != "missing":
+                    warning = f"Chứng chỉ trong CV ({item_req['name']}): {item_req['note']}"
+                    if warning not in anomalies:
+                        anomalies.append(warning)
+            initial_flags["anomalies"] = anomalies
             screening = Screening(
                 job_id=job_id,
                 candidate_id=candidate.id,

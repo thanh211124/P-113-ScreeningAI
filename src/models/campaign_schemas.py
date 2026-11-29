@@ -33,12 +33,14 @@ class CertificateOut(CamelModel):
     min_score: float | None = None
     is_mandatory: bool = True
     evidence: str | None = None
+    accept_expired: bool = False  # recruiter chấp nhận chứng chỉ đã quá hạn (vd IELTS > 2 năm)
 
 
 class CertificateIn(CamelModel):
     name: str = Field(min_length=1, max_length=100)
     min_score: float | None = Field(default=None, ge=0, le=1000)
     is_mandatory: bool = True
+    accept_expired: bool = False
 
 
 class DomainKnowledgeOut(CamelModel):

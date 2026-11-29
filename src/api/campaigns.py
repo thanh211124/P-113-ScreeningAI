@@ -635,6 +635,7 @@ async def update_campaign(
                     "name": c.name.strip(),
                     "min_score": c.min_score,
                     "is_mandatory": c.is_mandatory,
+                    "accept_expired": c.accept_expired,
                     # giữ câu căn cứ cũ nếu recruiter chỉ sửa điểm / loại
                     "evidence": (old.get(c.name.strip().casefold()) or {}).get("evidence"),
                 }

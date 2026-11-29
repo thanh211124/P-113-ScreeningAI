@@ -304,3 +304,39 @@ async def test_interview_planner_shortens_generated_question_before_returning(mo
     assert len(calls) == 2
     assert "vượt quá 35 từ" in calls[1]["messages"][-1]["content"]
     assert result.questions[0].question_text == concise.questions[0].question_text
+
+
+@pytest.mark.asyncio
+async def test_interview_planner_repairs_schema_before_grounding(monkeypatch):
+    from src.services import interview_planner
+
+    monkeypatch.setenv("INTERVIEW_LLM_API_KEY", "interview-key")
+    get_interview_settings.cache_clear()
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python",
+               "missingSkills": ["SQL"], "warnings": []}
+    replies = ['{"questions": []}', make_plan(context).model_dump_json(by_alias=True)]
+    calls = []
+
+    async def create(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=replies.pop(0)))])
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=create))
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+    monkeypatch.setattr(interview_planner, "AsyncOpenAI", FakeClient)
+    try:
+        plan = await interview_planner.generate_interview_plan(context)
+    finally:
+        get_interview_settings.cache_clear()
+
+    assert len(calls) == 2
+    assert "đúng schema" in calls[1]["messages"][-1]["content"]
+    assert len(plan.questions) == 5

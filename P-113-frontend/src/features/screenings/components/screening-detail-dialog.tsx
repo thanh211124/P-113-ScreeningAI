@@ -27,6 +27,7 @@ import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import ErrorState from '@/components/error-state'
+import CertificateCheckPanel from '@/features/screenings/components/certificate-check-panel'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
 import {
   AgentRagAuditCard,
@@ -35,6 +36,7 @@ import {
   parseStructuredRationale,
 } from '@/features/screenings/components/xai-analysis-pane'
 import {
+  CERT_CHECK_STATUS_META,
   ENGINE_LABELS,
   STAGE_LABELS,
   formatBarColor,
@@ -503,6 +505,7 @@ export default function ScreeningDetailDialog({
                 </div>
 
                 <TabsContent value="original" className="mt-0 flex min-h-0 flex-1 flex-col gap-3 p-4">
+                  <CertificateCheckPanel campaignId={campaignId} detail={detail} />
                   {detail.attachments.length > 0 && (
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 p-2">
                       <Button
@@ -522,9 +525,17 @@ export default function ScreeningDetailDialog({
                           variant={activeS3Key === att.s3Key ? 'default' : 'outline'}
                           className="h-7 max-w-[220px] px-2.5 text-xs"
                           onClick={() => handleSelectFileKey(att.s3Key)}
-                          title={`${att.fileName} (Ghép: ${att.matchMethod} · ${Math.round(att.matchConfidence * 100)}%)`}
+                          title={`${att.fileName} (Ghép: ${att.matchMethod} · ${Math.round(att.matchConfidence * 100)}%)${
+                            att.verification ? ` · ${CERT_CHECK_STATUS_META[att.verification.status].label}` : ''
+                          }`}
                         >
-                          <Award className="mr-1 size-3 shrink-0" />
+                          <Award
+                            className={cn(
+                              'mr-1 size-3 shrink-0',
+                              att.verification?.status === 'name_mismatch' && 'text-rose-600',
+                              att.verification?.status === 'verified' && !att.verification.isExpired && 'text-emerald-600',
+                            )}
+                          />
                           <span className="truncate">{att.fileName}</span>
                         </Button>
                       ))}

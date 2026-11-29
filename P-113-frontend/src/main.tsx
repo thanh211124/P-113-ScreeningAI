@@ -9,6 +9,8 @@ import { QueryProvider } from '@/contexts/query-client'
 import { AuthProvider } from '@/contexts/auth-context'
 import { ExtractionQueueProvider } from '@/contexts/extraction-queue-context'
 import ExtractionProgressWidget from '@/features/screenings/components/extraction-progress-widget'
+import { InterviewGenerationQueueProvider } from '@/contexts/interview-generation-queue-context'
+import InterviewGenerationProgressWidget from '@/features/interviews/interview-generation-progress-widget'
 import { GoogleOAuthProvider } from '@react-oauth/google'
 
 const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID
@@ -18,9 +20,12 @@ const app = (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <AuthProvider>
         <ExtractionQueueProvider>
-          <RouterProvider router={router} />
-          <ExtractionProgressWidget />
-          <Toaster position="top-right" richColors />
+          <InterviewGenerationQueueProvider>
+            <RouterProvider router={router} />
+            <ExtractionProgressWidget />
+            <InterviewGenerationProgressWidget />
+            <Toaster position="top-right" richColors />
+          </InterviewGenerationQueueProvider>
         </ExtractionQueueProvider>
       </AuthProvider>
     </ThemeProvider>

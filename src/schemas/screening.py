@@ -100,6 +100,25 @@ class ScoreBreakdownOut(CamelModel):
     original_ai_scores: PillarScoresOut | None = None
 
 
+class CertificateRequirementItemOut(CamelModel):
+    """Đối chiếu 1 yêu cầu chứng chỉ của JD với chứng chỉ ứng viên nộp (tham khảo cho recruiter, không phải hard gate)."""
+
+    name: str
+    min_score: float | None = None
+    is_mandatory: bool = True
+    accept_expired: bool = False
+    alternative_group: int | None = None
+    status: Literal["met", "needs_review", "score_below", "mentioned_in_cv", "missing"] = "missing"
+    attachment_index: int | None = None
+    evidence: Literal["attachment", "link", "cv_mention", "none"] = "none"
+    note: str = ""
+
+
+class CertificateRequirementsOut(CamelModel):
+    items: list[CertificateRequirementItemOut] = Field(default_factory=list)
+    mandatory_unmet: list[str] = Field(default_factory=list)
+
+
 class ScreeningFlagsOut(CamelModel):
     knockout_passed: bool = True
     knockout_reasons: list[str] = Field(default_factory=list)
@@ -110,6 +129,8 @@ class ScreeningFlagsOut(CamelModel):
     salary_expectation_exceeded: bool = False
     missing_mandatory_skills: list[str] = Field(default_factory=list)
     anomalies: list[str] = Field(default_factory=list)
+    certificate_issue: bool = False
+    certificate_requirements: CertificateRequirementsOut | None = None
 
 
 class CandidatePIIOut(CamelModel):
@@ -123,6 +144,67 @@ class CandidatePIIOut(CamelModel):
     github_url: str | None = None
 
 
+class CertificateCheckOut(CamelModel):
+    """Kết quả kiểm tra chứng chỉ (src/services/certificate_verifier.py) — không chứa PII."""
+
+    index: int
+    status: Literal["verified", "unconfirmed", "name_mismatch", "unreadable"]
+    reasons: list[str] = Field(default_factory=list)
+    identifiers_matched: list[str] = Field(default_factory=list)
+    holder_name_found: bool = False
+    cert_type: str | None = None
+    score: float | None = None
+    issue_date: str | None = None
+    expiry_date: str | None = None
+    expiry_inferred: bool = False
+    is_expired: bool = False
+    credential_id_masked: str | None = None
+    has_verification_link: bool = False
+    verify_hint: str | None = None
+    used_for_scoring: bool = True
+
+
+class CertificateLinkOut(CamelModel):
+    """Link chứng chỉ trong CV — KHÔNG có URL (URL chứa PII, lấy qua endpoint `certificate-links` sau Shortlist)."""
+
+    index: int
+    host: str | None = None
+    platform: str | None = None
+    is_known_platform: bool = False
+    is_suspicious: bool = False
+    imitates: str | None = None
+    source: str = "text"
+    context: str = ""
+    cert_type: str | None = None
+
+
+class CvCertificateMentionOut(CamelModel):
+    """Chứng chỉ ghi trong thân CV (tự khai)."""
+
+    index: int
+    cert_type: str
+    line: str = ""
+    score: float | None = None
+    issue_date: str | None = None
+    date_precision: str | None = None
+    expiry_date: str | None = None
+    expiry_inferred: bool = False
+    is_expired: bool = False
+    has_link: bool = False
+    superseded: bool = False
+
+
+class CertificateLinkUrlOut(CamelModel):
+    index: int
+    url: str
+    platform: str | None = None
+    is_suspicious: bool = False
+
+
+class CertificateLinkUrlsResponse(CamelModel):
+    items: list[CertificateLinkUrlOut] = Field(default_factory=list)
+
+
 class ResumeAttachmentOut(CamelModel):
     """Metadata chứng chỉ / bằng cấp đính kèm trong bảng `resume_attachments`."""
 
@@ -134,6 +216,7 @@ class ResumeAttachmentOut(CamelModel):
     file_hash: str | None = None
     match_method: str = "folder"
     match_confidence: float = 1.0
+    verification: CertificateCheckOut | None = None
 
 
 class HITLProposalOut(CamelModel):
@@ -249,6 +332,9 @@ class ScreeningDetail(ScreeningSummary):
     anonymized_text: str
     s3_key: str | None = None
     attachments: list[ResumeAttachmentOut] = Field(default_factory=list)
+    certificate_links: list[CertificateLinkOut] = Field(default_factory=list)
+    certificate_mentions: list[CvCertificateMentionOut] = Field(default_factory=list)
+    certificate_reference_date: str | None = None
     parsed_cv: CVParsedSummaryOut
     reviewer_notes: str | None = None
     reviewed_by_id: str | None = None

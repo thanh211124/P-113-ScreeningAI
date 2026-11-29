@@ -1,5 +1,13 @@
 import { z } from 'zod'
 
+export const managerPreferenceSchema = z.object({
+  topicsText: z.string().max(807).transform((value) => value.split('\n').map((item) => item.trim()).filter(Boolean)).pipe(
+    z.array(z.string().min(1).max(100)).max(8),
+  ),
+  interviewStyle: z.string().trim().max(500),
+  evaluationFocus: z.string().trim().max(500),
+})
+
 // US-21: schemas owned by the interview feature, shared through the existing form boundary.
 export const interviewPlanSchema = z.object({
   durationMinutes: z.coerce.number().min(15).max(180),
@@ -127,6 +135,8 @@ export const jdCriteriaSchema = z
     gpaScale: z.enum(['4', '10', '100']),
     mandatoryCertificates: z.string(),
     preferredCertificates: z.string(),
+    /** Tên chứng chỉ (chữ thường) được chấp nhận dù đã hết hạn. */
+    acceptExpiredCertificates: z.array(z.string()),
     // 4. Lĩnh vực / Domain
     domain: z.string().trim().max(100, 'Lĩnh vực tối đa 100 ký tự'),
     mandatoryDomain: z.string(),

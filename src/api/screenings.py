@@ -49,6 +49,12 @@ from src.schemas.screening import (
     BulkHITLResponse,
     BulkProposeRequest,
     CandidatePIIOut,
+    CertificateCheckOut,
+    CertificateLinkOut,
+    CertificateLinkUrlOut,
+    CertificateLinkUrlsResponse,
+    CertificateRequirementsOut,
+    CvCertificateMentionOut,
     CVParsedSummaryOut,
     DraftOverrideOut,
     DraftOverrideRequest,
@@ -74,6 +80,7 @@ from src.schemas.screening import (
     WorkIntervalOut,
     safe_dict,
 )
+from src.services.certificate_verifier import collect_certificate_links
 from src.services.cv_parser import (
     MAX_BATCH_ZIP_FILES,
     MAX_SINGLE_CV_BYTES,
@@ -118,6 +125,7 @@ from src.services.pdf_redactor import (
 from src.services.pii_vault import (
     access_contact,
     contact_for_candidate,
+    private_raw_text,
     resolve_private_storage_key,
     vault_mode,
 )
@@ -209,6 +217,37 @@ def _to_pillar_scores(raw: Any) -> PillarScoresOut | None:
         domain_score=float(raw.get("domain_score", 0.0)),
         overall_score=float(raw.get("overall_score", 0.0)),
     )
+
+
+def _to_certificate_check(raw: Any) -> CertificateCheckOut | None:
+    """Dữ liệu JSONB cũ/hỏng không được làm hỏng cả trang chi tiết → trả None."""
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return CertificateCheckOut.model_validate(raw)
+    except ValueError:
+        return None
+
+
+def _validated_list(model: Any, raw: Any) -> list[Any]:
+    out: list[Any] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        try:
+            out.append(model.model_validate(item))
+        except ValueError:
+            continue
+    return out
+
+
+def _to_certificate_requirements(raw: Any) -> CertificateRequirementsOut | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return CertificateRequirementsOut.model_validate(raw)
+    except ValueError:
+        return None
 
 
 def _to_draft_override(raw: dict[str, Any] | None) -> DraftOverrideOut | None:
@@ -515,6 +554,8 @@ def _to_detail(
         salary_expectation_exceeded=bool(fl.get("salary_expectation_exceeded", False)),
         missing_mandatory_skills=[str(x) for x in (fl.get("missing_mandatory_skills") or [])],
         anomalies=[str(x) for x in (fl.get("anomalies") or [])],
+        certificate_issue=bool(fl.get("certificate_issue", False)),
+        certificate_requirements=_to_certificate_requirements(fl.get("certificate_requirements")),
     )
 
     pii_out: CandidatePIIOut | None = None
@@ -532,6 +573,12 @@ def _to_detail(
     valid_attachments = [
         att for att in attachments_raw if isinstance(att, dict) and (att.get("s3Key") or att.get("s3_key"))
     ]
+    resume_pd = safe_dict(s.resume.parsed_data if s.resume else None)
+    checks_by_hash = {
+        str(c.get("fileHash")): c
+        for c in (resume_pd.get("certificate_checks") or [])
+        if isinstance(c, dict) and c.get("fileHash")
+    }
     attachments_out = [
         ResumeAttachmentOut(
             id=str(att["id"]) if att.get("id") else None,
@@ -553,6 +600,7 @@ def _to_detail(
             file_hash=att.get("fileHash") or att.get("file_hash"),
             match_method=str(att.get("matchMethod") or att.get("match_method") or "folder"),
             match_confidence=float(att.get("matchConfidence", att.get("match_confidence", 1.0))),
+            verification=_to_certificate_check(checks_by_hash.get(str(att.get("fileHash") or att.get("file_hash")))),
         )
         for idx, att in enumerate(valid_attachments)
     ]
@@ -578,6 +626,9 @@ def _to_detail(
         anonymized_text=anon_text,
         s3_key=safe_s3_key,
         attachments=attachments_out,
+        certificate_links=_validated_list(CertificateLinkOut, resume_pd.get("certificate_links")),
+        certificate_mentions=_validated_list(CvCertificateMentionOut, resume_pd.get("certificate_mentions")),
+        certificate_reference_date=resume_pd.get("certificate_reference_date"),
         parsed_cv=parsed_cv,
         reviewer_notes=s.reviewer_notes,
         reviewed_by_id=str(s.reviewed_by_id) if s.reviewed_by_id else None,
@@ -748,8 +799,13 @@ async def upload_resumes_batch(
                 f"Tổng số file vượt quá giới hạn tối đa {MAX_BATCH_FILES} file mỗi đợt upload.",
             )
 
+    ambiguous_certs: set[str] = set()
     if flat_files:
-        flat_bundles, flat_unmatched = await asyncio.to_thread(group_flat_files_into_bundles, flat_files)
+        ambiguous_list: list[str] = []
+        flat_bundles, flat_unmatched = await asyncio.to_thread(
+            group_flat_files_into_bundles, flat_files, ambiguous=ambiguous_list
+        )
+        ambiguous_certs.update(ambiguous_list)
         bundles.extend(flat_bundles)
         unmatched_certs.extend(flat_unmatched)
 
@@ -925,14 +981,20 @@ async def upload_resumes_batch(
         created_items.append(item_row)
 
     for cert_name, _ in unmatched_certs:
+        is_ambiguous = cert_name in ambiguous_certs
         item_row = CVExtractionItem(
             batch_id=batch.id,
             job_id=job.id,
             filename=cert_name[-255:],
             status="failed",
-            stage_label="Chưa khớp CV",
-            error_code="UNMATCHED_CERTIFICATE",
-            error_message="Không tìm thấy CV trùng tên người hoặc PII khớp với chứng chỉ này trong batch.",
+            stage_label="Khớp nhiều CV" if is_ambiguous else "Chưa khớp CV",
+            error_code="AMBIGUOUS_CERTIFICATE" if is_ambiguous else "UNMATCHED_CERTIFICATE",
+            error_message=(
+                "Chứng chỉ khớp ngang nhau với nhiều CV (vd trùng họ tên) nên không tự gán — "
+                "hãy đặt chứng chỉ vào thư mục riêng của ứng viên rồi tải lại."
+                if is_ambiguous
+                else "Không tìm thấy CV trùng tên người hoặc PII khớp với chứng chỉ này trong batch."
+            ),
         )
         db.add(item_row)
         created_items.append(item_row)
@@ -1033,7 +1095,8 @@ SortByField: TypeAlias = Literal[
     "rank", "overall_score", "skill_score", "experience_score", "education_score", "created_at"
 ]
 FlagFilterField: TypeAlias = Literal[
-    "any", "date_overlap", "employment_gap", "salary_exceeded", "knockout_failed", "pending_override"
+    "any", "date_overlap", "employment_gap", "salary_exceeded", "knockout_failed", "pending_override",
+    "certificate_issue",
 ]
 HITLQueueField: TypeAlias = Literal["awaiting_checker", "awaiting_maker", "finalized"]
 
@@ -1986,6 +2049,51 @@ async def get_original_resume_file(
         s3_key=s3_key,
         expires_in=expires_in,
         redirect=redirect,
+    )
+
+
+@router.get(
+    "/{target_id}/screenings/{screening_id}/certificate-links",
+    response_model=CertificateLinkUrlsResponse,
+)
+async def get_certificate_links(
+    target_id: uuid.UUID,
+    screening_id: uuid.UUID,
+    request: Request,
+    current_user: CampaignUser,
+    db: DB,
+) -> CertificateLinkUrlsResponse:
+    """URL đầy đủ của link chứng chỉ trong CV (Credly, Coursera...) — chỉ mở sau `FINAL_SHORTLISTED`, có ghi AuditLog.
+
+    URL thường chứa họ tên nên bị che trong Blind Mode. Backend KHÔNG tự truy cập link; recruiter tự mở để kiểm tra.
+    """
+    job = await _get_campaign(db, target_id, current_user)
+    record = await _get_screening(db, job.id, screening_id)
+    if not can_reveal_pii(record, current_user):
+        raise CampaignError(
+            403,
+            "CERTIFICATE_LINK_LOCKED",
+            "Link chứng chỉ chứa thông tin định danh — chỉ mở được sau khi HR Manager chốt Shortlist.",
+        )
+    if record.resume is None:
+        return CertificateLinkUrlsResponse()
+
+    links = collect_certificate_links(await private_raw_text(db, record.resume))
+    ip, ua = _request_meta(request)
+    await record_pii_access_audit(
+        db,
+        user=current_user,
+        screening=record,
+        reason="view_certificate_links",
+        ip_address=ip,
+        user_agent=ua,
+    )
+    await db.commit()
+    return CertificateLinkUrlsResponse(
+        items=[
+            CertificateLinkUrlOut(index=lk.index, url=lk.url, platform=lk.platform, is_suspicious=lk.is_suspicious)
+            for lk in links
+        ]
     )
 
 

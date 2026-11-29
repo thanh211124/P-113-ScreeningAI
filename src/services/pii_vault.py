@@ -123,6 +123,16 @@ async def resolve_private_storage_key(db: AsyncSession, resume_id: uuid.UUID, ke
     raise InterviewError(404, "INTERVIEW_RESOURCE_NOT_FOUND", "Không tìm thấy tài liệu riêng tư.")
 
 
+async def private_raw_text(db: AsyncSession, resume: Resume) -> str:
+    """Văn bản CV gốc (chứa PII) — vault mode giải mã từ ResumePrivatePayload, ngược lại đọc `ocr_raw_text`."""
+    if not vault_mode():
+        return resume.ocr_raw_text or ""
+    row = await db.get(ResumePrivatePayload, resume.id)
+    if row is None:
+        raise InterviewError(503, "PII_VAULT_UNAVAILABLE", "Chưa có archive hồ sơ.")
+    return str(decrypt_payload(f"resume:{resume.id}", row.envelope).get("rawText") or "")
+
+
 async def contact_for_candidate(db: AsyncSession, candidate: Candidate) -> dict[str, Any]:
     if not vault_mode():
         return {f: getattr(candidate, f, None) for f in CONTACT_FIELDS}

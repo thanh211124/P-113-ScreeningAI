@@ -82,6 +82,40 @@ def test_redact_pdf_pii_permanently_erases_pii_streams_links_and_metadata():
         redacted_doc.close()
 
 
+def test_redact_pdf_removes_certificate_and_personal_links():
+    """Bản ẩn danh Vòng 1: không còn link ra ngoài nào bấm được; URL chứng chỉ/portfolio in ra chữ bị phủ đen."""
+    doc = fitz.open()
+    page = doc.new_page(width=595, height=842)
+    page.insert_text((40, 50), "NGUYEN VAN BINH", fontsize=16)
+    page.insert_text((40, 220), "CERTIFICATIONS", fontsize=13)
+    page.insert_text((40, 245), "AWS Certified Developer - Xem chung chi", fontsize=11)
+    page.insert_text((40, 265), "Badge: https://www.credly.com/users/nguyen-van-binh/badges", fontsize=11)
+    page.insert_text((40, 285), "Portfolio: https://binhdev.io/projects", fontsize=11)
+    page.insert_text((40, 305), "Hoc them tren coursera.org - Python, FastAPI", fontsize=11)
+    page.insert_text((40, 325), "Profile: nguyen-van-binh", fontsize=11)  # phần đuôi URL bị xuống dòng
+    # Chữ "Xem chung chi" gắn link ẩn tới Credly (URL chứa họ tên)
+    page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(40, 233, 300, 249),
+                      "uri": "https://www.credly.com/users/nguyen-van-binh/badges/abc"})
+    page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(40, 293, 300, 309), "uri": "https://www.coursera.org"})
+    raw_pdf = doc.tobytes()
+    doc.close()
+
+    redacted = fitz.open(stream=redact_pdf_pii(raw_pdf, CandidatePII(full_name="Nguyễn Văn Bình")), filetype="pdf")
+    try:
+        page = redacted[0]
+        assert [lk for lk in page.get_links() if lk.get("uri")] == []
+        text = page.get_text("text")
+        assert "credly.com/users" not in text
+        assert "nguyen-van-binh" not in text
+        assert "binhdev.io" not in text
+        # Chữ chuyên môn và chữ gắn link (không phải PII) vẫn giữ để recruiter đọc
+        assert "AWS Certified Developer" in text
+        assert "Xem chung chi" in text
+        assert "coursera.org" in text and "FastAPI" in text
+    finally:
+        redacted.close()
+
+
 def test_candidate_document_url_route_registered():
     paths = set(app.openapi()["paths"].keys())
     assert "/api/v1/candidates/{candidate_id}/document-url" in paths

@@ -51,6 +51,8 @@ export interface Certificate {
   minScore: number | null
   isMandatory: boolean
   evidence: string | null
+  /** Recruiter chấp nhận chứng chỉ đã quá hạn (vd IELTS > 2 năm) khi đối chiếu CV. */
+  acceptExpired?: boolean
 }
 
 export interface DomainKnowledge {
@@ -259,6 +261,7 @@ export type ScreeningFlagFilter =
   | 'salary_exceeded'
   | 'knockout_failed'
   | 'pending_override'
+  | 'certificate_issue'
 
 export type HITLQueueFilter = 'awaiting_checker' | 'awaiting_maker' | 'finalized'
 
@@ -393,6 +396,85 @@ export interface ScreeningFlags {
   salaryExpectationExceeded: boolean
   missingMandatorySkills: string[]
   anomalies: string[]
+  certificateIssue?: boolean
+  certificateRequirements?: CertificateRequirements | null
+}
+
+export type CertificateRequirementStatus = 'met' | 'needs_review' | 'score_below' | 'mentioned_in_cv' | 'missing'
+
+export interface CertificateRequirementItem {
+  name: string
+  minScore?: number | null
+  isMandatory: boolean
+  acceptExpired?: boolean
+  alternativeGroup?: number | null
+  status: CertificateRequirementStatus
+  attachmentIndex?: number | null
+  evidence?: 'attachment' | 'link' | 'cv_mention' | 'none'
+  note: string
+}
+
+/** Link chứng chỉ trong CV — không kèm URL (URL chứa PII, lấy qua getCertificateLinks sau Shortlist). */
+export interface CertificateLink {
+  index: number
+  host?: string | null
+  platform?: string | null
+  isKnownPlatform: boolean
+  isSuspicious: boolean
+  imitates?: string | null
+  source: string
+  context: string
+  certType?: string | null
+}
+
+export interface CvCertificateMention {
+  index: number
+  certType: string
+  line: string
+  score?: number | null
+  issueDate?: string | null
+  datePrecision?: string | null
+  expiryDate?: string | null
+  expiryInferred: boolean
+  isExpired: boolean
+  hasLink: boolean
+  superseded: boolean
+}
+
+export interface CertificateLinkUrl {
+  index: number
+  url: string
+  platform?: string | null
+  isSuspicious: boolean
+}
+
+export interface CertificateLinkUrlsResponse {
+  items: CertificateLinkUrl[]
+}
+
+export interface CertificateRequirements {
+  items: CertificateRequirementItem[]
+  mandatoryUnmet: string[]
+}
+
+export type CertificateCheckStatus = 'verified' | 'unconfirmed' | 'name_mismatch' | 'unreadable'
+
+export interface CertificateCheck {
+  index: number
+  status: CertificateCheckStatus
+  reasons: string[]
+  identifiersMatched: string[]
+  holderNameFound: boolean
+  certType?: string | null
+  score?: number | null
+  issueDate?: string | null
+  expiryDate?: string | null
+  expiryInferred: boolean
+  isExpired: boolean
+  credentialIdMasked?: string | null
+  hasVerificationLink: boolean
+  verifyHint?: string | null
+  usedForScoring: boolean
 }
 
 export interface CandidatePII {
@@ -413,6 +495,7 @@ export interface ResumeAttachment {
   fileHash?: string | null
   matchMethod: string
   matchConfidence: number
+  verification?: CertificateCheck | null
 }
 
 export interface ScreeningSummary {
@@ -473,6 +556,9 @@ export interface ScreeningDetail extends ScreeningSummary {
   anonymizedText: string
   s3Key?: string | null
   attachments: ResumeAttachment[]
+  certificateLinks?: CertificateLink[]
+  certificateMentions?: CvCertificateMention[]
+  certificateReferenceDate?: string | null
   parsedCv: CVParsedSummary
   reviewerNotes?: string | null
   reviewedById?: string | null

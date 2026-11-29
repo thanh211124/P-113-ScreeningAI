@@ -7,6 +7,7 @@ import type {
   BulkFinalDecisionInput,
   BulkHITLResponse,
   BulkProposeInput,
+  CertificateLinkUrlsResponse,
   DraftOverrideInput,
   ExtractionBatchStatusResponse,
   FinalDecisionInput,
@@ -155,6 +156,14 @@ export async function getOriginalResumeFile(
   const res = await api.get<OriginalFileResponse>(`/campaigns/${campaignId}/screenings/${screeningId}/original-file`, {
     params: s3Key ? { s3Key, expiresIn } : { expiresIn },
   })
+  return res.data
+}
+
+/** GET /api/campaigns/{campaignId}/screenings/{screeningId}/certificate-links — chỉ sau FINAL_SHORTLISTED (ghi audit). */
+export async function getCertificateLinks(campaignId: string, screeningId: string): Promise<CertificateLinkUrlsResponse> {
+  const res = await api.get<CertificateLinkUrlsResponse>(
+    `/campaigns/${campaignId}/screenings/${screeningId}/certificate-links`,
+  )
   return res.data
 }
 

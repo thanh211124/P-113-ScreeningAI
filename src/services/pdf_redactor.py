@@ -16,6 +16,7 @@ from typing import Any
 
 import fitz
 
+from src.services.certificate_verifier import URL_RE, classify_url
 from src.services.cv_parser import (
     _ADDRESS_INLINE_RE,
     _AGE_RE,
@@ -35,6 +36,7 @@ from src.services.cv_parser import (
 
 logger = logging.getLogger(__name__)
 
+# Link mà CHỮ gắn link cũng là PII (email, SĐT, hồ sơ mạng xã hội) → phủ đen cả vùng chữ, không chỉ xoá link
 _PII_LINK_URI_RE = re.compile(
     r"^(?:mailto:|tel:)|(?:linkedin\.com|github\.com|facebook\.com|fb\.com|zalo\.me|t\.me/)",
     re.I,
@@ -106,6 +108,8 @@ def _collect_name_search_terms(full_name: str | None) -> tuple[list[str], bool]:
     slug = _compact_slug(norm)
     if len(slug) >= 6:
         candidates.append(slug)
+        # Dạng slug trong URL (credly.com/users/nguyen-van-an, portfolio nguyen_van_an) — che cả khi URL bị xuống dòng
+        candidates.extend(["-".join(folded_tokens), "_".join(folded_tokens), ".".join(folded_tokens)])
 
     seen: set[str] = set()
     unique: list[str] = []
@@ -137,7 +141,18 @@ def _collect_regex_matches(page_text: str) -> list[str]:
             val = match.group(0).strip()
             if val:
                 found.append(val)
+    # URL chứng chỉ / portfolio / website cá nhân in thẳng ra chữ (đường dẫn thường chứa họ tên).
+    # Giữ lại tên trang trơn không có đường dẫn ("học trên coursera.org") vì không định danh.
+    for match in URL_RE.finditer(norm_text):
+        url = match.group(0).rstrip(".,;:!?…")
+        if classify_url(url)["kind"] in ("cert", "other"):
+            found.append(url)
     return found
+
+
+def _is_external_link(link: dict[str, Any]) -> bool:
+    """Link trỏ ra ngoài file (http/https/mailto/tel/...). Link nhảy trang nội bộ (LINK_GOTO) được giữ."""
+    return bool(str(link.get("uri") or "").strip()) or link.get("kind") == fitz.LINK_LAUNCH
 
 
 def _is_whole_word_match(page: fitz.Page, rect: fitz.Rect) -> bool:
@@ -249,17 +264,20 @@ def _redact_pdf_pii_locked(
                         continue
                     page.add_redact_annot(rect, fill=_REDACT_FILL)
 
-            # 3. Redact clickable PII hyperlinks (mailto:, tel:, LinkedIn, GitHub, ...)
+            # 3. Xoá MỌI link ra ngoài trong bản ẩn danh: link chứng chỉ (Credly...), portfolio, website cá nhân
+            #    thường chứa họ tên trong URL dù chữ hiển thị chỉ là "Xem chứng chỉ". Sau Shortlist recruiter mở
+            #    bản gốc hoặc nút "Mở link" (có audit). Link mạng xã hội/email/SĐT: phủ đen luôn vùng chữ.
             for link in list(page.get_links()):
+                if not _is_external_link(link):
+                    continue
                 uri = str(link.get("uri") or "")
-                if uri and _PII_LINK_URI_RE.search(uri):
-                    link_rect = link.get("from")
-                    if link_rect is not None:
-                        page.add_redact_annot(fitz.Rect(link_rect), fill=_REDACT_FILL)
-                    try:
-                        page.delete_link(link)
-                    except Exception:  # noqa: BLE001
-                        pass
+                link_rect = link.get("from")
+                if link_rect is not None and _PII_LINK_URI_RE.search(uri):
+                    page.add_redact_annot(fitz.Rect(link_rect), fill=_REDACT_FILL)
+                try:
+                    page.delete_link(link)
+                except Exception:  # noqa: BLE001
+                    pass
 
             # 4. Redact avatar / profile photo on Page 1
             if page_index == 0:
