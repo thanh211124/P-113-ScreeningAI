@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Download, RefreshCw, Sparkles, Unlock } from 'lucide-react'
 import { toast } from 'sonner'
@@ -22,16 +22,6 @@ import { useInterviewGenerationQueue } from '@/contexts/interview-generation-que
 
 interface Props { campaignId: string; screeningId: string; maskedCode: string }
 
-const jobErrorMessage: Record<string, string> = {
-  INTERVIEW_LLM_PAYMENT_REQUIRED: 'OpenRouter trả lỗi 402: tài khoản chưa đủ credit cho mô hình đã chọn. Nạp credit hoặc chọn mô hình miễn phí trước khi thử tạo lại.',
-  INTERVIEW_LLM_AUTH_FAILED: 'Khóa API của dịch vụ AI không hợp lệ. Kiểm tra OPENAI_API_KEY.',
-  INTERVIEW_LLM_MODEL_NOT_FOUND: 'Dịch vụ AI không tìm thấy mô hình đã chọn. Kiểm tra MODEL_GENERATE.',
-  INTERVIEW_LLM_RATE_LIMITED: 'Dịch vụ AI đang giới hạn số yêu cầu. Hãy thử lại sau.',
-  INTERVIEW_LLM_TIMEOUT: 'Model miễn phí phản hồi quá lâu. Hãy thử lại sau hoặc chọn model khác.',
-  INTERVIEW_PLAN_SCHEMA_INVALID: 'Model trả lời không đúng cấu trúc kế hoạch. Hãy thử lại hoặc chọn model khác.',
-  INTERVIEW_PLAN_INVALID: 'Câu hỏi model tạo ra chưa có đủ căn cứ CV/JD. Hãy thử lại hoặc chọn model khác.',
-}
-
 export default function InterviewWorkspace({ campaignId, screeningId, maskedCode }: Props) {
   const plan = useInterviewPlan(campaignId, screeningId)
   const campaign = useCampaign(campaignId)
@@ -41,6 +31,7 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   const [calculationId, setCalculationId] = useState<string>()
   const [includeCalculation, setIncludeCalculation] = useState(false)
   const [editorEpoch, setEditorEpoch] = useState(0)
+  const observedJobs = useRef(new Set<string>())
   const reveal = useMutation({ mutationFn: () => revealInterviewContact(campaignId, screeningId) })
   const exporter = useMutation({ mutationFn: ({ format, questionsOnly = false }: { format: 'md' | 'pdf'; questionsOnly?: boolean }) => exportInterview(campaignId, screeningId, {
     format, expectedVersion: plan.data?.activeVersion ?? 0, questionsOnly,
@@ -50,17 +41,19 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   const version = plan.data?.activeVersion ?? 0
   const archived = campaign.data?.status === 'archived'
   const busy = actions.generate.isPending || actions.activate.isPending || actions.save.isPending
-  const actionError = actions.generate.error || actions.activate.error || exporter.error || reveal.error
+  const actionError = actions.activate.error || exporter.error || reveal.error
   const resetReveal = reveal.reset
   useEffect(() => {
-    const tracked = generationQueue.jobs.find((job) => job.campaignId === campaignId && job.screeningId === screeningId)
-    if (!tracked || !plan.data?.job) return
-    const job = plan.data.job
-    const status = job.state as 'pending' | 'running' | 'ready' | 'failed' | 'cancelled'
-    if (tracked.status !== status || tracked.errorMessage !== job.errorCode) {
-      generationQueue.update(tracked.id, { status, errorMessage: job.errorCode })
+    const job = plan.data?.job
+    if (!job || actions.generate.isPending || (job.state !== 'pending' && job.state !== 'running' && job.state !== 'failed')) return
+    if (generationQueue.jobs.some((tracked) => tracked.serverJobId === job.id || (tracked.campaignId === campaignId && tracked.screeningId === screeningId && !tracked.serverJobId && (tracked.status === 'pending' || tracked.status === 'running')))) {
+      observedJobs.current.add(job.id)
+      return
     }
-  }, [campaignId, generationQueue, plan.data?.job, screeningId])
+    if (observedJobs.current.has(job.id)) return
+    observedJobs.current.add(job.id)
+    generationQueue.track({ campaignId, screeningId, serverJobId: job.id, maskedCode: plan.data?.maskedCode || maskedCode, status: job.state, progressPercent: job.state === 'pending' ? 25 : job.state === 'running' ? 65 : 0, errorMessage: job.state === 'failed' ? job.errorCode || 'Không có mã lỗi từ máy chủ.' : null })
+  }, [actions.generate.isPending, campaignId, generationQueue, maskedCode, plan.data, screeningId])
   useEffect(() => {
     if (plan.isError) resetReveal()
     return () => resetReveal()
@@ -80,11 +73,10 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
     <header className="flex flex-wrap items-start justify-between gap-3">
       <div><h2 className="text-xl font-semibold">{data.maskedCode ?? maskedCode}</h2><div className="mt-2 flex gap-2"><Badge variant="secondary">{statusLabel[data.state] ?? data.state}</Badge><Badge variant="outline">v{version}</Badge>{archived && <Badge variant="outline">Đợt đã lưu trữ</Badge>}</div></div>
       <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => void plan.refetch()}><RefreshCw className="mr-2 size-4" />Tải trạng thái</Button>
-        <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => { const mode = data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial'; const id = generationQueue.track({ campaignId, screeningId, maskedCode: data.maskedCode ?? maskedCode, status: 'pending' }); actions.generate.mutate({ mode, version }, { onError: (error) => generationQueue.update(id, { status: 'failed', errorMessage: getErrorMessage(error) }) }) }}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button>
+        <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => { const mode = data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial'; const id = generationQueue.track({ campaignId, screeningId, maskedCode: data.maskedCode ?? maskedCode, status: 'pending', progressPercent: 10 }); actions.generate.mutate({ mode, version }, { onSuccess: (result) => { const job = result.job; const status = job?.state === 'succeeded' ? 'ready' : job?.state; if (status === 'pending' || status === 'running' || status === 'ready' || status === 'failed' || status === 'cancelled') { generationQueue.update(id, { serverJobId: job?.id, status, progressPercent: status === 'pending' ? 25 : status === 'running' ? 65 : status === 'ready' ? 100 : 10, errorMessage: status === 'failed' ? job?.errorCode || 'Không có mã lỗi từ máy chủ.' : null }) } else { generationQueue.update(id, { status: 'failed', errorMessage: 'Không nhận được trạng thái tác vụ từ máy chủ.' }) } }, onError: (error) => generationQueue.update(id, { status: 'failed', errorMessage: getErrorMessage(error) }) }) }}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button>
         <Button variant="outline" size="sm" disabled={!data.activePlan || data.sourceChanged || busy || exporter.isPending} onClick={() => exporter.mutate({ format: 'pdf', questionsOnly: true })}><Download className="mr-2 size-4" />{exporter.isPending ? 'Đang xuất PDF…' : 'Xuất PDF câu hỏi'}</Button></div>
     </header>
     {data.sourceChanged && <p role="alert" className="rounded-md border p-3 text-sm">Nguồn hồ sơ hoặc lần duyệt đã thay đổi. Hãy sinh và duyệt bản nháp mới trước khi xuất phiếu.</p>}
-    {data.job?.errorCode && <p role="alert" className="text-sm text-destructive">{jobErrorMessage[data.job.errorCode] ?? `Tác vụ chưa hoàn tất (${data.job.attempts} lần thử; mã lỗi: ${data.job.errorCode}).`}</p>}
     {actionError && <p role="alert" className="text-sm text-destructive">{getErrorMessage(actionError, 'Không thực hiện được thao tác.')}</p>}
     <section className="rounded-md border bg-muted/30 p-3">
       <div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm">Thông tin liên hệ chỉ mở sau HR duyệt và được ghi kiểm toán.</p><Button variant="outline" size="sm" disabled={reveal.isPending} onClick={() => reveal.mutate()}><Unlock className="mr-2 size-4" />{reveal.isPending ? 'Đang mở…' : 'Mở thông tin liên hệ'}</Button></div>
