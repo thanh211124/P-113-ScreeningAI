@@ -1,0 +1,26 @@
+timezone: Asia/Ho_Chi_Minh
+working_days: [Mon, Tue, Wed, Thu, Fri]
+work_hours:
+  start: "08:30"
+  end: "17:30"
+lunch:
+  start: "12:00"
+  end: "13:30"
+min_notice_hours: 24
+hard_min_notice_hours: 4
+buffer_minutes: 15
+duration_minutes:
+  round1: 45
+  round2: 60
+  final: 45
+holidays_file: config/vn_holidays.yaml
+working_overrides: []
+allowed_meeting_domains:
+  - meet.google.com
+  - zoom.us
+  - us02web.zoom.us
+  - us04web.zoom.us
+  - us05web.zoom.us
+  - us06web.zoom.us
+  - teams.microsoft.com
+  - teams.live.com

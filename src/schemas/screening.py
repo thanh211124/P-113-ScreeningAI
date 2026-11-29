@@ -312,6 +312,11 @@ class ScreeningSummary(CamelModel):
     evidence_quote_count: int = 0
     # Chỉ trả PII khi đã chốt FINAL_SHORTLISTED và tắt Blind Mode
     candidate_pii: CandidatePIIOut | None = None
+    # Trạng thái bản nháp / lịch mời phỏng vấn mới nhất (Flow 5)
+    email_draft_status: str | None = None
+    email_draft_id: str | None = None
+    interview_start_utc: datetime | None = None
+    interview_tz: str | None = None
 
     created_at: datetime
     updated_at: datetime

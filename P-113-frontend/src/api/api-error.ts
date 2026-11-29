@@ -8,6 +8,31 @@ interface FastApiValidationErrorItem {
 }
 
 export function normalizeError(error: unknown): ApiError {
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'isApiError' in error &&
+    (error as { isApiError?: boolean }).isApiError === true
+  ) {
+    const clientErr = error as {
+      status?: number
+      code?: string
+      message?: string
+      field?: string
+      requestId?: string
+    }
+    const fieldErrors =
+      clientErr.field && clientErr.message ? { [clientErr.field]: clientErr.message } : undefined
+    return {
+      status: clientErr.status ?? 422,
+      code: clientErr.code ?? 'VALIDATION_ERROR',
+      message: clientErr.message ?? 'Dữ liệu không hợp lệ.',
+      field: clientErr.field,
+      fieldErrors,
+      requestId: clientErr.requestId,
+    }
+  }
+
   if (!(error instanceof AxiosError)) {
     return {
       status: 0,
@@ -28,12 +53,18 @@ export function normalizeError(error: unknown): ApiError {
     }
   }
 
-  const { status, data } = error.response
+  const { status, data, headers } = error.response
   const body = (data ?? {}) as ApiErrorResponse & { detail?: string | FastApiValidationErrorItem[] }
 
   let code = body.code || `HTTP_${status}`
   let message = body.message
+  const field = body.field
+  const headerRequestId = typeof headers?.['x-request-id'] === 'string' ? headers['x-request-id'] : undefined
+  const requestId = body.request_id ?? body.requestId ?? headerRequestId
   let fields = body.fields ?? body.fieldErrors
+  if (field && message && !fields) {
+    fields = { [field]: message }
+  }
 
   // Xử lý chuẩn định dạng lỗi từ FastAPI HTTPException (detail là string hoặc array)
   if (body.detail) {
@@ -90,10 +121,16 @@ export function normalizeError(error: unknown): ApiError {
     }
   }
 
+  if (status >= 500 && requestId && !message.includes(requestId)) {
+    message = `${message} (Mã tham chiếu: ${requestId})`
+  }
+
   return {
     status,
     code,
     message,
+    field,
+    requestId,
     fieldErrors: fields,
   }
 }
@@ -101,7 +138,7 @@ export function normalizeError(error: unknown): ApiError {
 function defaultMessageFor(status: number): string {
   switch (status) {
     case 400:
-      return 'Dữ liệu gửi lên không hợp lệ.'
+      return 'Dữ liệu gửi lên không hợp lệ. Vui lòng kiểm tra lại các trường đã nhập.'
     case 401:
       return 'Phiên làm việc đã hết hạn hoặc chưa đăng nhập.'
     case 403:
@@ -113,7 +150,7 @@ function defaultMessageFor(status: number): string {
     case 422:
       return 'Dữ liệu gửi lên không vượt qua kiểm tra tính hợp lệ.'
     default:
-      return status >= 500 ? 'Máy chủ đang gặp sự cố. Vui lòng thử lại sau.' : 'Đã có lỗi xảy ra.'
+      return status >= 500 ? 'Máy chủ đang gặp sự cố khi xử lý yêu cầu.' : 'Đã có lỗi xảy ra.'
   }
 }
 

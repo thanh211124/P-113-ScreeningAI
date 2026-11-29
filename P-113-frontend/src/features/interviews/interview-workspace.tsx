@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { Download, RefreshCw, Sparkles, Unlock } from 'lucide-react'
+import { Download, Mail, RefreshCw, Sparkles, Unlock } from 'lucide-react'
 import { toast } from 'sonner'
+import EmailDraftModal from '@/features/interviews/email-draft-modal'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,6 +32,7 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
   const [calculationId, setCalculationId] = useState<string>()
   const [includeCalculation, setIncludeCalculation] = useState(false)
   const [editorEpoch, setEditorEpoch] = useState(0)
+  const [emailModalOpen, setEmailModalOpen] = useState(false)
   const observedJobs = useRef(new Set<string>())
   const reveal = useMutation({ mutationFn: () => revealInterviewContact(campaignId, screeningId) })
   const exporter = useMutation({ mutationFn: ({ format, questionsOnly = false }: { format: 'md' | 'pdf'; questionsOnly?: boolean }) => exportInterview(campaignId, screeningId, {
@@ -74,7 +76,8 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
       <div><h2 className="text-xl font-semibold">{data.maskedCode ?? maskedCode}</h2><div className="mt-2 flex gap-2"><Badge variant="secondary">{statusLabel[data.state] ?? data.state}</Badge><Badge variant="outline">v{version}</Badge>{archived && <Badge variant="outline">Đợt đã lưu trữ</Badge>}</div></div>
       <div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" onClick={() => void plan.refetch()}><RefreshCw className="mr-2 size-4" />Tải trạng thái</Button>
         <Button variant="outline" size="sm" disabled={archived || busy || data.job?.state === 'pending' || data.job?.state === 'running'} onClick={() => { const mode = data.activePlan ? 'regenerate' : data.job?.state === 'failed' ? 'retry' : 'initial'; const id = generationQueue.track({ campaignId, screeningId, maskedCode: data.maskedCode ?? maskedCode, status: 'pending', progressPercent: 10 }); actions.generate.mutate({ mode, version }, { onSuccess: (result) => { const job = result.job; const status = job?.state === 'succeeded' ? 'ready' : job?.state; if (status === 'pending' || status === 'running' || status === 'ready' || status === 'failed' || status === 'cancelled') { generationQueue.update(id, { serverJobId: job?.id, status, progressPercent: status === 'pending' ? 25 : status === 'running' ? 65 : status === 'ready' ? 100 : 10, errorMessage: status === 'failed' ? job?.errorCode || 'Không có mã lỗi từ máy chủ.' : null }) } else { generationQueue.update(id, { status: 'failed', errorMessage: 'Không nhận được trạng thái tác vụ từ máy chủ.' }) } }, onError: (error) => generationQueue.update(id, { status: 'failed', errorMessage: getErrorMessage(error) }) }) }}><Sparkles className="mr-2 size-4" />{data.activePlan ? 'Sinh lại thành bản nháp' : data.job?.state === 'failed' ? 'Thử tạo lại' : 'Tạo kế hoạch'}</Button>
-        <Button variant="outline" size="sm" disabled={!data.activePlan || data.sourceChanged || busy || exporter.isPending} onClick={() => exporter.mutate({ format: 'pdf', questionsOnly: true })}><Download className="mr-2 size-4" />{exporter.isPending ? 'Đang xuất PDF…' : 'Xuất PDF câu hỏi'}</Button></div>
+        <Button variant="outline" size="sm" disabled={!data.activePlan || data.sourceChanged || busy || exporter.isPending} onClick={() => exporter.mutate({ format: 'pdf', questionsOnly: true })}><Download className="mr-2 size-4" />{exporter.isPending ? 'Đang xuất PDF…' : 'Xuất PDF câu hỏi'}</Button>
+        <Button size="sm" disabled={archived} onClick={() => setEmailModalOpen(true)}><Mail className="mr-2 size-4" />Soạn email mời</Button></div>
     </header>
     {data.sourceChanged && <p role="alert" className="rounded-md border p-3 text-sm">Nguồn hồ sơ hoặc lần duyệt đã thay đổi. Hãy sinh và duyệt bản nháp mới trước khi xuất phiếu.</p>}
     {actionError && <p role="alert" className="text-sm text-destructive">{getErrorMessage(actionError, 'Không thực hiện được thao tác.')}</p>}
@@ -97,5 +100,6 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
       <p className="text-xs text-muted-foreground">Phiếu dùng phiên bản đã lưu. Lưu nội dung đang sửa trước khi xuất.</p>
       <div className="flex gap-2">{(['md', 'pdf'] as const).map((format) => <Button key={format} variant="outline" disabled={exporter.isPending || data.sourceChanged} onClick={() => exporter.mutate({ format })}><Download className="mr-2 size-4" />Xuất {format === 'md' ? 'Markdown' : 'PDF'}</Button>)}</div>
     </footer>}
+    <EmailDraftModal open={emailModalOpen} onOpenChange={setEmailModalOpen} screeningId={screeningId} maskedCode={data.maskedCode ?? maskedCode} />
   </div>
 }

@@ -4,6 +4,7 @@ from src.models.candidate import Candidate, Resume, ResumeAttachment, ResumeDupl
 from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
 from src.models.hitl import AuditLog, HITLAction, HITLReview
 from src.models.interview import InterviewPlan, InterviewQuestion, ManagerPreference
+from src.models.interview_email import EmailDraft, EmailSendLog, EmailTemplate, InterviewSlot
 from src.models.interview_workflow import (
     CandidatePIIVault,
     InterviewCompensationSnapshot,
@@ -70,6 +71,10 @@ __all__ = [
     "ManagerPreference",
     "InterviewPlan",
     "InterviewQuestion",
+    "InterviewSlot",
+    "EmailTemplate",
+    "EmailDraft",
+    "EmailSendLog",
     "CandidatePIIVault",
     "ResumePrivatePayload",
     "InterviewPlanState",

@@ -12,7 +12,6 @@ import {
   Filter,
   Mail,
   MoreHorizontal,
-  Phone,
   RotateCcw,
   Search,
   Send,
@@ -62,6 +61,8 @@ import EmptyState from '@/components/empty-state'
 import ErrorState from '@/components/error-state'
 import BatchResumeUploadDialog from '@/features/screenings/components/batch-resume-upload-dialog'
 import BulkFinalDecisionDialog from '@/features/screenings/components/bulk-final-decision-dialog'
+import EmailDraftModal from '@/features/interviews/email-draft-modal'
+import { getLocalInterviewDraft } from '@/features/interviews/local-draft-storage'
 import HitlStatusBadge from '@/features/screenings/components/hitl-status-badge'
 import ProposeReviewDialog from '@/features/screenings/components/propose-review-dialog'
 import ShortlistDetailDialog from '@/features/screenings/components/shortlist-detail-dialog'
@@ -182,6 +183,7 @@ export default function CampaignScreeningTab({
     decision: FinalGateDecision
     singleRow?: ScreeningSummary
   } | null>(null)
+  const [emailDraftRow, setEmailDraftRow] = useState<ScreeningSummary | null>(null)
 
   const debouncedSearch = useDebounce(search, 300)
   const archived = campaign.status === 'archived'
@@ -498,15 +500,15 @@ export default function CampaignScreeningTab({
       },
       ...(canCheck
         ? [
-            {
-              key: 'shortlist' as const,
-              step: '3',
-              label: 'Pass vòng CV',
-              count: shortlistCount,
-              accent: 'emerald' as const,
-              extraBadge: shortlistCount > 0 ? 'Sẵn sàng phỏng vấn' : undefined,
-            },
-          ]
+          {
+            key: 'shortlist' as const,
+            step: '3',
+            label: 'Pass vòng CV',
+            count: shortlistCount,
+            accent: 'emerald' as const,
+            extraBadge: shortlistCount > 0 ? 'Sẵn sàng phỏng vấn' : undefined,
+          },
+        ]
         : []),
       {
         key: 'rejected',
@@ -1218,110 +1220,359 @@ export default function CampaignScreeningTab({
         </div>
       ) : (
         <div className="space-y-3">
-          <div className="overflow-x-auto rounded-lg border bg-card">
-            <Table>
-              <TableHeader>
-                <TableRow className="bg-muted/30 hover:bg-muted/30">
+          {stage === 'shortlist' ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
+                <div className="flex items-center gap-2.5">
                   {showSelection && (
-                    <TableHead className="w-10 text-center">
-                      <Checkbox
-                        checked={allPageSelected}
-                        onCheckedChange={toggleSelectAllPage}
-                        aria-label="Chọn tất cả hồ sơ trang này"
-                      />
-                    </TableHead>
+                    <Checkbox
+                      checked={allPageSelected}
+                      onCheckedChange={toggleSelectAllPage}
+                      aria-label="Chọn tất cả hồ sơ trang này"
+                    />
                   )}
-                  <TableHead className="w-12 text-center">#</TableHead>
-                  <TableHead className="min-w-[230px]">
-                    {stage === 'shortlist' && !effectiveBlind ? 'Ứng viên Pass vòng CV' : 'Ứng viên (Ẩn danh)'}
-                  </TableHead>
-                  <TableHead className="min-w-[175px]">Điểm & 3 trụ cột</TableHead>
-                  <TableHead className="min-w-[260px]">
-                    {stage === 'review'
-                      ? 'Kết luận AI & Cờ cảnh báo'
-                      : stage === 'approval'
-                        ? 'Đề xuất sơ duyệt'
-                        : stage === 'shortlist'
-                          ? 'Trọng tâm câu hỏi phỏng vấn'
-                          : 'Lý do loại'}
-                  </TableHead>
-                  <TableHead className="w-[215px] text-right">Thao tác</TableHead>
-                </TableRow>
-              </TableHeader>
+                  <h3 className="text-lg font-bold tracking-tight text-foreground">
+                    {!effectiveBlind ? 'Ứng viên đã qua vòng CV' : 'Ứng viên (Ẩn danh)'}
+                  </h3>
+                </div>
+                <span className="text-xs font-medium text-muted-foreground">{data.total} ứng viên</span>
+              </div>
 
-              <TableBody>
+              <div className="space-y-3">
                 {items.map((row) => {
                   const isChecked = selectedIds.includes(row.id)
-                  const shownFilename = effectiveBlind
-                    ? maskFilenameForBlindMode(row.maskedCode, row.originalFilename)
-                    : row.originalFilename
-                  const unlockedPii = stage === 'shortlist' && !effectiveBlind ? row.candidatePii : null
+                  const unlockedPii = !effectiveBlind ? row.candidatePii : null
                   const warningFlags = row.warningFlags ?? []
                   const matchedSkills = row.matchedMandatorySkills ?? []
                   const missingSkills = row.missingMandatorySkills ?? []
-                  const knockoutReasons = row.knockoutReasons ?? []
-                  const profileSubtitle = [
+                  const shownFilename = effectiveBlind
+                    ? maskFilenameForBlindMode(row.maskedCode, row.originalFilename)
+                    : row.originalFilename
+                  const subtitleParts = [
                     row.currentTitle,
-                    (row.totalExperienceYears ?? 0) > 0 ? `${row.totalExperienceYears} năm KN` : null,
+                    (row.totalExperienceYears ?? 0) > 0 ? `${row.totalExperienceYears} năm kinh nghiệm` : null,
+                    unlockedPii?.email ?? null,
+                    unlockedPii?.phone ?? null,
+                  ].filter(Boolean)
+                  const ringColor =
+                    row.overallScore >= 80
+                      ? 'border-[#0E7C5A]'
+                      : row.overallScore >= 60
+                        ? 'border-[#E7A33A]'
+                        : 'border-rose-500'
+
+                  const pillars = [
+                    { label: 'Kỹ năng', full: 'Điểm kỹ năng', val: row.skillScore },
+                    { label: 'Kinh nghiệm', full: 'Điểm kinh nghiệm', val: row.experienceScore },
+                    { label: 'Học vấn', full: 'Điểm học vấn', val: row.educationScore },
+                    { label: 'Ngôn ngữ', full: 'Điểm lĩnh vực & ngôn ngữ', val: row.domainScore },
                   ]
-                    .filter(Boolean)
-                    .join(' · ')
+
+                  const localDraft = getLocalInterviewDraft(row.id)
+                  const draftStatus = localDraft?.status ?? row.emailDraftStatus
+                  const draftStartUtc = localDraft?.startUtc ?? row.interviewStartUtc
+                  const invitedLabel = (() => {
+                    if (draftStatus !== 'sent' || !draftStartUtc) return null
+                    const dt = new Date(draftStartUtc)
+                    if (Number.isNaN(dt.getTime())) return 'Đã mời'
+                    const gmt7 = new Date(dt.getTime() + 7 * 3600 * 1000)
+                    const weekdays = ['Chủ Nhật', 'Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy']
+                    const wd = weekdays[gmt7.getUTCDay()] ?? ''
+                    const dd = String(gmt7.getUTCDate()).padStart(2, '0')
+                    const mm = String(gmt7.getUTCMonth() + 1).padStart(2, '0')
+                    const hh = String(gmt7.getUTCHours()).padStart(2, '0')
+                    const mi = String(gmt7.getUTCMinutes()).padStart(2, '0')
+                    return `Đã mời · ${wd} ${dd}/${mm} ${hh}:${mi}`
+                  })()
 
                   return (
-                    <TableRow
+                    <div
                       key={row.id}
-                      className={cn('cursor-pointer hover:bg-muted/40', isChecked && 'bg-primary/5')}
-                      onClick={() => openViewer(row.id, stage === 'approval' && canCheck ? 'hitl' : 'xai')}
-                    >
-                      {showSelection && (
-                        <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
-                          <Checkbox
-                            checked={isChecked}
-                            onCheckedChange={(checked) => toggleRowSelection(row.id, checked)}
-                            aria-label={`Chọn ${row.maskedCode}`}
-                          />
-                        </TableCell>
+                      onClick={() => openViewer(row.id, 'xai')}
+                      className={cn(
+                        'cursor-pointer rounded-2xl border bg-card p-5 transition-colors hover:bg-muted/20',
+                        isChecked && 'border-primary/50 bg-primary/5',
                       )}
-
-                      <TableCell className="text-center font-mono text-xs font-semibold text-muted-foreground">
-                        {row.rankPosition ?? '—'}
-                      </TableCell>
-
-                      {/* Cột Ứng viên: mở PII rõ ràng + badge PASS CV ở Tab 3, ẩn danh hoàn toàn ở các tab khác */}
-                      <TableCell>
-                        {unlockedPii ? (
-                          <div className="space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge className="h-4 bg-emerald-600 px-1.5 text-[10px] text-primary-foreground hover:bg-emerald-600">
-                                PASS CV
-                              </Badge>
-                              <span className="text-sm font-semibold text-foreground">{unlockedPii.fullName}</span>
-                              <Badge variant="secondary" className="h-4 px-1.5 font-mono text-[10px]">
-                                {row.maskedCode}
-                              </Badge>
+                    >
+                      <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:gap-6">
+                        <div className="flex items-center gap-4">
+                          {showSelection && (
+                            <div onClick={(e) => e.stopPropagation()}>
+                              <Checkbox
+                                checked={isChecked}
+                                onCheckedChange={(checked) => toggleRowSelection(row.id, checked)}
+                                aria-label={`Chọn ${row.maskedCode}`}
+                              />
                             </div>
-                            {profileSubtitle && (
-                              <div className="text-xs font-medium text-foreground/80">{profileSubtitle}</div>
+                          )}
+                          <div
+                            className={cn(
+                              'flex size-[76px] shrink-0 flex-col items-center justify-center rounded-full border-[6px]',
+                              ringColor,
                             )}
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
-                              <span className="inline-flex items-center gap-1">
-                                <Mail className="size-3" /> {unlockedPii.email}
+                          >
+                            <span className="text-2xl leading-none font-bold tabular-nums text-foreground">
+                              {row.overallScore.toFixed(1)}
+                            </span>
+                            <span className="mt-0.5 text-[11px] text-muted-foreground">/100</span>
+                          </div>
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2.5">
+                            <span className="text-[17px] font-bold text-foreground">
+                              {unlockedPii ? unlockedPii.fullName : row.maskedCode}
+                            </span>
+                            <Badge className="rounded-md bg-[#0E7C5A] px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-[#0E7C5A]">
+                              PASS CV
+                            </Badge>
+                            {draftStatus === 'sent' ? (
+                              <span className="rounded-full bg-[#E3F4EC] px-2.5 py-0.5 text-xs font-medium text-[#0B5E44] dark:bg-emerald-950/50 dark:text-emerald-300">
+                                {invitedLabel || 'Đã mời phỏng vấn'}
                               </span>
-                              {unlockedPii.phone && (
-                                <span className="inline-flex items-center gap-1">
-                                  <Phone className="size-3" /> {unlockedPii.phone}
+                            ) : draftStatus ? (
+                              <span className="rounded-full bg-[#FFF3DC] px-2.5 py-0.5 text-xs font-medium text-[#6B4200] dark:bg-amber-950/50 dark:text-amber-300">
+                                Có bản nháp
+                              </span>
+                            ) : null}
+                            {unlockedPii && (
+                              <span className="font-mono text-xs text-muted-foreground">{row.maskedCode}</span>
+                            )}
+                            {row.isScoreOverridden && (
+                              <Badge
+                                variant="outline"
+                                className="h-5 border-violet-200 bg-violet-50 px-1.5 text-[11px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+                              >
+                                Đã sửa
+                              </Badge>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-muted-foreground">
+                            {subtitleParts.length > 0 ? (
+                              <span>{subtitleParts.join(' · ')}</span>
+                            ) : (
+                              <span className="font-mono text-xs">{shownFilename}</span>
+                            )}
+                          </div>
+
+                          {matchedSkills.length > 0 && (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="w-[78px] shrink-0 text-xs text-muted-foreground">Điểm mạnh</span>
+                              {matchedSkills.slice(0, 3).map((skill) => (
+                                <span
+                                  key={skill}
+                                  className="rounded-full bg-[#E3F4EC] px-2.5 py-0.5 text-xs font-medium text-[#0B5E44] dark:bg-emerald-950/50 dark:text-emerald-300"
+                                >
+                                  {skill}
                                 </span>
+                              ))}
+                              {matchedSkills.length > 3 && (
+                                <span className="text-xs text-muted-foreground">+{matchedSkills.length - 3}</span>
                               )}
                             </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="w-[78px] shrink-0 text-xs text-muted-foreground">Cần hỏi sâu</span>
+                            {missingSkills.length > 0 || warningFlags.length > 0 ? (
+                              <>
+                                {missingSkills.slice(0, 2).map((skill) => (
+                                  <span
+                                    key={skill}
+                                    className="rounded-full bg-[#FDE8E8] px-2.5 py-0.5 text-xs font-medium text-[#9B1C1C] dark:bg-rose-950/50 dark:text-rose-300"
+                                  >
+                                    Thiếu {skill}
+                                  </span>
+                                ))}
+                                {warningFlags.slice(0, 2).map((flagCode) => {
+                                  const meta = WARNING_FLAG_META[flagCode]
+                                  return (
+                                    <span
+                                      key={flagCode}
+                                      className="rounded-full bg-[#FDE8E8] px-2.5 py-0.5 text-xs font-medium text-[#9B1C1C] dark:bg-rose-950/50 dark:text-rose-300"
+                                    >
+                                      {meta?.shortLabel ?? flagCode}
+                                    </span>
+                                  )
+                                })}
+                              </>
+                            ) : (
+                              <span className="text-xs text-emerald-700 dark:text-emerald-400">
+                                Đủ kỹ năng JD · tập trung hỏi độ sâu thực chiến
+                              </span>
+                            )}
                           </div>
-                        ) : (
+                        </div>
+
+                        <div
+                          className="grid w-full shrink-0 grid-cols-[auto_1fr_auto] items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground lg:w-[215px]"
+                          title="Kỹ năng · Kinh nghiệm · Học vấn · Ngôn ngữ"
+                        >
+                          {pillars.map((p) => (
+                            <div key={p.label} className="contents">
+                              <span title={p.full}>{p.label}</span>
+                              <div className="h-1.5 overflow-hidden rounded-full bg-muted">
+                                <div
+                                  className="h-full rounded-full bg-[#0E7C5A]"
+                                  style={{ width: `${Math.max(0, Math.min(100, p.val))}%` }}
+                                />
+                              </div>
+                              <b className="tabular-nums text-foreground">{p.val.toFixed(0)}</b>
+                            </div>
+                          ))}
+                        </div>
+
+                        <div
+                          className="flex shrink-0 flex-row flex-wrap gap-2 lg:w-[176px] lg:flex-col"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {canCheck && (
+                            <Button
+                              type="button"
+                              variant={draftStatus ? 'outline' : 'default'}
+                              className={cn(
+                                'h-10 rounded-[10px] px-4 text-sm font-semibold',
+                                !draftStatus && 'bg-[#0E7C5A] text-white hover:bg-[#0B5E44]',
+                              )}
+                              onClick={() => setEmailDraftRow(row)}
+                            >
+                              <Mail className="mr-1.5 size-4" />
+                              {draftStatus === 'sent'
+                                ? 'Đã mời (xem lịch)'
+                                : draftStatus
+                                  ? 'Xem bản nháp'
+                                  : 'Soạn email mời'}
+                            </Button>
+                          )}
+                          <Button
+                            variant="outline"
+                            className="h-10 rounded-[10px] px-4 text-sm font-semibold"
+                            asChild
+                          >
+                            <Link to={ROUTES.interviewForScreening(campaign.id, row.id)}>Chuẩn bị phỏng vấn</Link>
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div
+                        className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-xs text-muted-foreground"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <span className="truncate" title={row.finalReason ?? undefined}>
+                          {row.finalDecidedByName ? `Chốt bởi ${row.finalDecidedByName}` : 'Đã chốt Pass CV'}
+                          {(row.evidenceQuoteCount ?? 0) > 0 ? ` · ${row.evidenceQuoteCount} dẫn chứng` : ''}
+                        </span>
+                        <div className="flex items-center gap-1">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => openViewer(row.id, 'xai')}
+                          >
+                            <Eye className="mr-1 size-3.5" /> Xem CV & XAI
+                          </Button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="size-7"
+                                aria-label={`Thêm thao tác cho ${row.maskedCode}`}
+                              >
+                                <MoreHorizontal className="size-4" />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-52">
+                              <DropdownMenuLabel className="font-mono text-xs">{row.maskedCode}</DropdownMenuLabel>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => openViewer(row.id, 'xai')}>
+                                <Eye className="size-4" /> Đối chiếu CV & XAI
+                              </DropdownMenuItem>
+                              {canCheck && !archived && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
+                                    <ShieldCheck className="size-4 text-emerald-600" /> Trả lại / Đổi quyết định
+                                  </DropdownMenuItem>
+                                </>
+                              )}
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem onClick={() => openViewer(row.id, 'history')}>
+                                Xem lịch sử duyệt
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-lg border bg-card">
+              <Table>
+                <TableHeader>
+                  <TableRow className="bg-muted/30 hover:bg-muted/30">
+                    {showSelection && (
+                      <TableHead className="w-10 text-center">
+                        <Checkbox
+                          checked={allPageSelected}
+                          onCheckedChange={toggleSelectAllPage}
+                          aria-label="Chọn tất cả hồ sơ trang này"
+                        />
+                      </TableHead>
+                    )}
+                    <TableHead className="w-12 text-center">#</TableHead>
+                    <TableHead className="min-w-[230px]">Ứng viên (Ẩn danh)</TableHead>
+                    <TableHead className="min-w-[175px]">Điểm & 3 trụ cột</TableHead>
+                    <TableHead className="min-w-[260px]">
+                      {stage === 'review'
+                        ? 'Kết luận AI & Cờ cảnh báo'
+                        : stage === 'approval'
+                          ? 'Đề xuất sơ duyệt'
+                          : 'Lý do loại'}
+                    </TableHead>
+                    <TableHead className="w-[215px] text-right">Thao tác</TableHead>
+                  </TableRow>
+                </TableHeader>
+
+                <TableBody>
+                  {items.map((row) => {
+                    const isChecked = selectedIds.includes(row.id)
+                    const shownFilename = effectiveBlind
+                      ? maskFilenameForBlindMode(row.maskedCode, row.originalFilename)
+                      : row.originalFilename
+                    const warningFlags = row.warningFlags ?? []
+                    const knockoutReasons = row.knockoutReasons ?? []
+
+                    return (
+                      <TableRow
+                        key={row.id}
+                        className={cn('cursor-pointer hover:bg-muted/40', isChecked && 'bg-primary/5')}
+                        onClick={() => openViewer(row.id, stage === 'approval' && canCheck ? 'hitl' : 'xai')}
+                      >
+                        {showSelection && (
+                          <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
+                            <Checkbox
+                              checked={isChecked}
+                              onCheckedChange={(checked) => toggleRowSelection(row.id, checked)}
+                              aria-label={`Chọn ${row.maskedCode}`}
+                            />
+                          </TableCell>
+                        )}
+
+                        <TableCell className="text-center font-mono text-xs font-semibold text-muted-foreground">
+                          {row.rankPosition ?? '—'}
+                        </TableCell>
+
+                        {/* Cột Ứng viên ẩn danh cho các tab Review / Approval / Rejected */}
+                        <TableCell>
                           <div className="space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {stage === 'shortlist' && (
-                                <Badge className="h-4 bg-emerald-600 px-1.5 text-[10px] text-primary-foreground hover:bg-emerald-600">
-                                  PASS CV
-                                </Badge>
-                              )}
                               <span className="font-mono text-sm font-semibold">{row.maskedCode}</span>
                               {row.attachmentCount > 0 && (
                                 <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
@@ -1333,211 +1584,179 @@ export default function CampaignScreeningTab({
                               {shownFilename}
                             </div>
                           </div>
-                        )}
-                      </TableCell>
+                        </TableCell>
 
-                      {/* Cột Điểm gọn: Điểm tổng đậm + 1 dòng 3 trụ cột nhẹ nhàng */}
-                      <TableCell>
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={cn('text-base font-bold tabular-nums', formatScoreColor(row.overallScore))}
-                            >
-                              {row.overallScore.toFixed(1)}
-                            </span>
-                            {row.isScoreOverridden && (
-                              <Badge
-                                variant="outline"
-                                className="h-4 border-violet-200 bg-violet-50 px-1 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
-                              >
-                                Đã sửa
-                              </Badge>
-                            )}
-                            {row.hasPendingOverride && row.proposedScore != null && (
-                              <Badge
-                                variant="outline"
-                                className="h-4 border-violet-300 bg-violet-50 px-1.5 font-mono text-[10px] text-violet-700 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-300"
-                              >
-                                → {row.proposedScore.toFixed(1)}
-                              </Badge>
-                            )}
-                          </div>
-                          <div
-                            className="font-mono text-[11px] text-muted-foreground tabular-nums"
-                            title="Kỹ năng · Kinh nghiệm · Học vấn · Lĩnh vực"
-                          >
-                            KNg {row.skillScore.toFixed(0)} · KNh {row.experienceScore.toFixed(0)} · HV{' '}
-                            {row.educationScore.toFixed(0)} · LV {row.domainScore.toFixed(0)}
-                          </div>
-                        </div>
-                      </TableCell>
-
-                      {/* Cột Ngữ cảnh thích ứng theo từng Tab */}
-                      <TableCell>
-                        {stage === 'review' && (
-                          <div className="space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <VerdictBadge verdict={row.verdict} compact />
-                              {warningFlags.map((flagCode) => {
-                                const meta = WARNING_FLAG_META[flagCode]
-                                return (
-                                  <Badge
-                                    key={flagCode}
-                                    variant="outline"
-                                    title={meta?.label ?? flagCode}
-                                    className={cn('px-1.5 py-0 text-[10px]', meta?.className)}
-                                  >
-                                    {flagCode === 'knockout_failed' ? (
-                                      <ShieldAlert className="mr-1 size-2.5" />
-                                    ) : (
-                                      <AlertTriangle className="mr-1 size-2.5" />
-                                    )}
-                                    {meta?.shortLabel ?? flagCode}
-                                  </Badge>
-                                )
-                              })}
-                            </div>
-                            {row.hitlStatus === 'returned_to_pending' && (
-                              <div
-                                className="max-w-[260px] truncate text-[11px] font-medium text-amber-700 dark:text-amber-400"
-                                title={row.returnedFeedback ?? 'HR Manager yêu cầu xem lại'}
-                              >
-                                ↩ Trả lại: {row.returnedFeedback || 'Cần kiểm chứng lại'}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {stage === 'approval' && (
+                        {/* Cột Điểm gọn: Điểm tổng đậm + 1 dòng 3 trụ cột nhẹ nhàng */}
+                        <TableCell>
                           <div className="space-y-1">
                             <div className="flex flex-wrap items-center gap-1.5">
-                              <HitlStatusBadge status={row.hitlStatus} compact />
-                              {row.hasPendingOverride && (
+                              <span
+                                className={cn('text-base font-bold tabular-nums', formatScoreColor(row.overallScore))}
+                              >
+                                {row.overallScore.toFixed(1)}
+                              </span>
+                              {row.isScoreOverridden && (
                                 <Badge
                                   variant="outline"
-                                  className="border-violet-200 bg-violet-50 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+                                  className="h-4 border-violet-200 bg-violet-50 px-1 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
                                 >
-                                  Chờ duyệt sửa điểm
+                                  Đã sửa
+                                </Badge>
+                              )}
+                              {row.hasPendingOverride && row.proposedScore != null && (
+                                <Badge
+                                  variant="outline"
+                                  className="h-4 border-violet-300 bg-violet-50 px-1.5 font-mono text-[10px] text-violet-700 dark:border-violet-800 dark:bg-violet-950/50 dark:text-violet-300"
+                                >
+                                  → {row.proposedScore.toFixed(1)}
                                 </Badge>
                               )}
                             </div>
-                            {(row.proposedByName || row.proposalReason) && (
-                              <p
-                                className="max-w-[280px] truncate text-xs text-muted-foreground"
-                                title={row.proposalReason ?? undefined}
-                              >
-                                {row.proposedByName ? `${row.proposedByName}: ` : ''}
-                                {row.proposalReason || 'Không có ghi chú thêm'}
-                              </p>
-                            )}
+                            <div
+                              className="font-mono text-[11px] text-muted-foreground tabular-nums"
+                              title="Kỹ năng · Kinh nghiệm · Học vấn · Lĩnh vực"
+                            >
+                              KNg {row.skillScore.toFixed(0)} · KNh {row.experienceScore.toFixed(0)} · HV{' '}
+                              {row.educationScore.toFixed(0)} · LV {row.domainScore.toFixed(0)}
+                            </div>
                           </div>
-                        )}
+                        </TableCell>
 
-                        {stage === 'shortlist' && (
-                          <div className="space-y-1.5">
-                            {/* Kỹ năng khớp JD (đào sâu thực chiến) */}
-                            {matchedSkills.length > 0 && (
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
-                                  Mạnh:
-                                </span>
-                                {matchedSkills.slice(0, 3).map((skill) => (
-                                  <Badge
-                                    key={skill}
-                                    variant="outline"
-                                    className="h-4 border-emerald-200 bg-emerald-50/70 px-1.5 text-[10px] text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
-                                  >
-                                    {skill}
-                                  </Badge>
-                                ))}
-                                {matchedSkills.length > 3 && (
-                                  <span className="text-[10px] text-muted-foreground">
-                                    +{matchedSkills.length - 3}
-                                  </span>
-                                )}
-                              </div>
-                            )}
-
-                            {/* Lỗ hổng kỹ năng & cờ cần đặt câu hỏi kiểm chứng */}
-                            {missingSkills.length > 0 || warningFlags.length > 0 ? (
-                              <div className="flex flex-wrap items-center gap-1">
-                                <span className="text-[10px] font-medium text-amber-700 dark:text-amber-400">
-                                  Hỏi sâu:
-                                </span>
-                                {missingSkills.slice(0, 2).map((skill) => (
-                                  <Badge
-                                    key={skill}
-                                    variant="outline"
-                                    className="h-4 border-rose-200 bg-rose-50/70 px-1.5 text-[10px] text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300"
-                                  >
-                                    Thiếu {skill}
-                                  </Badge>
-                                ))}
-                                {warningFlags.slice(0, 2).map((flagCode) => {
+                        {/* Cột Ngữ cảnh thích ứng theo từng Tab */}
+                        <TableCell>
+                          {stage === 'review' && (
+                            <div className="space-y-1.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <VerdictBadge verdict={row.verdict} compact />
+                                {warningFlags.map((flagCode) => {
                                   const meta = WARNING_FLAG_META[flagCode]
                                   return (
                                     <Badge
                                       key={flagCode}
                                       variant="outline"
-                                      className={cn('h-4 px-1.5 text-[10px]', meta?.className)}
+                                      title={meta?.label ?? flagCode}
+                                      className={cn('px-1.5 py-0 text-[10px]', meta?.className)}
                                     >
+                                      {flagCode === 'knockout_failed' ? (
+                                        <ShieldAlert className="mr-1 size-2.5" />
+                                      ) : (
+                                        <AlertTriangle className="mr-1 size-2.5" />
+                                      )}
                                       {meta?.shortLabel ?? flagCode}
                                     </Badge>
                                   )
                                 })}
                               </div>
-                            ) : (
-                              <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                                Đủ kỹ năng JD · tập trung hỏi độ sâu thực chiến
-                              </div>
-                            )}
-
-                            <p
-                              className="max-w-[300px] truncate text-[11px] text-muted-foreground"
-                              title={row.finalReason ?? undefined}
-                            >
-                              {row.finalDecidedByName ? `Chốt bởi ${row.finalDecidedByName}` : 'Đã chốt Pass CV'}
-                              {(row.evidenceQuoteCount ?? 0) > 0 ? ` · ${row.evidenceQuoteCount} dẫn chứng CV` : ''}
-                            </p>
-                          </div>
-                        )}
-
-                        {stage === 'rejected' && (
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <VerdictBadge verdict={row.verdict} compact />
-                              {!row.knockoutPassed && (
-                                <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
-                                  Loại Vòng 1
-                                </Badge>
+                              {row.hitlStatus === 'returned_to_pending' && (
+                                <div
+                                  className="max-w-[260px] truncate text-[11px] font-medium text-amber-700 dark:text-amber-400"
+                                  title={row.returnedFeedback ?? 'HR Manager yêu cầu xem lại'}
+                                >
+                                  ↩ Trả lại: {row.returnedFeedback || 'Cần kiểm chứng lại'}
+                                </div>
                               )}
                             </div>
-                            <p
-                              className="max-w-[260px] truncate text-xs text-muted-foreground"
-                              title={row.finalReason ?? knockoutReasons[0] ?? undefined}
-                            >
-                              {row.finalReason || knockoutReasons[0] || 'Đã chốt loại hồ sơ'}
-                            </p>
-                          </div>
-                        )}
-                      </TableCell>
+                          )}
 
-                      {/* Cột Thao tác trực diện theo vai trò & bước hiện tại */}
-                      <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {stage === 'review' && (
-                            <>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-8 px-2 text-xs"
-                                onClick={() => openViewer(row.id, 'xai')}
+                          {stage === 'approval' && (
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <HitlStatusBadge status={row.hitlStatus} compact />
+                                {row.hasPendingOverride && (
+                                  <Badge
+                                    variant="outline"
+                                    className="border-violet-200 bg-violet-50 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+                                  >
+                                    Chờ duyệt sửa điểm
+                                  </Badge>
+                                )}
+                              </div>
+                              {(row.proposedByName || row.proposalReason) && (
+                                <p
+                                  className="max-w-[280px] truncate text-xs text-muted-foreground"
+                                  title={row.proposalReason ?? undefined}
+                                >
+                                  {row.proposedByName ? `${row.proposedByName}: ` : ''}
+                                  {row.proposalReason || 'Không có ghi chú thêm'}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {stage === 'rejected' && (
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <VerdictBadge verdict={row.verdict} compact />
+                                {!row.knockoutPassed && (
+                                  <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
+                                    Loại Vòng 1
+                                  </Badge>
+                                )}
+                              </div>
+                              <p
+                                className="max-w-[260px] truncate text-xs text-muted-foreground"
+                                title={row.finalReason ?? knockoutReasons[0] ?? undefined}
                               >
-                                <Eye className="mr-1 size-3.5" /> XAI
-                              </Button>
-                              {!archived && (
-                                canCheck ? (
+                                {row.finalReason || knockoutReasons[0] || 'Đã chốt loại hồ sơ'}
+                              </p>
+                            </div>
+                          )}
+                        </TableCell>
+
+                        {/* Cột Thao tác trực diện theo vai trò & bước hiện tại */}
+                        <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {stage === 'review' && (
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-8 px-2 text-xs"
+                                  onClick={() => openViewer(row.id, 'xai')}
+                                >
+                                  <Eye className="mr-1 size-3.5" /> XAI
+                                </Button>
+                                {!archived && (
+                                  canCheck ? (
+                                    row.hasPendingOverride ? (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-8 border-violet-300 px-2.5 text-xs text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300"
+                                        onClick={() => openViewer(row.id, 'hitl')}
+                                      >
+                                        <SlidersHorizontal className="mr-1 size-3.5" /> Duyệt điểm
+                                      </Button>
+                                    ) : (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        className="h-8 bg-emerald-600 px-2.5 text-xs text-primary-foreground hover:bg-emerald-700"
+                                        onClick={() => setQuickApproveRow(row)}
+                                      >
+                                        <CheckCircle2 className="mr-1 size-3.5" /> Chốt SL
+                                      </Button>
+                                    )
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-8 border-sky-200 px-2.5 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-900 dark:text-sky-300 dark:hover:bg-sky-950/40"
+                                      onClick={() => setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })}
+                                    >
+                                      <Send className="mr-1 size-3" /> Đề xuất SL
+                                    </Button>
+                                  )
+                                )}
+                              </>
+                            )}
+
+                            {stage === 'approval' && (
+                              <>
+                                {canCheck && !archived ? (
                                   row.hasPendingOverride ? (
                                     <Button
                                       type="button"
@@ -1561,152 +1780,110 @@ export default function CampaignScreeningTab({
                                 ) : (
                                   <Button
                                     type="button"
-                                    variant="outline"
+                                    variant="ghost"
                                     size="sm"
-                                    className="h-8 border-sky-200 px-2.5 text-xs text-sky-700 hover:bg-sky-50 dark:border-sky-900 dark:text-sky-300 dark:hover:bg-sky-950/40"
-                                    onClick={() => setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })}
+                                    className="h-8 px-2 text-xs"
+                                    onClick={() => openViewer(row.id, 'xai')}
                                   >
-                                    <Send className="mr-1 size-3" /> Đề xuất SL
+                                    <Eye className="mr-1 size-3.5" /> Xem XAI
                                   </Button>
-                                )
-                              )}
-                            </>
-                          )}
+                                )}
+                              </>
+                            )}
 
-                          {stage === 'approval' && (
-                            <>
-                              {canCheck && !archived ? (
-                                row.hasPendingOverride ? (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="outline"
-                                    className="h-8 border-violet-300 px-2.5 text-xs text-violet-700 hover:bg-violet-50 dark:border-violet-800 dark:text-violet-300"
-                                    onClick={() => openViewer(row.id, 'hitl')}
-                                  >
-                                    <SlidersHorizontal className="mr-1 size-3.5" /> Duyệt điểm
-                                  </Button>
-                                ) : (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    className="h-8 bg-emerald-600 px-2.5 text-xs text-primary-foreground hover:bg-emerald-700"
-                                    onClick={() => setQuickApproveRow(row)}
-                                  >
-                                    <CheckCircle2 className="mr-1 size-3.5" /> Chốt SL
-                                  </Button>
-                                )
-                              ) : (
+                            {stage === 'rejected' && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-8 px-2.5 text-xs"
+                                onClick={() => openViewer(row.id, 'xai')}
+                              >
+                                <Eye className="mr-1 size-3.5" /> Xem CV & XAI
+                              </Button>
+                            )}
+
+                            {/* Menu phụ gọn cho các thao tác ít dùng hơn */}
+                            <DropdownMenu>
+                              <DropdownMenuTrigger asChild>
                                 <Button
                                   type="button"
                                   variant="ghost"
-                                  size="sm"
-                                  className="h-8 px-2 text-xs"
-                                  onClick={() => openViewer(row.id, 'xai')}
+                                  size="icon"
+                                  className="size-8"
+                                  aria-label={`Thêm thao tác cho ${row.maskedCode}`}
                                 >
-                                  <Eye className="mr-1 size-3.5" /> Xem XAI
+                                  <MoreHorizontal className="size-4" />
                                 </Button>
-                              )}
-                            </>
-                          )}
+                              </DropdownMenuTrigger>
+                              <DropdownMenuContent align="end" className="w-52">
+                                <DropdownMenuLabel className="font-mono text-xs">{row.maskedCode}</DropdownMenuLabel>
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem onClick={() => openViewer(row.id, 'xai')}>
+                                  <Eye className="size-4" /> Đối chiếu CV & XAI
+                                </DropdownMenuItem>
 
-                          {stage === 'shortlist' && (
-                            <Button variant="outline" size="sm" className="h-8 px-2.5 text-xs" asChild>
-                              <Link to={ROUTES.interviewForScreening(campaign.id, row.id)}>Chuẩn bị phỏng vấn</Link>
-                            </Button>
-                          )}
-                          {(stage === 'shortlist' || stage === 'rejected') && (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-8 px-2.5 text-xs"
-                              onClick={() => openViewer(row.id, 'xai')}
-                            >
-                              <Eye className="mr-1 size-3.5" /> Xem CV & XAI
-                            </Button>
-                          )}
-
-                          {/* Menu phụ gọn cho các thao tác ít dùng hơn */}
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="size-8"
-                                aria-label={`Thêm thao tác cho ${row.maskedCode}`}
-                              >
-                                <MoreHorizontal className="size-4" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-52">
-                              <DropdownMenuLabel className="font-mono text-xs">{row.maskedCode}</DropdownMenuLabel>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem onClick={() => openViewer(row.id, 'xai')}>
-                                <Eye className="size-4" /> Đối chiếu CV & XAI
-                              </DropdownMenuItem>
-
-                              {!canCheck && !archived && (stage === 'review' || stage === 'approval') && (
-                                <>
-                                  {stage === 'approval' && (
-                                    <DropdownMenuItem
-                                      onClick={() => setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })}
-                                    >
-                                      <Send className="size-4 text-sky-600" /> Đề xuất Shortlist
-                                    </DropdownMenuItem>
-                                  )}
-                                  <DropdownMenuItem
-                                    onClick={() => setProposeModal({ action: 'PROPOSE_REJECT', singleRow: row })}
-                                  >
-                                    <ThumbsDown className="size-4 text-orange-600" /> Đề xuất Loại
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
-                                    <SlidersHorizontal className="size-4 text-violet-600" /> Đề xuất sửa điểm
-                                  </DropdownMenuItem>
-                                </>
-                              )}
-
-                              {canCheck && !archived && (
-                                <>
-                                  <DropdownMenuSeparator />
-                                  {(stage === 'review' || stage === 'approval') && (
-                                    <>
-                                      {!row.hasPendingOverride && (
-                                        <DropdownMenuItem onClick={() => setQuickApproveRow(row)}>
-                                          <CheckCircle2 className="size-4 text-emerald-600" /> Chốt Shortlist
-                                        </DropdownMenuItem>
-                                      )}
+                                {!canCheck && !archived && (stage === 'review' || stage === 'approval') && (
+                                  <>
+                                    {stage === 'approval' && (
                                       <DropdownMenuItem
-                                        onClick={() => setFinalModal({ decision: 'FINAL_REJECTED', singleRow: row })}
+                                        onClick={() => setProposeModal({ action: 'PROPOSE_SHORTLIST', singleRow: row })}
                                       >
-                                        <XCircle className="size-4 text-destructive" /> Chốt Loại (Reject)
+                                        <Send className="size-4 text-sky-600" /> Đề xuất Shortlist
                                       </DropdownMenuItem>
-                                    </>
-                                  )}
-                                  <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
-                                    <ShieldCheck className="size-4 text-emerald-600" />
-                                    {stage === 'shortlist' || stage === 'rejected'
-                                      ? 'Trả lại / Đổi quyết định'
-                                      : 'Mở Cổng Phê duyệt (Final Gate)'}
-                                  </DropdownMenuItem>
-                                </>
-                              )}
+                                    )}
+                                    <DropdownMenuItem
+                                      onClick={() => setProposeModal({ action: 'PROPOSE_REJECT', singleRow: row })}
+                                    >
+                                      <ThumbsDown className="size-4 text-orange-600" /> Đề xuất Loại
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
+                                      <SlidersHorizontal className="size-4 text-violet-600" /> Đề xuất sửa điểm
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
 
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem onClick={() => openViewer(row.id, 'history')}>
-                                Xem lịch sử duyệt
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
-              </TableBody>
-            </Table>
-          </div>
+                                {canCheck && !archived && (
+                                  <>
+                                    <DropdownMenuSeparator />
+                                    {(stage === 'review' || stage === 'approval') && (
+                                      <>
+                                        {!row.hasPendingOverride && (
+                                          <DropdownMenuItem onClick={() => setQuickApproveRow(row)}>
+                                            <CheckCircle2 className="size-4 text-emerald-600" /> Chốt Shortlist
+                                          </DropdownMenuItem>
+                                        )}
+                                        <DropdownMenuItem
+                                          onClick={() => setFinalModal({ decision: 'FINAL_REJECTED', singleRow: row })}
+                                        >
+                                          <XCircle className="size-4 text-destructive" /> Chốt Loại (Reject)
+                                        </DropdownMenuItem>
+                                      </>
+                                    )}
+                                    <DropdownMenuItem onClick={() => openViewer(row.id, 'hitl')}>
+                                      <ShieldCheck className="size-4 text-emerald-600" />
+                                      {stage === 'rejected'
+                                        ? 'Trả lại / Đổi quyết định'
+                                        : 'Mở Cổng Phê duyệt (Final Gate)'}
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+
+                                <DropdownMenuSeparator />
+                                <DropdownMenuItem onClick={() => openViewer(row.id, 'history')}>
+                                  Xem lịch sử duyệt
+                                </DropdownMenuItem>
+                              </DropdownMenuContent>
+                            </DropdownMenu>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )}
 
           <DataPagination
             page={page - 1}
@@ -1798,6 +1975,21 @@ export default function CampaignScreeningTab({
         isPending={singleFinalMutation.isPending || bulkFinalMutation.isPending}
         onSubmitDecision={handleSubmitBulkFinal}
       />
+
+      {emailDraftRow && (
+        <EmailDraftModal
+          open={Boolean(emailDraftRow)}
+          onOpenChange={(isOpen) => {
+            if (!isOpen) setEmailDraftRow(null)
+          }}
+          screeningId={emailDraftRow.id}
+          maskedCode={emailDraftRow.maskedCode}
+          candidateName={!effectiveBlind ? emailDraftRow.candidatePii?.fullName : undefined}
+          candidateEmail={!effectiveBlind ? emailDraftRow.candidatePii?.email : undefined}
+          positionTitle={campaign.name}
+          onSent={() => void screeningsQuery.refetch()}
+        />
+      )}
     </div>
   )
 }
