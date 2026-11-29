@@ -287,6 +287,88 @@ async def create_email_draft(
     return out
 
 
+@router.post("/email-drafts/send-stateless", response_model=EmailSendResultOut)
+async def send_stateless_interview_email(
+    payload: StatelessSendRequest,
+    user: CurrentUser,
+) -> EmailSendResultOut:
+    """Send an interview invitation email directly via SMTP without any database access."""
+    import html as html_lib
+
+    from src.services.ics_builder import build_interview_ics
+
+    check_hr_access(user)
+
+    if payload.test_to_self:
+        to_email = user.email
+    elif payload.override_candidate_email:
+        to_email = payload.override_candidate_email.strip()
+    else:
+        to_email = (payload.to_email or "").strip()
+
+    if not validate_email_address(to_email):
+        raise InterviewError(422, "INVALID_EMAIL", "Địa chỉ email người nhận không hợp lệ.", field="selectedCandidateEmail")
+
+    valid_ccs = [c.strip() for c in payload.cc_emails if c.strip() and validate_email_address(c.strip())]
+    settings = get_settings()
+    if not settings.smtp_host:
+        raise InterviewError(
+            503,
+            "SMTP_NOT_CONFIGURED",
+            "Máy chủ chưa cấu hình SMTP (SMTP_HOST) nên chưa gửi được email thực tế.",
+        )
+
+    safe_subject = re.sub(r"[\r\n]+", " ", payload.subject).strip()
+    if payload.test_to_self:
+        safe_subject = f"[GỬI THỬ] {safe_subject}"
+    body_text = payload.body_text.strip()
+    body_html = "<br>".join(html_lib.escape(line) for line in body_text.splitlines())
+
+    ics_bytes = build_interview_ics(
+        uid=f"p113-{uuid.uuid4()}@screeningai.local",
+        sequence=0,
+        method="REQUEST",
+        summary=safe_subject,
+        description=body_text,
+        location=payload.location_or_link,
+        start=payload.start_utc,
+        end=payload.end_utc,
+        dtstamp=utc_now(),
+        organizer_email=settings.smtp_from_email or user.email,
+        organizer_name=user.full_name or settings.smtp_from_name or "ScreeningAI HR",
+        attendee_email=to_email,
+        tz_name=payload.tz,
+    )
+    msg = build_smtp_email_message(
+        from_email=settings.smtp_from_email or user.email,
+        from_name=settings.smtp_from_name or "ScreeningAI HR",
+        to_email=to_email,
+        cc_emails=[] if payload.test_to_self else valid_ccs,
+        reply_to=user.email,
+        subject=safe_subject,
+        body_text=body_text,
+        body_html=body_html,
+        ics_bytes=ics_bytes,
+    )
+    idempotency_key = f"stateless-{payload.screening_id}-{uuid.uuid4().hex[:8]}"
+    try:
+        provider_id = await send_email_with_retry(msg)
+        return EmailSendResultOut(
+            draft_id=f"local-{payload.screening_id}",
+            status="sent",
+            idempotency_key=idempotency_key,
+            provider_message_id=provider_id,
+            sent_at=utc_now(),
+        )
+    except Exception as exc:
+        return EmailSendResultOut(
+            draft_id=f"local-{payload.screening_id}",
+            status="failed",
+            idempotency_key=idempotency_key,
+            error=str(exc),
+        )
+
+
 @router.get("/email-drafts/{draft_id}", response_model=EmailDraftOut)
 async def get_email_draft(draft_id: uuid.UUID, user: CurrentUser, db: DB) -> EmailDraftOut:
     check_hr_access(user)
@@ -967,81 +1049,3 @@ async def review_team_email_template(
         parent_template_id=str(row.parent_template_id) if row.parent_template_id else None,
         status=row.status,
     )
-
-
-@router.post("/email-drafts/send-stateless", response_model=EmailSendResultOut)
-async def send_stateless_interview_email(
-    payload: StatelessSendRequest,
-    user: CurrentUser,
-) -> EmailSendResultOut:
-    """Send an interview invitation email directly via SMTP without any database access."""
-    import html as html_lib
-
-    from src.services.ics_builder import build_interview_ics
-
-    check_hr_access(user)
-
-    if payload.test_to_self:
-        to_email = user.email
-    elif payload.override_candidate_email:
-        to_email = payload.override_candidate_email.strip()
-    else:
-        to_email = (payload.to_email or "").strip()
-
-    if not validate_email_address(to_email):
-        raise InterviewError(422, "INVALID_EMAIL", "Địa chỉ email người nhận không hợp lệ.", field="selectedCandidateEmail")
-
-    valid_ccs = [c.strip() for c in payload.cc_emails if c.strip() and validate_email_address(c.strip())]
-    settings = get_settings()
-    if not settings.smtp_host:
-        raise InterviewError(
-            503,
-            "SMTP_NOT_CONFIGURED",
-            "Máy chủ chưa cấu hình SMTP (SMTP_HOST) nên chưa gửi được email thực tế.",
-        )
-
-    safe_subject = re.sub(r"[\r\n]+", " ", payload.subject).strip()
-    if payload.test_to_self:
-        safe_subject = f"[GỬI THỬ] {safe_subject}"
-    body_text = payload.body_text.strip()
-    body_html = "<br>".join(html_lib.escape(line) for line in body_text.splitlines())
-
-    ics_content = build_interview_ics(
-        ics_uid=f"p113-{uuid.uuid4()}@screeningai.local",
-        sequence=0,
-        summary=f"Phỏng vấn {payload.position_title or 'Ứng viên'}",
-        description=body_text,
-        location=payload.location_or_link,
-        start_utc=payload.start_utc,
-        end_utc=payload.end_utc,
-        organizer_email=settings.smtp_from_email or user.email,
-        attendee_email=to_email,
-    )
-    msg = build_smtp_email_message(
-        from_email=settings.smtp_from_email or user.email,
-        from_name=settings.smtp_from_name or "ScreeningAI HR",
-        to_email=to_email,
-        cc_emails=[] if payload.test_to_self else valid_ccs,
-        reply_to=user.email,
-        subject=safe_subject,
-        body_text=body_text,
-        body_html=body_html,
-        ics_content=ics_content,
-    )
-    idempotency_key = f"stateless-{payload.screening_id}-{uuid.uuid4().hex[:8]}"
-    try:
-        provider_id = await send_email_with_retry(msg, settings=settings)
-        return EmailSendResultOut(
-            draft_id=f"local-{payload.screening_id}",
-            status="sent",
-            idempotency_key=idempotency_key,
-            provider_message_id=provider_id,
-            sent_at=utc_now(),
-        )
-    except Exception as exc:
-        return EmailSendResultOut(
-            draft_id=f"local-{payload.screening_id}",
-            status="failed",
-            idempotency_key=idempotency_key,
-            error=str(exc),
-        )

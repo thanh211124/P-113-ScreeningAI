@@ -406,7 +406,7 @@ export default function EmailDraftModal({
     const subjectVal =
       draft || manualSubjectEdited ? subjectInput : `Thư mời phỏng vấn ${displayPosition} · ${dateInfoCurr.full}`
     const bodyVal =
-      isEditingBody || manualBodyEdited || draft ? bodyInput : buildLocalBodyText()
+      isEditingBody || manualBodyEdited ? bodyInput : buildLocalBodyText()
     const ccList = ccInput
       .split(',')
       .map((s) => s.trim())
@@ -645,6 +645,9 @@ export default function EmailDraftModal({
       '{{hr.phone}}': '',
     }
     let out = tplStr
+    if (slotMode === 'online') {
+      out = out.replace(/Địa điểm:\s*\{\{interview\.location\}\}/g, 'Link phòng họp online: {{interview.link}}')
+    }
     for (const [k, v] of Object.entries(vars)) {
       out = out.split(k).join(v)
     }
@@ -848,7 +851,7 @@ export default function EmailDraftModal({
       `Cảm ơn bạn đã quan tâm và ứng tuyển vào vị trí ${displayPosition} tại ScreeningAI. Sau khi xem xét hồ sơ, chúng tôi nhận thấy bạn phù hợp với yêu cầu tuyển dụng và mong muốn mời bạn tham gia buổi phỏng vấn để trao đổi chi tiết hơn về công việc.`,
       '',
       `• Thời gian: ${dateInfo.full} (${roundLine})`,
-      `• Địa điểm: ${locVal}${mapsLine}`,
+      `• ${slotMode === 'online' ? 'Link phòng họp online' : 'Địa điểm'}: ${locVal}${mapsLine}`,
       `• Người liên hệ: ${user?.fullName || 'Phòng Nhân sự'} · ${user?.email || 'hr@company.com'}`,
       '',
       `Vui lòng xác nhận sự tham gia của bạn bằng cách phản hồi email này trước ${dateInfo.full}. Nếu bạn có bất kỳ câu hỏi nào, đừng ngần ngại liên hệ với chúng tôi qua thông tin trên.`,
@@ -1660,7 +1663,7 @@ export default function EmailDraftModal({
                           !isReadOnly && 'cursor-text',
                         )}
                       >
-                        <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
+                        <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
                           {draft.renderedBodyText}
                         </pre>
                       </div>
@@ -1913,25 +1916,27 @@ export default function EmailDraftModal({
 
       {/* Screen 9: Final Confirmation Dialog */}
       <AlertDialog open={confirmSendOpen} onOpenChange={setConfirmSendOpen}>
-        <AlertDialogContent className="sm:max-w-[540px]">
+        <AlertDialogContent className="max-w-[94vw] overflow-hidden sm:max-w-[540px]">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-lg font-bold">Xác nhận gửi email mời phỏng vấn</AlertDialogTitle>
             <AlertDialogDescription className="text-xs">
               Kiểm tra đúng người, đúng giờ. Hệ thống chỉ gửi sau khi bạn bấm xác nhận.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="space-y-3 text-xs">
-            <div className="grid grid-cols-[96px_1fr] gap-x-3 gap-y-2 rounded-xl border bg-background p-4">
+          <div className="min-w-0 space-y-3 text-xs">
+            <div className="grid grid-cols-[96px_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-xl border bg-background p-4">
               <span className="text-muted-foreground">Gửi tới</span>
-              <span>
+              <span className="min-w-0 break-words">
                 <strong>{draft?.candidateName}</strong> · {draft?.maskedToEmail}
               </span>
               <span className="text-muted-foreground">Vị trí</span>
-              <span>{displayPosition}</span>
+              <span className="min-w-0 break-words">{displayPosition}</span>
               <span className="text-muted-foreground">Thời gian</span>
-              <strong>{draft?.formattedTimeRange}</strong>
-              <span className="text-muted-foreground">Địa điểm</span>
-              <span>{draft?.slot.locationOrLink}</span>
+              <strong className="min-w-0 break-words">{draft?.formattedTimeRange}</strong>
+              <span className="text-muted-foreground">
+                {draft?.slot.mode === 'online' ? 'Link họp' : 'Địa điểm'}
+              </span>
+              <span className="min-w-0 break-all">{draft?.slot.locationOrLink}</span>
               {draft?.formattedDeadline && (
                 <>
                   <span className="text-muted-foreground">Hạn phản hồi</span>
