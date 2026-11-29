@@ -136,15 +136,16 @@ async def request_validation_error_handler(request: Request, exc: RequestValidat
             first_field = field_name
         fields[field_name] = raw_msg
         messages.append(raw_msg)
+    request_id = _get_request_id(request)
     payload: dict[str, object] = {
         "code": "VALIDATION_ERROR",
         "message": messages[0] if len(messages) == 1 else "; ".join(dict.fromkeys(messages)),
         "fields": fields,
-        "request_id": _get_request_id(request),
+        "request_id": request_id,
     }
     if first_field:
         payload["field"] = first_field
-    return JSONResponse(status_code=422, content=payload)
+    return JSONResponse(status_code=422, content=payload, headers={"X-Request-ID": request_id})
 
 
 @app.exception_handler(Exception)
@@ -160,6 +161,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
                 "message": "Cơ sở dữ liệu chưa được cập nhật bảng dữ liệu mới (migration chưa chạy).",
                 "request_id": request_id,
             },
+            headers={"X-Request-ID": request_id},
         )
     return JSONResponse(
         status_code=500,
@@ -168,6 +170,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
             "message": "Hệ thống gặp sự cố khi xử lý yêu cầu.",
             "request_id": request_id,
         },
+        headers={"X-Request-ID": request_id},
     )
 
 

@@ -201,18 +201,14 @@ async def _build_draft_out(
 @router.get("/screenings/{screening_id}/interview-slots", response_model=list[InterviewSlotOut])
 async def list_interview_slots(screening_id: uuid.UUID, user: CurrentUser, db: DB) -> list[InterviewSlotOut]:
     check_hr_access(user)
-    try:
-        rows = (
-            await db.scalars(
-                select(InterviewSlot)
-                .where(InterviewSlot.screening_id == screening_id)
-                .order_by(InterviewSlot.created_at.desc())
-            )
-        ).all()
-        return [_to_slot_out(r) for r in rows]
-    except ProgrammingError:
-        await db.rollback()
-        return []
+    rows = (
+        await db.scalars(
+            select(InterviewSlot)
+            .where(InterviewSlot.screening_id == screening_id)
+            .order_by(InterviewSlot.created_at.desc())
+        )
+    ).all()
+    return [_to_slot_out(r) for r in rows]
 
 
 @router.post("/screenings/{screening_id}/interview-slots", response_model=InterviewSlotOut, status_code=status.HTTP_201_CREATED)
