@@ -25,7 +25,6 @@ export default function Header() {
   const [loggingOut, setLoggingOut] = useState(false)
 
   const userRole = user?.role?.toLowerCase()
-  const isAdminUser = userRole === 'admin'
   const isHRManager = userRole === 'hr_manager'
   const isRecruiter = userRole === 'recruiter'
 
@@ -114,11 +113,6 @@ export default function Header() {
                     Recruiter
                   </span>
                 )}
-                {isAdminUser && (
-                  <span className="inline-flex flex-shrink-0 items-center rounded-full bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-200/80 dark:ring-amber-500/30 whitespace-nowrap">
-                    Admin
-                  </span>
-                )}
               </div>
 
               <Button
@@ -134,14 +128,9 @@ export default function Header() {
               </Button>
             </>
           ) : (
-            <>
-              <Button variant="ghost" size="sm" asChild>
-                <Link to={ROUTES.login}>Đăng nhập</Link>
-              </Button>
-              <Button size="sm" asChild>
-                <Link to={ROUTES.register}>Đăng ký</Link>
-              </Button>
-            </>
+            <Button size="sm" asChild>
+              <Link to={ROUTES.login}>Đăng nhập</Link>
+            </Button>
           )}
           <ModeToggle />
         </div>

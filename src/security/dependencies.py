@@ -87,7 +87,7 @@ def require_role(*allowed_roles: UserRole | str):
         user_role = (
             current_user.role.value.lower() if hasattr(current_user.role, "value") else str(current_user.role).lower()
         )
-        if user_role not in normalized and "admin" not in normalized:
+        if user_role not in normalized and user_role != UserRole.ADMIN.value:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="FORBIDDEN_ROLE",
@@ -95,6 +95,9 @@ def require_role(*allowed_roles: UserRole | str):
         return current_user
 
     return role_checker
+
+
+require_admin = require_role(UserRole.ADMIN)
 
 
 # Cookie Management

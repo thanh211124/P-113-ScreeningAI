@@ -51,12 +51,13 @@ export default function LoginPage() {
     setIsLoading(true)
 
     try {
-      await login({
+      const authRes = await login({
         email: result.data.email,
         password: result.data.password,
       })
       toast.success('Đăng nhập thành công!')
-      navigate(ROUTES.home, { replace: true })
+      const isAdminRole = authRes.role?.toLowerCase() === 'admin'
+      navigate(isAdminRole ? ROUTES.admin : ROUTES.home, { replace: true })
     } catch (err) {
       if (isApiError(err)) setError(err.message)
       else setError('Đã có lỗi xảy ra. Vui lòng thử lại.')
@@ -75,9 +76,10 @@ export default function LoginPage() {
     setIsLoading(true)
 
     try {
-      await loginWithGoogle(credentialResponse.credential)
+      const authRes = await loginWithGoogle(credentialResponse.credential)
       toast.success('Đăng nhập Google thành công!')
-      navigate(ROUTES.home, { replace: true })
+      const isAdminRole = authRes.role?.toLowerCase() === 'admin'
+      navigate(isAdminRole ? ROUTES.admin : ROUTES.home, { replace: true })
     } catch (err) {
       if (isApiError(err)) setError(err.message)
       else setError('Đã có lỗi xảy ra. Vui lòng thử lại.')

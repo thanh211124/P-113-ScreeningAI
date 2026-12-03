@@ -15,4 +15,8 @@ export const ROUTES = {
     `/screening?campaignId=${encodeURIComponent(campaignId)}${stage ? `&stage=${encodeURIComponent(stage)}` : ''}`,
   reconciliation: '/reconciliation',
   forgotPassword: '/forgot-password',
+  admin: '/admin',
+  adminUsers: '/admin/users',
+  adminRag: '/admin/rag',
+  adminAiCosts: '/admin/ai-costs',
 } as const

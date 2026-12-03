@@ -257,6 +257,23 @@ def ocr_image_vision_llm(img_bytes: bytes) -> str:
                     ],
                 )
                 content = (resp.choices[0].message.content or "").strip()
+                usage = getattr(resp, "usage", None)
+                if usage is not None:
+                    from src.services.ai_usage_service import (
+                        enqueue_ai_usage_from_thread,
+                        extract_cached_tokens,
+                    )
+
+                    enqueue_ai_usage_from_thread(
+                        feature="ocr_vision",
+                        model=model,
+                        prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+                        completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+                        cached_tokens=extract_cached_tokens(usage),
+                        total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
+                        status="success" if (content and not _is_vision_refusal(content)) else "refusal_retry",
+                        extra_metadata={"detail": image_detail, "attempt": attempt + 1},
+                    )
                 if content and not _is_vision_refusal(content):
                     return content
                 saw_refusal = True

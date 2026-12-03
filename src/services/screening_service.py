@@ -149,9 +149,10 @@ def _resolve_weights(target: JobDescription, mode: ScoringMode) -> dict[str, flo
     return weights
 
 
-def _estimate_cost(model: str, prompt_tokens: int, completion_tokens: int) -> float:
-    in_price, out_price = _MODEL_PRICING_PER_1M.get(model, (0.15, 0.60))
-    return round((prompt_tokens * in_price + completion_tokens * out_price) / 1_000_000.0, 6)
+def _estimate_cost(model: str, prompt_tokens: int, completion_tokens: int, cached_tokens: int = 0) -> float:
+    from src.services.ai_usage_service import estimate_ai_cost
+
+    return estimate_ai_cost(model, prompt_tokens, completion_tokens, cached_tokens=cached_tokens)
 
 
 def _match_skills_deterministic(
@@ -440,16 +441,31 @@ async def _evaluate_with_openai(
             parsed_obj = CandidateEvaluationLLM.model_validate_json(raw_content)
             usage = completion.usage
 
+    from src.services.ai_usage_service import extract_cached_tokens, record_ai_usage
+
     prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
     completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    cached_tokens = extract_cached_tokens(usage)
     total_tokens = int(getattr(usage, "total_tokens", prompt_tokens + completion_tokens) or 0)
+    est_cost = _estimate_cost(model, prompt_tokens, completion_tokens, cached_tokens)
     token_usage = {
         "model": model,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
+        "cached_tokens": cached_tokens,
         "total_tokens": total_tokens,
-        "estimated_cost_usd": _estimate_cost(model, prompt_tokens, completion_tokens),
+        "estimated_cost_usd": est_cost,
     }
+    await record_ai_usage(
+        feature="cv_screening",
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cached_tokens=cached_tokens,
+        total_tokens=total_tokens,
+        estimated_cost_usd=est_cost,
+        campaign_id=getattr(target, "id", None),
+    )
     return parsed_obj, token_usage
 
 
@@ -566,16 +582,30 @@ async def _repair_evidence_with_openai(
         repaired = EvidenceRepairLLM.model_validate_json(raw_content)
         usage = completion.usage
 
+    from src.services.ai_usage_service import extract_cached_tokens, record_ai_usage
+
     prompt_tokens = int(getattr(usage, "prompt_tokens", 0) or 0)
     completion_tokens = int(getattr(usage, "completion_tokens", 0) or 0)
+    cached_tokens = extract_cached_tokens(usage)
     total_tokens = int(getattr(usage, "total_tokens", prompt_tokens + completion_tokens) or 0)
+    est_cost = _estimate_cost(model, prompt_tokens, completion_tokens, cached_tokens)
     token_usage = {
         "model": model,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
+        "cached_tokens": cached_tokens,
         "total_tokens": total_tokens,
-        "estimated_cost_usd": _estimate_cost(model, prompt_tokens, completion_tokens),
+        "estimated_cost_usd": est_cost,
     }
+    await record_ai_usage(
+        feature="cv_screening_repair",
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        cached_tokens=cached_tokens,
+        total_tokens=total_tokens,
+        estimated_cost_usd=est_cost,
+    )
     return [q.strip() for q in repaired.evidence_quotes if q and q.strip()][:5], token_usage
 
 

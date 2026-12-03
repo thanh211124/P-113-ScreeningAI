@@ -289,6 +289,18 @@ async def embed_text(value: str) -> list[float] | None:
                 model=settings.rag_embedding_model,
                 input=cleaned[:8_000],
             )
+            usage = getattr(resp, "usage", None)
+            if usage is not None:
+                from src.services.ai_usage_service import record_ai_usage
+
+                prompt_tok = int(getattr(usage, "prompt_tokens", 0) or getattr(usage, "total_tokens", 0) or 0)
+                await record_ai_usage(
+                    feature="rag_embedding",
+                    model=settings.rag_embedding_model,
+                    prompt_tokens=prompt_tok,
+                    completion_tokens=0,
+                    total_tokens=prompt_tok,
+                )
             vec = resp.data[0].embedding if resp.data else None
             return [float(x) for x in vec] if vec else None
     except Exception as exc:  # noqa: BLE001 — log warning rõ ràng trước khi fallback

@@ -93,6 +93,15 @@ export function LoginForm({
             >
               HR Manager (Quản lý)
             </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-xs h-7 border-amber-600/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/10"
+              onClick={() => handleQuickFill('admin@company.local', 'Admin@123')}
+            >
+              Admin (Quản trị)
+            </Button>
           </div>
         </div>
 
@@ -184,14 +193,9 @@ export function LoginForm({
               </>
             )}
 
-            <p className="text-center text-sm text-muted-foreground pt-2">
-              Chưa có tài khoản?{' '}
-              <Link
-                to={ROUTES.register}
-                className="font-medium underline underline-offset-4 hover:text-primary"
-              >
-                Đăng ký tài khoản mới
-              </Link>
+            {/* Đăng ký công khai tạm ẩn — tài khoản được cấp phát qua Admin Console */}
+            <p className="text-center text-xs text-muted-foreground pt-2">
+              Tài khoản nội bộ được cấp phát bởi Quản trị viên hệ thống.
             </p>
           </FieldGroup>
         </form>

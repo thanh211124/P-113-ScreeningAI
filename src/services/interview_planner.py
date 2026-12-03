@@ -137,6 +137,18 @@ async def generate_interview_plan(context: dict) -> PlanContent:
                     messages=messages,
                     response_format={"type": "json_object"},
                 )
+                usage = getattr(result, "usage", None)
+                if usage is not None:
+                    from src.services.ai_usage_service import extract_cached_tokens, record_ai_usage
+
+                    await record_ai_usage(
+                        feature="interview_plan",
+                        model=model,
+                        prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
+                        completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
+                        cached_tokens=extract_cached_tokens(usage),
+                        total_tokens=int(getattr(usage, "total_tokens", 0) or 0),
+                    )
                 raw_reply = result.choices[0].message.content or "{}"
                 try:
                     return PlanContent.model_validate_json(raw_reply), raw_reply
