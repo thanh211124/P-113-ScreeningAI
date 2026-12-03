@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from src.api.admin import router as admin_router
 from src.api.auth import router as auth_router
 from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
@@ -96,6 +97,8 @@ app.include_router(interviews_router, prefix="/api")
 app.include_router(interviews_router, prefix="/api/v1")
 app.include_router(interview_emails_router, prefix="/api")
 app.include_router(interview_emails_router, prefix="/api/v1")
+app.include_router(admin_router, prefix="/api")
+app.include_router(admin_router, prefix="/api/v1")
 register_campaign_error_handlers(app)
 register_screening_error_handlers(app)
 
