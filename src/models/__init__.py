@@ -1,3 +1,4 @@
+from src.models.ai_usage import AIUsageLog
 from src.models.base import Base, TimestampMixin, utc_now
 from src.models.campaign import JDSourceType, ScoringMode
 from src.models.candidate import Candidate, Resume, ResumeAttachment, ResumeDuplicateLog, ResumeStatus
@@ -60,6 +61,8 @@ __all__ = [
     "AIVerdict",
     # Standard JD RAG Library
     "StandardJDTemplate",
+    # AI Usage & Cost Logs
+    "AIUsageLog",
     # HITL & Audit
     "HITLReview",
     "HITLAction",

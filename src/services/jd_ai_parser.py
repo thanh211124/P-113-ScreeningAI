@@ -154,15 +154,38 @@ def build_extraction_prompt(vocabulary: list[tuple[str, list[str]]]) -> str:
 async def llm_extract(text: str, vocabulary: list[tuple[str, list[str]]]) -> AIJDExtraction:
     """Gọi LLM thật (model rẻ `MODEL_CLASSIFY` — đây là việc extraction)."""
     settings = get_settings()
-    # function_calling: tương thích rộng nhất (OpenAI, OpenRouter, endpoint OpenAI-compatible).
-    structured = get_llm("classify").with_structured_output(AIJDExtraction, method="function_calling")
+    # function_calling + include_raw=True: vừa tương thích OpenAI/OpenRouter vừa lấy được usage_metadata thật.
+    structured = get_llm("classify").with_structured_output(
+        AIJDExtraction,
+        method="function_calling",
+        include_raw=True,
+    )
     jd = text[: settings.jd_llm_max_chars]
     messages = [
         SystemMessage(content=build_extraction_prompt(vocabulary)),
         HumanMessage(content=f"<jd>\n{jd}\n</jd>"),
     ]
-    result = await asyncio.wait_for(structured.ainvoke(messages), timeout=settings.jd_llm_timeout_seconds)
-    if not isinstance(result, AIJDExtraction):  # một số provider trả dict
+    raw_bundle = await asyncio.wait_for(structured.ainvoke(messages), timeout=settings.jd_llm_timeout_seconds)
+    if isinstance(raw_bundle, dict) and ("parsed" in raw_bundle or "raw" in raw_bundle):
+        raw_msg = raw_bundle.get("raw")
+        usage_meta = getattr(raw_msg, "usage_metadata", None) or {}
+        if isinstance(usage_meta, dict) and (usage_meta.get("input_tokens") or usage_meta.get("output_tokens")):
+            from src.services.ai_usage_service import extract_cached_tokens, record_ai_usage
+
+            await record_ai_usage(
+                feature="jd_parsing",
+                model=settings.model_classify,
+                prompt_tokens=int(usage_meta.get("input_tokens") or 0),
+                completion_tokens=int(usage_meta.get("output_tokens") or 0),
+                cached_tokens=extract_cached_tokens(usage_meta),
+                total_tokens=int(usage_meta.get("total_tokens") or 0),
+            )
+        if raw_bundle.get("parsing_error") is not None and raw_bundle.get("parsed") is None:
+            raise raw_bundle["parsing_error"]
+        result = raw_bundle.get("parsed")
+    else:
+        result = raw_bundle
+    if not isinstance(result, AIJDExtraction):
         result = AIJDExtraction.model_validate(result)
     return result
 
