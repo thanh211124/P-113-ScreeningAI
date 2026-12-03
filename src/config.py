@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     openai_api_key: str = ""
     openai_base_url: str = ""  # Optional: e.g. https://openrouter.ai/api/v1
 
-    @field_validator("openai_api_key", "openai_base_url", mode="before")
+    @field_validator("openai_api_key", "openai_base_url", "openai_admin_api_key", mode="before")
     @classmethod
     def _strip_env_quotes_and_crlf(cls, value: object) -> object:
         if isinstance(value, str):
@@ -123,6 +123,15 @@ class Settings(BaseSettings):
     smtp_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
     email_send_rate_limit_per_minute: int = Field(default=20, ge=1, le=200)
     email_schedule_config_path: str = "config/interview_schedule.yaml"
+
+    # Admin & Access Governance
+    allow_public_registration: bool = False
+    ai_monthly_budget_usd: float = Field(default=50.0, ge=0.0, le=100_000.0)
+    # OpenAI Organization Admin Key (`sk-admin-...`) để đồng bộ hóa đơn thật từ /v1/organization/costs
+    openai_admin_api_key: str = ""
+    openai_org_project_id: str = ""
+    # Bỏ trống hoặc "auto" = tự động tìm đúng key_... khớp với OPENAI_API_KEY của dự án P-113; "all" = lấy cả tài khoản
+    openai_org_api_key_id: str = "auto"
 
 
 @lru_cache

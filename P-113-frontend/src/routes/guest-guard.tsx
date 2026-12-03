@@ -5,10 +5,12 @@ import { Spinner } from '@/components/ui/spinner'
 
 /**
  * Chỉ cho phép user chưa đăng nhập truy cập.
- * Nếu đã đăng nhập → redirect về trang chủ.
+ * Nếu đã đăng nhập:
+ * - Admin → chuyển thẳng sang cổng Admin riêng biệt (`/admin`).
+ * - Recruiter / HR Manager → chuyển về không gian tuyển dụng (`/dashboard`).
  */
 export default function GuestGuard() {
-  const { isAuthenticated, isInitializing } = useAuth()
+  const { user, isAuthenticated, isInitializing } = useAuth()
 
   if (isInitializing) {
     return (
@@ -19,7 +21,8 @@ export default function GuestGuard() {
   }
 
   if (isAuthenticated) {
-    return <Navigate to={ROUTES.home} replace />
+    const isAdminUser = user?.role?.toLowerCase() === 'admin'
+    return <Navigate to={isAdminUser ? ROUTES.admin : ROUTES.home} replace />
   }
 
   return <Outlet />

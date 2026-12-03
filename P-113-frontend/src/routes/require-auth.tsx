@@ -6,11 +6,13 @@ import { ROUTES } from '@/constants/routes'
 import type { UserRole } from '@/constants/roles'
 
 interface RequireAuthProps {
-  /** Bỏ trống = chỉ cần đăng nhập. Truyền vào để chặn thêm theo vai trò. */
+  /** Bỏ trống = chỉ cần đăng nhập. Truyền vào để chỉ cho phép đúng vai trò. */
   role?: UserRole
+  /** Tách biệt hoàn toàn Admin khỏi layout HR: nếu là Admin đang vào route HR thì điều hướng sang `/admin`. */
+  disallowAdmin?: boolean
 }
 
-export default function RequireAuth({ role }: RequireAuthProps) {
+export default function RequireAuth({ role, disallowAdmin = false }: RequireAuthProps) {
   const { user, isAuthenticated, isInitializing } = useAuth()
 
   if (isInitializing) {
@@ -25,7 +27,13 @@ export default function RequireAuth({ role }: RequireAuthProps) {
     return <Navigate to={ROUTES.login} replace />
   }
 
-  if (role && user?.role?.toLowerCase() !== role.toLowerCase()) {
+  const normalizedRole = user?.role?.toLowerCase()
+
+  if (disallowAdmin && normalizedRole === 'admin') {
+    return <Navigate to={ROUTES.admin} replace />
+  }
+
+  if (role && normalizedRole !== role.toLowerCase()) {
     return <ForbiddenPage />
   }
 

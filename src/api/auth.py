@@ -4,12 +4,13 @@ migrated from Java Spring Security to FastAPI.
 
 from __future__ import annotations
 
+import re
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,19 +39,33 @@ router = APIRouter(tags=["Authentication"])
 # DTO Schemas (camelCase serialized for 100% Java frontend contract parity)
 # -----------------------------------------------------------------------------
 
+_ACCOUNT_EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+
+
+def validate_account_email(value: str) -> str:
+    """Cho phép cả email chuẩn lẫn domain nội bộ (.local, .internal) nhưng chặn chuỗi sai định dạng."""
+    cleaned = (value or "").strip().lower()
+    if not cleaned or len(cleaned) > 150 or ".." in cleaned or not _ACCOUNT_EMAIL_RE.match(cleaned):
+        raise ValueError("Địa chỉ email không hợp lệ.")
+    return cleaned
+
+
+AccountEmail = Annotated[str, AfterValidator(validate_account_email)]
+
+
 class CamelModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
 
 class RegisterRequest(CamelModel):
     full_name: str = Field(..., min_length=1, max_length=150, description="Họ và tên")
-    email: EmailStr = Field(..., max_length=150, description="Email đăng ký")
+    email: AccountEmail = Field(..., description="Email đăng ký")
     password: str = Field(..., min_length=6, max_length=100, description="Mật khẩu (6-100 ký tự)")
     role: UserRole | None = Field(default=UserRole.RECRUITER, description="Vai trò (mặc định recruiter)")
 
 
 class LoginRequest(CamelModel):
-    email: EmailStr = Field(..., description="Email đăng nhập")
+    email: AccountEmail = Field(..., description="Email đăng nhập")
     password: str = Field(..., description="Mật khẩu")
 
 
@@ -128,6 +143,12 @@ async def register(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> AuthResponse:
     """Tạo tài khoản mới, trả về access token và lưu refresh token trong cookie."""
+    settings = get_settings()
+    if not settings.allow_public_registration and settings.app_env != "test":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="PUBLIC_REGISTRATION_DISABLED",
+        )
     clean_email = request.email.strip().lower()
 
     # Prevent privilege escalation via self-registration:
