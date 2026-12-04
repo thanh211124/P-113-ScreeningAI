@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
-import { FileCheck2, LogOut, Shield, UserCheck } from 'lucide-react'
+import { Layers, LogOut, Shield, UserCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
@@ -51,16 +51,14 @@ export default function Header() {
         aria-label="Điều hướng chính"
         className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4"
       >
-        {/* Left: Brand Identity */}
+        {/* Left: Brand Identity (đồng bộ icon Layers + ScreeningAI với cổng Admin) */}
         <Link
           to={ROUTES.home}
           className="flex flex-shrink-0 items-center gap-2.5 text-base tracking-tight hover:opacity-90 transition-opacity"
         >
-          <div className="size-8 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-sm shadow-emerald-600/25">
-            <FileCheck2 className="size-4.5" />
-          </div>
-          <span className="font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
-            Screening<span className="text-emerald-600 dark:text-emerald-400 font-extrabold">AI</span>
+          <Layers className="size-6.5 shrink-0 text-[#b66dff]" />
+          <span className="bg-gradient-to-r from-[#da8cff] to-[#9a55ff] bg-clip-text text-[20px] font-extrabold tracking-tight text-transparent whitespace-nowrap">
+            ScreeningAI
           </span>
         </Link>
 
