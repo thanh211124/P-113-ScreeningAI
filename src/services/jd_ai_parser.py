@@ -38,6 +38,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.agents.guardrails import guardrails
 from src.agents.prompts import load_prompt
 from src.config import get_settings
 from src.models.job import EmploymentType, JobLevel
@@ -209,6 +210,13 @@ async def parse_jd(
     """
     known = [(name, list(aliases)) for name, aliases in (known_skills or [])]
     baseline = parse_jd_text(text, known_skills=known)  # raise JDParseError nếu JD quá ngắn/dài
+    # Guardrail: JD là dữ liệu tải lên — câu giống chỉ dẫn cho AI không bị làm theo, nhưng recruiter cần biết.
+    injection_signals = guardrails.scan_document(text)
+    if injection_signals:
+        baseline.warnings.append(
+            "AI lưu ý: JD chứa câu giống chỉ dẫn cho AI (" + ", ".join(injection_signals) + ") — đã coi là văn bản "
+            "thường, không làm theo. Vui lòng kiểm tra lại nội dung JD."
+        )
 
     if extractor is None:
         if get_settings().jd_parser_mode == "rule_based":

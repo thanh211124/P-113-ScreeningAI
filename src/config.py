@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     rag_embedding_dim: int = Field(default=1536, ge=64, le=3072)
     rag_top_k: int = Field(default=3, ge=1, le=10)
     screening_evidence_max_repairs: int = Field(default=1, ge=0, le=2)
+    # Reliability Stage 2 (chấm CV bằng LLM): timeout mỗi lượt gọi + số lần SDK tự thử lại (429/5xx/timeout).
+    # Hết lượt → screening_graph lùi về chấm deterministic (không làm hỏng hồ sơ).
+    screening_llm_timeout_seconds: float = Field(default=45.0, ge=5.0, le=300.0)
+    screening_llm_max_retries: int = Field(default=2, ge=0, le=5)
 
     # Hybrid OCR cho PDF dạng scan & ảnh CV (Tesseract cục bộ -> fallback OpenAI Vision)
     ocr_enabled: bool = True

@@ -189,4 +189,35 @@ async def private_api_responses(request: Request, call_next):
 
 @app.get("/health")
 async def health():
+    """Liveness: process còn sống (không chạm DB) — dùng cho restart policy của container."""
     return {"status": "ok", "env": settings.app_env}
+
+
+@app.get("/health/ready")
+async def health_ready():
+    """Readiness: DB trả lời trong 3 s → 200; ngược lại 503 để load balancer / uptime monitor tách instance.
+
+    LLM và object storage chỉ báo trạng thái cấu hình (không gọi mạng): thiếu LLM hệ thống vẫn chạy được nhờ
+    fallback rule-based / deterministic, nên không làm instance "not ready".
+    """
+    from sqlalchemy import text
+
+    from src.services.llm import has_llm_credentials
+
+    checks: dict[str, object] = {}
+    db_ok = False
+    started = asyncio.get_running_loop().time()
+    try:
+        async with async_session_factory() as session:
+            await asyncio.wait_for(session.execute(text("SELECT 1")), timeout=3.0)
+        db_ok = True
+        checks["database"] = {"status": "ok"}
+    except Exception as exc:  # noqa: BLE001 — readiness chỉ báo trạng thái, không raise
+        checks["database"] = {"status": "error", "error": type(exc).__name__}
+    checks["database"]["latency_ms"] = int((asyncio.get_running_loop().time() - started) * 1000)  # type: ignore[index]
+    checks["llm"] = {"status": "configured" if has_llm_credentials() else "fallback_only"}
+    checks["object_storage"] = {
+        "status": "configured" if (settings.s3_access_key or settings.storage_access_key) else "not_configured"
+    }
+    body = {"status": "ready" if db_ok else "not_ready", "env": settings.app_env, "checks": checks}
+    return JSONResponse(status_code=200 if db_ok else 503, content=body)
