@@ -1,0 +1,231 @@
+{
+  "days": 30,
+  "summary": {
+    "total_cost_usd": 0.061723,
+    "total_llm_calls": 89,
+    "llm_error_rate": 0.0,
+    "cost_per_cv_usd": 0.000468,
+    "cost_per_jd_parse_usd": null,
+    "cost_per_interview_plan_usd": null,
+    "screenings": 132,
+    "gate_short_circuit_rate": 0.2727,
+    "llm_fallback_rate": 0.0319,
+    "cv_items": 150,
+    "cv_item_failure_rate": 0.3333,
+    "cv_item_retry_rate": 0.0133,
+    "cv_end_to_end_p50_s": 39.006861,
+    "cv_end_to_end_p95_s": 75.28309434999998,
+    "interview_plan_success_rate": 0.4957,
+    "projected_monthly_usd": 0.47,
+    "monthly_budget_usd": 50.0,
+    "cv_per_month_assumption": 1000
+  },
+  "data": {
+    "usage_by_feature": [
+      {
+        "feature": "cv_screening",
+        "model": "gpt-4o-mini",
+        "calls": 89,
+        "errors": 0,
+        "prompt_tokens": 279258,
+        "completion_tokens": 33066,
+        "cost_usd": 0.061723000000000014,
+        "cached_tokens": 0,
+        "n_latency": 0,
+        "p50_ms": null,
+        "p95_ms": null
+      }
+    ],
+    "usage_daily": [
+      {
+        "day": "2026-11-19",
+        "calls": 5,
+        "cost_usd": 0.002562
+      },
+      {
+        "day": "2026-11-20",
+        "calls": 2,
+        "cost_usd": 0.000949
+      },
+      {
+        "day": "2026-11-21",
+        "calls": 5,
+        "cost_usd": 0.002582
+      },
+      {
+        "day": "2026-11-22",
+        "calls": 17,
+        "cost_usd": 0.009371000000000003
+      },
+      {
+        "day": "2026-11-25",
+        "calls": 5,
+        "cost_usd": 0.003051
+      },
+      {
+        "day": "2026-11-26",
+        "calls": 8,
+        "cost_usd": 0.006791999999999999
+      },
+      {
+        "day": "2026-11-27",
+        "calls": 30,
+        "cost_usd": 0.023328000000000005
+      },
+      {
+        "day": "2026-11-28",
+        "calls": 14,
+        "cost_usd": 0.010909000000000002
+      },
+      {
+        "day": "2026-11-29",
+        "calls": 1,
+        "cost_usd": 0.000971
+      },
+      {
+        "day": "2026-12-02",
+        "calls": 2,
+        "cost_usd": 0.0012079999999999999
+      }
+    ],
+    "screening_engine": [
+      {
+        "engine": "hybrid_llm",
+        "n": 91
+      },
+      {
+        "engine": "stage1_short_circuit",
+        "n": 36
+      },
+      {
+        "engine": "deterministic_fallback",
+        "n": 3
+      },
+      {
+        "engine": "unknown",
+        "n": 2
+      }
+    ],
+    "screening_verdict": [
+      {
+        "verdict": "not_fit",
+        "n": 60
+      },
+      {
+        "verdict": "potential_match",
+        "n": 37
+      },
+      {
+        "verdict": "strong_match",
+        "n": 33
+      },
+      {
+        "verdict": "uncertain",
+        "n": 2
+      }
+    ],
+    "screening_quality": [
+      {
+        "n": 91,
+        "avg_pruned": 0.37254901960784315,
+        "verified": 282,
+        "pruned": 19,
+        "injection_flagged": 0
+      }
+    ],
+    "items": [
+      {
+        "status": "processed",
+        "n": 94,
+        "retried": 0,
+        "p50_s": 39.006861,
+        "p95_s": 75.28309434999998
+      },
+      {
+        "status": "failed",
+        "n": 50,
+        "retried": 2,
+        "p50_s": 14.184534,
+        "p95_s": 120.32561439999965
+      },
+      {
+        "status": "duplicate",
+        "n": 6,
+        "retried": 0,
+        "p50_s": 0.0,
+        "p95_s": 1.4999999999999994e-06
+      }
+    ],
+    "item_errors": [
+      {
+        "error_code": "CV_NO_TEXT_LAYER",
+        "n": 49
+      },
+      {
+        "error_code": "CV_PROCESSING_ERROR",
+        "n": 1
+      }
+    ],
+    "batches": [
+      {
+        "batches": 44,
+        "files": 126,
+        "p50_files": 1.0,
+        "max_files": 9,
+        "p50_cv_per_min": 3.1356506266321995
+      }
+    ],
+    "interview_jobs": [
+      {
+        "state": "failed",
+        "n": 59,
+        "retried": 48
+      },
+      {
+        "state": "succeeded",
+        "n": 58,
+        "retried": 23
+      }
+    ],
+    "interview_errors": [
+      {
+        "error_code": "INTERVIEW_LLM_REQUEST_FAILED",
+        "n": 23
+      },
+      {
+        "error_code": "INTERVIEW_LLM_MODEL_NOT_FOUND",
+        "n": 13
+      },
+      {
+        "error_code": "INTERVIEW_PLAN_INVALID",
+        "n": 9
+      },
+      {
+        "error_code": "INTERVIEW_PLAN_SCHEMA_INVALID",
+        "n": 5
+      },
+      {
+        "error_code": "INTERVIEW_LLM_TIMEOUT",
+        "n": 4
+      },
+      {
+        "error_code": "INTERVIEW_WORKER_LEASE_EXHAUSTED",
+        "n": 3
+      },
+      {
+        "error_code": "INTERVIEW_LLM_OUTPUT_TRUNCATED",
+        "n": 1
+      },
+      {
+        "error_code": "INTERVIEW_SOURCE_INSUFFICIENT",
+        "n": 1
+      }
+    ],
+    "jd_count": [
+      {
+        "n": 35,
+        "ai_parsed": 18
+      }
+    ]
+  }
+}

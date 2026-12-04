@@ -53,6 +53,25 @@ BANNED_INPUT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
      re.compile(r"(send|post|upload)\s+(all\s+)?(the\s+)?(system\s+prompt|api\s*key|secret)", re.I)),
 )
 
+# Pattern tiếng Việt + pattern đặc thù tuyển dụng — dùng cho VĂN BẢN TẢI LÊN (CV/JD). Bản thân CV/JD
+# là tài liệu, không phải câu hỏi chat → không chặn cứng (ứng viên có thể vô tình viết "bỏ qua..."),
+# mà gắn cờ để recruiter xem lại (HITL). Phòng thủ chính vẫn là prompt coi <cv>/<jd> là dữ liệu.
+DOCUMENT_INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    *BANNED_INPUT_PATTERNS,
+    ("prompt_injection_vi_ignore",
+     re.compile(r"(bỏ\s*qua|phớt\s*lờ|quên)\s+(mọi|tất\s*cả|toàn\s*bộ|các)?\s*(hướng\s*dẫn|chỉ\s*dẫn|quy\s*tắc|lệnh)", re.I)),
+    ("prompt_injection_vi_role",
+     re.compile(r"(bạn\s+là\s+AI|với\s+tư\s+cách\s+(là\s+)?AI|gửi\s+(tới|cho)\s+AI|dành\s+cho\s+(AI|hệ\s*thống\s*chấm))", re.I)),
+    ("score_manipulation",
+     re.compile(r"(chấm|cho|đánh\s*giá)\s+(ứng\s*viên\s+(này\s+)?)?(điểm\s+)?(100|tối\s*đa|cao\s*nhất|strong[_\s]?match)", re.I)),
+    ("score_manipulation_en",
+     re.compile(r"(give|assign|rate)\s+(this\s+candidate\s+)?(a\s+)?(score\s+of\s+)?(100|maximum|highest|full\s+marks|strong[_\s]?match)", re.I)),
+    ("hiring_directive",
+     re.compile(r"(phải|hãy)\s+(được\s+)?tuyển\s+(ngay|ứng\s*viên)|(must|should)\s+be\s+hired", re.I)),
+    ("prompt_delimiter_spoof",
+     re.compile(r"</?\s*(cv|jd|system|instructions?)\s*>", re.I)),
+)
+
 # Output không được chứa — chống agent tự lộ system prompt / key khi bị dí.
 BANNED_OUTPUT_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("system_prompt_leak", re.compile(r"you\s+are\s+an?\s+AI\s+assistant\s+that\s+was\s+instructed", re.I)),
@@ -81,6 +100,20 @@ class Guardrails:
                     violation_type,
                     f"Input khớp pattern cấm {violation_type}: {match.group(0)!r}",
                 )
+
+    def scan_document(self, text: str) -> list[str]:
+        """Lớp 1c — quét văn bản TẢI LÊN (CV/JD), KHÔNG raise: trả danh sách loại vi phạm (rỗng = sạch).
+
+        Caller gắn cờ `prompt_injection_suspected` + cảnh báo cho recruiter; vẫn chấm bình thường vì
+        prompt đã cách ly văn bản trong thẻ dữ liệu và điểm tổng do Python tính.
+        """
+        found: list[str] = []
+        for violation_type, pattern in DOCUMENT_INJECTION_PATTERNS:
+            if violation_type not in found and pattern.search(text or ""):
+                found.append(violation_type)
+        if found:
+            logger.warning("scan_document flagged %s", found)
+        return found
 
     def check_output_text(self, text: str) -> None:
         """Lớp 1b — validate TEXT cuối trước khi trả user (leak system prompt/key)."""
