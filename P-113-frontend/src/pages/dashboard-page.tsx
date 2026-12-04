@@ -1,282 +1,325 @@
+import { useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import {
+  ArrowRight,
   BrainCircuit,
+  BriefcaseBusiness,
   CheckCircle2,
-  Database,
   FileCheck2,
+  FileSearch,
+  Layers,
   Lock,
-  Scale,
+  MailCheck,
+  MessageSquareText,
+  Plus,
+  ScanText,
   ShieldCheck,
   Sparkles,
-  Users,
 } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { getCampaigns } from '@/api/campaigns'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { ROUTES } from '@/constants/routes'
 import { useAuth } from '@/hooks/use-auth'
 
-const SYSTEM_CAPABILITIES = [
+const WORKFLOW_STEPS = [
   {
-    title: 'Bóc tách & Chuẩn hóa',
-    value: 'ESCO / O*NET',
-    description: 'Khung phân loại kỹ năng nghề nghiệp chuẩn quốc tế',
-    icon: BrainCircuit,
-    iconBoxClass: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+    step: '01',
+    title: 'Khởi tạo Đợt tuyển dụng & JD chuẩn',
+    description:
+      'Tải lên JD (PDF, DOCX hoặc văn bản). AI tự động bóc tách kỹ năng cốt lõi, kinh nghiệm, học vấn và đối chiếu với thư viện JD chuẩn (RAG).',
+    icon: BriefcaseBusiness,
+    accent: 'from-[#da8cff] to-[#9a55ff]',
+    to: ROUTES.campaignNew,
+    cta: 'Tạo đợt mới',
   },
   {
-    title: 'Phê duyệt HITL',
-    value: 'Bắt buộc HITL',
-    description: 'Recruiter & HR Manager duyệt shortlist & ẩn PII',
-    icon: ShieldCheck,
-    iconBoxClass: 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400',
+    step: '02',
+    title: 'Tải CV hàng loạt & Hybrid OCR',
+    description:
+      'Hỗ trợ đồng thời PDF chuẩn, DOCX, PDF scan và ảnh chụp. Hệ thống tự động chạy OCR, phát hiện trùng lặp và ẩn danh PII (Blind Mode).',
+    icon: ScanText,
+    accent: 'from-[#3da5f4] to-[#047edf]',
+    to: ROUTES.campaigns,
+    cta: 'Quản lý đợt',
   },
   {
-    title: 'Đối soát số học',
-    value: '100% Code Logic',
-    description: 'Tính lương, thuế, ngân sách & đối soát 3 chiều xác định',
-    icon: Scale,
-    iconBoxClass: 'bg-amber-50 text-amber-600 dark:bg-amber-500/15 dark:text-amber-400',
+    step: '03',
+    title: 'Chấm điểm AI + XAI & Duyệt HITL',
+    description:
+      'Agent chấm điểm 4 chiều kèm trích dẫn bằng chứng nguyên văn từ CV. Quy trình Maker-Checker đảm bảo HR Manager kiểm duyệt shortlist minh bạch.',
+    icon: FileCheck2,
+    accent: 'from-[#43d3c0] to-[#07cdae]',
+    to: ROUTES.screening,
+    cta: 'Xem sàng lọc',
   },
   {
-    title: 'Bảo mật & Kiểm toán',
-    value: 'Audit Log',
-    description: 'Ghi nhật ký kiểm toán, hash BCrypt & JWT an toàn',
+    step: '04',
+    title: 'Phỏng vấn cá nhân hóa & Email lịch .ics',
+    description:
+      'Ghi nhớ tiêu chí ưu tiên của từng HR Manager, sinh bộ câu hỏi phỏng vấn riêng cho từng ứng viên và gửi thư mời kèm file lịch .ics.',
+    icon: MailCheck,
+    accent: 'from-[#ffbf96] to-[#fe7096]',
+    to: ROUTES.interviews,
+    cta: 'Vào phỏng vấn',
+  },
+] as const
+
+const PLATFORM_PILLARS = [
+  {
+    title: 'Blind Mode & Bảo mật PII',
+    description:
+      'Tự động che tên, email, số điện thoại và link cá nhân trong bản CV chấm điểm để loại bỏ thiên vị; chỉ giải mã thông tin liên hệ khi ứng viên vào vòng phỏng vấn và có audit log.',
     icon: Lock,
-    iconBoxClass: 'bg-purple-50 text-purple-600 dark:bg-purple-500/15 dark:text-purple-400',
+    iconBg: 'bg-purple-50 text-[#9a55ff] dark:bg-purple-500/15 dark:text-[#da8cff]',
+  },
+  {
+    title: 'RAG & Giải thích minh bạch (XAI)',
+    description:
+      'Đối chiếu tiêu chuẩn vị trí qua Vector DB (pgvector), chấm điểm kèm trích dẫn nguyên văn từ CV và tự kiểm chứng chống bịa đặt thông tin.',
+    icon: BrainCircuit,
+    iconBg: 'bg-blue-50 text-blue-600 dark:bg-blue-500/15 dark:text-blue-400',
+  },
+  {
+    title: 'Phân quyền Maker – Checker (HITL)',
+    description:
+      'Tách bạch vai trò Recruiter đề xuất và HR Manager chốt shortlist, lưu lại toàn bộ lịch sử chỉnh sửa điểm và lý do quyết định.',
+    icon: ShieldCheck,
+    iconBg: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-500/15 dark:text-emerald-400',
+  },
+  {
+    title: 'Tách biệt AI & Logic xác định',
+    description:
+      '100% phép tính lương Gross/Net, thuế TNCN, bảo hiểm, đối soát thời hạn chứng chỉ và kiểm tra trùng lịch phỏng vấn thực hiện bằng code xác định.',
+    icon: FileSearch,
+    iconBg: 'bg-rose-50 text-rose-600 dark:bg-rose-500/15 dark:text-rose-400',
   },
 ] as const
-
-const PIPELINE_MODULES = [
-  {
-    title: 'Tầng Xác thực & Phân quyền (Authentication)',
-    status: 'completed' as const,
-    statusLabel: 'Hoàn thành',
-    description:
-      'Đăng ký, Đăng nhập, /me, xoay vòng Refresh Token qua HttpOnly cookie, tương thích BCrypt và JWT chuẩn doanh nghiệp.',
-    icon: CheckCircle2,
-  },
-  {
-    title: 'Cơ sở dữ liệu PostgreSQL (Neon DB Foundation)',
-    status: 'completed' as const,
-    statusLabel: 'Hoàn thành',
-    description:
-      '16 models SQLAlchemy: Candidate, Resume, Screening, HITLReview, CompensationReconciliation, DocumentReconciliation, AuditLog.',
-    icon: Database,
-  },
-  {
-    title: 'Screening Agent & Trích xuất CV/JD',
-    status: 'upcoming' as const,
-    statusLabel: 'Sắp triển khai',
-    description:
-      'LangGraph điều phối đọc CV (PDF/ảnh), embedding so khớp kỹ năng ESCO/O*NET, tính điểm và xếp hạng shortlist tự động.',
-    icon: Sparkles,
-  },
-] as const
-
-function formatRoleLabel(role?: string | null): string {
-  const normalized = role?.toLowerCase()
-  if (normalized === 'hr_manager') return 'HR Manager'
-  if (normalized === 'recruiter') return 'Recruiter'
-  if (normalized === 'admin') return 'Admin'
-  return role || 'Chưa phân quyền'
-}
 
 export default function DashboardPage() {
   const { user } = useAuth()
   const normalizedRole = user?.role?.toLowerCase()
   const isHRManager = normalizedRole === 'hr_manager'
   const isRecruiter = normalizedRole === 'recruiter'
-  const isAdmin = normalizedRole === 'admin'
 
-  const accountRows = [
-    {
-      label: 'Họ và tên',
-      value: user?.fullName || 'Chưa cập nhật',
-      valueClass: 'font-semibold text-slate-900 dark:text-slate-100',
-    },
-    {
-      label: 'Vai trò (Role)',
-      value: formatRoleLabel(user?.role),
-      valueClass: 'font-semibold text-emerald-700 dark:text-emerald-400',
-    },
-    {
-      label: 'Email công việc',
-      value: user?.email || '—',
-      valueClass: 'font-mono text-xs text-slate-800 dark:text-slate-200 break-all',
-    },
-    {
-      label: 'Mã người dùng',
-      value: user?.id || '—',
-      valueClass: 'font-mono text-xs text-slate-600 dark:text-slate-400 break-all',
-    },
-    {
-      label: 'Ngày khởi tạo',
-      value: user?.createdAt ? new Date(user.createdAt).toLocaleString('vi-VN') : 'Mới tạo',
-      valueClass: 'text-xs font-medium text-slate-700 dark:text-slate-300',
-    },
-  ]
+  const campaignsQuery = useQuery({
+    queryKey: ['campaigns', 'overview-summary'],
+    queryFn: () => getCampaigns({ page: 1, size: 50 }),
+  })
+
+  const items = campaignsQuery.data?.items ?? []
+  const totalCampaigns = campaignsQuery.data?.total ?? items.length
+  const publishedCount = items.filter((c) => c.status === 'published').length
+  const draftCount = items.filter((c) => c.status === 'draft').length
+  const closedCount = items.filter((c) => c.status === 'closed').length
 
   return (
-    <div className="space-y-6">
-      {/* Welcome Banner */}
-      <section className="rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-gradient-to-r from-emerald-50/90 via-white to-slate-50/70 dark:from-emerald-950/30 dark:via-slate-950 dark:to-slate-900/60 p-6 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                Xin chào, {user?.fullName || 'Người dùng'}!
-              </h1>
+    <div className="space-y-8">
+      {/* Hero Banner Giới thiệu & Thao tác nhanh */}
+      <section className="relative overflow-hidden rounded-3xl border border-purple-200/70 bg-gradient-to-br from-[#16112b] via-[#211642] to-[#111827] p-7 text-white shadow-lg sm:p-9 dark:border-purple-500/20">
+        {/* Decorative Glows */}
+        <div className="pointer-events-none absolute -right-16 -top-16 size-64 rounded-full bg-[#b66dff]/25 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-20 left-1/3 size-60 rounded-full bg-[#07cdae]/15 blur-3xl" />
+
+        <div className="relative z-10 flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+          <div className="max-w-2xl space-y-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-purple-200 ring-1 ring-white/15 backdrop-blur-xs">
+                <Layers className="size-3.5 text-[#da8cff]" />
+                ScreeningAI Platform
+              </span>
               {isHRManager && (
-                <Badge
-                  variant="secondary"
-                  className="rounded-full bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300 border border-blue-200/80 dark:border-blue-500/30 px-2.5 py-0.5 text-xs font-medium"
-                >
-                  HR Manager
+                <Badge className="border-0 bg-blue-500/25 text-blue-200 hover:bg-blue-500/25">
+                  HR Manager (Checker)
                 </Badge>
               )}
               {isRecruiter && (
-                <Badge
-                  variant="secondary"
-                  className="rounded-full bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-500/30 px-2.5 py-0.5 text-xs font-medium"
-                >
-                  Recruiter
-                </Badge>
-              )}
-              {isAdmin && (
-                <Badge
-                  variant="secondary"
-                  className="rounded-full bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300 border border-amber-200/80 dark:border-amber-500/30 px-2.5 py-0.5 text-xs font-medium"
-                >
-                  Admin
+                <Badge className="border-0 bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/25">
+                  Recruiter (Maker)
                 </Badge>
               )}
             </div>
-            <p className="text-sm text-slate-600 dark:text-slate-400">
-              Hệ thống AI Agent Sàng lọc &amp; Chấm điểm CV theo JD • Nền tảng Tuyển dụng Thông minh
+
+            <h1 className="text-2xl font-extrabold tracking-tight sm:text-3xl">
+              Chào mừng trở lại, {user?.fullName || 'bạn'}!
+            </h1>
+
+            <p className="text-sm leading-relaxed text-slate-300 sm:text-[15px]">
+              Nền tảng trợ lý AI tuyển dụng toàn diện — tự động đọc &amp; ẩn danh hàng loạt CV (PDF, DOCX, ảnh scan),
+              chấm điểm minh bạch theo JD chuẩn, hỗ trợ duyệt Shortlist (HITL), sinh bộ câu hỏi phỏng vấn cá nhân hóa
+              và gửi email mời kèm lịch <code className="rounded bg-white/10 px-1.5 py-0.5 text-xs">.ics</code>.
             </p>
+
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <Button
+                asChild
+                className="border-0 bg-gradient-to-r from-[#da8cff] to-[#9a55ff] text-white shadow-md shadow-purple-600/30 hover:opacity-95"
+              >
+                <Link to={ROUTES.campaignNew}>
+                  <Plus className="mr-1.5 size-4" />
+                  Tạo đợt tuyển dụng
+                </Link>
+              </Button>
+              <Button
+                asChild
+                variant="outline"
+                className="border-white/20 bg-white/10 text-white hover:bg-white/20 hover:text-white"
+              >
+                <Link to={ROUTES.screening}>
+                  <FileCheck2 className="mr-1.5 size-4" />
+                  {isRecruiter ? 'Sàng lọc CV' : 'Duyệt Shortlist'}
+                </Link>
+              </Button>
+              {isHRManager && (
+                <Button
+                  asChild
+                  variant="ghost"
+                  className="text-purple-200 hover:bg-white/10 hover:text-white"
+                >
+                  <Link to={ROUTES.interviews}>
+                    <MessageSquareText className="mr-1.5 size-4" />
+                    Không gian Phỏng vấn
+                  </Link>
+                </Button>
+              )}
+            </div>
           </div>
 
-          <div className="flex shrink-0 items-center">
-            <div className="inline-flex items-center gap-2 rounded-full border border-emerald-200/80 dark:border-emerald-500/30 bg-emerald-50/90 dark:bg-emerald-500/10 px-3.5 py-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
-              <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>FastAPI &amp; Neon DB Connected</span>
-            </div>
+          {/* Mini Live Stats Summary */}
+          <div className="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-4 lg:w-[320px] lg:grid-cols-2">
+            <Link
+              to={ROUTES.campaigns}
+              className="rounded-2xl border border-white/10 bg-white/8 p-4 backdrop-blur-xs transition-colors hover:bg-white/12"
+            >
+              <div className="text-xs font-medium text-slate-300">Tổng đợt tuyển</div>
+              <div className="mt-1.5 text-2xl font-extrabold text-white">{totalCampaigns}</div>
+            </Link>
+            <Link
+              to={ROUTES.campaigns}
+              className="rounded-2xl border border-emerald-400/20 bg-emerald-500/12 p-4 backdrop-blur-xs transition-colors hover:bg-emerald-500/20"
+            >
+              <div className="text-xs font-medium text-emerald-200">Đang hoạt động</div>
+              <div className="mt-1.5 text-2xl font-extrabold text-emerald-300">{publishedCount}</div>
+            </Link>
+            <Link
+              to={ROUTES.campaigns}
+              className="rounded-2xl border border-amber-400/20 bg-amber-500/12 p-4 backdrop-blur-xs transition-colors hover:bg-amber-500/20"
+            >
+              <div className="text-xs font-medium text-amber-200">Bản nháp</div>
+              <div className="mt-1.5 text-2xl font-extrabold text-amber-300">{draftCount}</div>
+            </Link>
+            <Link
+              to={ROUTES.campaigns}
+              className="rounded-2xl border border-white/10 bg-white/8 p-4 backdrop-blur-xs transition-colors hover:bg-white/12"
+            >
+              <div className="text-xs font-medium text-slate-300">Đã đóng</div>
+              <div className="mt-1.5 text-2xl font-extrabold text-slate-200">{closedCount}</div>
+            </Link>
           </div>
         </div>
       </section>
 
-      {/* Metrics & System Health Grid */}
-      <section aria-label="Năng lực hệ thống" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {SYSTEM_CAPABILITIES.map((item) => (
-          <Card
-            key={item.title}
-            className="h-full flex flex-col justify-between border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/80 shadow-xs hover:shadow-sm transition-shadow"
+      {/* Quy trình 4 bước Tuyển dụng thông minh */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-[#9a55ff] dark:text-[#da8cff]">
+              <Sparkles className="size-3.5" />
+              Quy trình làm việc chuẩn hóa
+            </div>
+            <h2 className="mt-1 text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              4 bước vận hành trên ScreeningAI
+            </h2>
+          </div>
+          <Link
+            to={ROUTES.campaigns}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-[#9a55ff] hover:underline dark:text-[#da8cff]"
           >
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2.5">
-              <CardTitle className="text-sm font-medium text-slate-600 dark:text-slate-300">
-                {item.title}
-              </CardTitle>
-              <div className={`size-8 rounded-lg flex items-center justify-center shrink-0 ${item.iconBoxClass}`}>
-                <item.icon className="size-4" />
-              </div>
-            </CardHeader>
-            <CardContent className="pt-0">
-              <div className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50">
-                {item.value}
-              </div>
-              <p className="mt-1.5 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
-                {item.description}
-              </p>
-            </CardContent>
-          </Card>
-        ))}
+            Xem tất cả đợt tuyển dụng <ArrowRight className="size-3.5" />
+          </Link>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {WORKFLOW_STEPS.map((item) => {
+            const canOpenStep = !(item.to === ROUTES.interviews && isRecruiter)
+            return (
+              <Card
+                key={item.step}
+                className="group flex h-full flex-col justify-between border-slate-200/80 bg-white transition-all hover:-translate-y-0.5 hover:border-purple-300/80 hover:shadow-md dark:border-slate-800 dark:bg-slate-950/80 dark:hover:border-purple-500/40"
+              >
+                <CardHeader className="space-y-3 pb-3">
+                  <div className="flex items-center justify-between">
+                    <span
+                      className={`flex size-10 items-center justify-center rounded-xl bg-gradient-to-br ${item.accent} text-white shadow-sm`}
+                    >
+                      <item.icon className="size-5" />
+                    </span>
+                    <span className="font-mono text-xs font-bold text-slate-400 dark:text-slate-500">
+                      BƯỚC {item.step}
+                    </span>
+                  </div>
+                  <CardTitle className="text-[15px] font-bold leading-snug text-slate-900 dark:text-slate-100">
+                    {item.title}
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="flex flex-1 flex-col justify-between gap-4 pt-0">
+                  <CardDescription className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                    {item.description}
+                  </CardDescription>
+                  {canOpenStep ? (
+                    <Link
+                      to={item.to}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#9a55ff] group-hover:translate-x-0.5 transition-transform dark:text-[#da8cff]"
+                    >
+                      {item.cta} <ArrowRight className="size-3.5" />
+                    </Link>
+                  ) : (
+                    <span className="text-[11px] font-medium text-slate-400">
+                      Dành cho HR Manager sau khi chốt shortlist
+                    </span>
+                  )}
+                </CardContent>
+              </Card>
+            )
+          })}
+        </div>
       </section>
 
-      {/* Two-Column Overview Layout */}
-      <section className="grid gap-6 lg:grid-cols-12">
-        {/* Left Card: Account Information */}
-        <Card className="lg:col-span-4 border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/80 shadow-xs flex flex-col">
-          <CardHeader className="pb-4 border-b border-slate-100 dark:border-slate-800/80">
-            <CardTitle className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <div className="size-7 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0">
-                <Users className="size-4" />
-              </div>
-              <span>Thông tin tài khoản</span>
-            </CardTitle>
-            <CardDescription className="text-xs text-slate-500 dark:text-slate-400">
-              Dữ liệu người dùng từ phiên xác thực hiện tại
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-2 flex-1">
-            <dl className="divide-y divide-slate-100 dark:divide-slate-800/80">
-              {accountRows.map((row) => (
-                <div key={row.label} className="py-3 flex flex-col gap-1">
-                  <dt className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                    {row.label}
-                  </dt>
-                  <dd className={`text-sm ${row.valueClass}`}>{row.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </CardContent>
-        </Card>
+      {/* Giá trị cốt lõi & Kiến trúc an toàn */}
+      <section className="space-y-4">
+        <div>
+          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+            Điểm nổi bật của nền tảng
+          </h2>
+          <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+            Thiết kế tối ưu cho độ chính xác trích xuất, chống thiên vị và kiểm soát minh bạch trong doanh nghiệp
+          </p>
+        </div>
 
-        {/* Right Card: Recruitment Pipeline & System Status */}
-        <Card className="lg:col-span-8 border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950/80 shadow-xs flex flex-col">
-          <CardHeader className="pb-4 border-b border-slate-100 dark:border-slate-800/80">
-            <CardTitle className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
-              <div className="size-7 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                <FileCheck2 className="size-4" />
-              </div>
-              <span>Tiến trình Xử lý &amp; Hệ thống Tuyển dụng</span>
-            </CardTitle>
-            <CardDescription className="text-xs text-slate-500 dark:text-slate-400">
-              Trạng thái vận hành các phân hệ cốt lõi trong quy trình sàng lọc AI
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="pt-5 space-y-3.5 flex-1">
-            {PIPELINE_MODULES.map((mod) => {
-              const isCompleted = mod.status === 'completed'
-              return (
-                <div
-                  key={mod.title}
-                  className={
-                    isCompleted
-                      ? 'flex items-start gap-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/50 p-4 transition-colors hover:border-slate-300/80 dark:hover:border-slate-700'
-                      : 'flex items-start gap-3.5 rounded-xl border border-dashed border-amber-300/80 dark:border-amber-500/30 bg-amber-50/30 dark:bg-amber-950/10 p-4'
-                  }
-                >
-                  <div
-                    className={
-                      isCompleted
-                        ? 'mt-0.5 size-8 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0'
-                        : 'mt-0.5 size-8 rounded-lg bg-amber-50 dark:bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0'
-                    }
-                  >
-                    <mod.icon className="size-4" />
-                  </div>
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                        {mod.title}
-                      </h3>
-                      <span
-                        className={
-                          isCompleted
-                            ? 'inline-flex items-center rounded-full bg-emerald-50 dark:bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 ring-1 ring-inset ring-emerald-200/80 dark:ring-emerald-500/30 whitespace-nowrap'
-                            : 'inline-flex items-center rounded-full bg-amber-50 dark:bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300 ring-1 ring-inset ring-amber-200/80 dark:ring-amber-500/30 whitespace-nowrap'
-                        }
-                      >
-                        {mod.statusLabel}
-                      </span>
-                    </div>
-                    <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
-                      {mod.description}
-                    </p>
-                  </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          {PLATFORM_PILLARS.map((pillar) => (
+            <Card
+              key={pillar.title}
+              className="border-slate-200/80 bg-white shadow-2xs dark:border-slate-800 dark:bg-slate-950/80"
+            >
+              <CardContent className="flex items-start gap-4 p-5">
+                <div className={`flex size-11 shrink-0 items-center justify-center rounded-xl ${pillar.iconBg}`}>
+                  <pillar.icon className="size-5" />
                 </div>
-              )
-            })}
-          </CardContent>
-        </Card>
+                <div className="space-y-1.5">
+                  <h3 className="flex items-center gap-1.5 text-sm font-bold text-slate-900 dark:text-slate-100">
+                    {pillar.title}
+                    <CheckCircle2 className="size-3.5 text-emerald-500" />
+                  </h3>
+                  <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-400">
+                    {pillar.description}
+                  </p>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
       </section>
     </div>
   )

@@ -1,91 +1,134 @@
 import { Outlet } from 'react-router'
-import { FileCheck2, ShieldCheck, Sparkles, Scale } from 'lucide-react'
+import {
+  BrainCircuit,
+  Layers,
+  Lock,
+  MailCheck,
+  ScanText,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react'
 import ModeToggle from '@/components/mode-toggle'
+
+const HIGHLIGHTS = [
+  {
+    icon: ScanText,
+    title: 'Hybrid OCR & Batch CV',
+    desc: 'Xử lý hàng loạt PDF, DOCX & ảnh scan tự động.',
+    color: 'text-[#da8cff]',
+  },
+  {
+    icon: Lock,
+    title: 'Blind Mode & PII Vault',
+    desc: 'Ẩn danh thông tin nhạy cảm, chấm điểm công bằng.',
+    color: 'text-[#07cdae]',
+  },
+  {
+    icon: BrainCircuit,
+    title: 'RAG & Giải thích XAI',
+    desc: 'Đối chiếu JD chuẩn kèm trích dẫn nguyên văn từ CV.',
+    color: 'text-[#60a5fa]',
+  },
+  {
+    icon: MailCheck,
+    title: 'Phỏng vấn & Lịch .ics',
+    desc: 'Sinh câu hỏi cá nhân hóa & gửi thư mời tự động.',
+    color: 'text-[#fe9496]',
+  },
+] as const
 
 export default function AuthLayout() {
   return (
-    <div className="grid min-h-screen lg:grid-cols-2">
-      {/* Branding panel — hiển thị trên desktop */}
-      <div className="relative hidden lg:flex flex-col justify-between overflow-hidden bg-primary p-10 text-primary-foreground">
-        {/* gradient overlay */}
-        <div className="absolute inset-0 bg-gradient-to-br from-primary via-primary/95 to-slate-900" />
+    <div className="grid min-h-screen bg-[#f8f6fb] lg:grid-cols-12 dark:bg-[#0d1017]">
+      {/* Left Hero Showcase Panel */}
+      <div className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-[#130d26] via-[#1e1342] to-[#0f172a] p-10 text-white lg:col-span-7 lg:flex xl:p-14">
+        {/* Ambient Glow Orbs */}
+        <div className="pointer-events-none absolute -right-24 -top-24 size-96 rounded-full bg-[#b66dff]/25 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-28 -left-20 size-96 rounded-full bg-[#07cdae]/15 blur-3xl" />
+        <div
+          className="pointer-events-none absolute inset-0 opacity-[0.06]"
+          style={{
+            backgroundImage: 'radial-gradient(#ffffff 1px, transparent 1px)',
+            backgroundSize: '24px 24px',
+          }}
+        />
 
-        {/* decorative background blurs */}
-        <div className="absolute -top-24 -right-24 h-80 w-80 rounded-full bg-primary-foreground/10 blur-3xl" />
-        <div className="absolute -bottom-32 -left-32 h-96 w-96 rounded-full bg-primary-foreground/10 blur-3xl" />
-
-        {/* Logo & Brand Name */}
-        <div className="relative z-10">
-          <div className="flex items-center gap-3 text-xl font-bold tracking-tight">
-            <div className="size-11 rounded-xl bg-primary-foreground/15 backdrop-blur-md flex items-center justify-center text-primary-foreground border border-primary-foreground/20 shadow-inner">
-              <FileCheck2 className="size-6 text-emerald-300" />
-            </div>
-            <div>
-              <span className="text-xl font-extrabold tracking-tight">
-                Screening<span className="text-emerald-400">AI</span>
-              </span>
-              <span className="block text-[11px] font-medium text-primary-foreground/70 uppercase tracking-widest">
-                Back Office Screening Agent • BO-01
-              </span>
-            </div>
+        {/* Brand Identity (đồng bộ icon Layers + ScreeningAI) */}
+        <div className="relative z-10 flex items-center gap-3">
+          <div className="flex size-11 items-center justify-center rounded-2xl bg-white/10 ring-1 ring-white/20 backdrop-blur-md">
+            <Layers className="size-6 text-[#da8cff]" />
+          </div>
+          <div>
+            <span className="bg-gradient-to-r from-[#e6b3ff] via-[#c78cff] to-[#9a55ff] bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+              ScreeningAI
+            </span>
+            <span className="block text-[11px] font-medium uppercase tracking-[0.2em] text-purple-200/70">
+              AI Recruitment Platform
+            </span>
           </div>
         </div>
 
-        {/* Tagline & Features */}
-        <div className="relative z-10 space-y-6">
-          <blockquote className="space-y-3">
-            <div className="inline-flex items-center gap-1.5 rounded-full bg-primary-foreground/15 px-3 py-1 text-xs font-semibold backdrop-blur-md border border-primary-foreground/20">
-              <Sparkles className="size-3.5 text-amber-300" />
-              <span>AI Agent Sàng lọc & Chấm điểm CV theo JD</span>
+        {/* Center Headline & Feature Bento Grid */}
+        <div className="relative z-10 my-auto max-w-xl space-y-7 py-8">
+          <div className="space-y-4">
+            <div className="inline-flex items-center gap-2 rounded-full border border-purple-400/25 bg-purple-500/15 px-3.5 py-1.5 text-xs font-semibold text-purple-200 backdrop-blur-md">
+              <Sparkles className="size-3.5 text-[#da8cff]" />
+              <span>AI Agent Sàng lọc &amp; Đánh giá Hồ sơ thông minh</span>
             </div>
-            <p className="text-2xl font-bold leading-snug tracking-tight">
-              Tự động hóa bóc tách CV, đối soát hồ sơ & xếp hạng shortlist thông minh.
-            </p>
-            <p className="text-sm text-primary-foreground/80 leading-relaxed">
-              Kết hợp khả năng đọc hiểu ngữ nghĩa của AI Agent với động cơ đối soát số học, hiệu lực thời gian và quy tắc nghiệp vụ 100% bằng code xác định.
-            </p>
-          </blockquote>
 
-          <div className="grid gap-3 pt-2 text-sm text-primary-foreground/90">
-            <div className="flex items-center gap-2.5">
-              <div className="size-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-              <span>Chuẩn hóa kỹ năng theo khung nghề nghiệp quốc tế ESCO / O*NET</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <div className="size-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-              <span>Đối soát lương, ngân sách & chứng từ 3 chiều bằng logic code xác định</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <div className="size-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-              <span>Bảo mật PII chống thiên vị & bắt buộc Human-In-The-Loop (HITL) duyệt shortlist</span>
-            </div>
-            <div className="flex items-center gap-2.5">
-              <div className="size-2 rounded-full bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]" />
-              <span>Xếp hạng shortlist, giải thích lý do & sinh bộ câu hỏi phỏng vấn cá nhân hóa</span>
-            </div>
+            <h1 className="text-3xl font-extrabold leading-[1.2] tracking-tight xl:text-4xl">
+              Tuyển dụng chính xác hơn,{' '}
+              <span className="bg-gradient-to-r from-[#da8cff] via-[#90caf9] to-[#07cdae] bg-clip-text text-transparent">
+                minh bạch từ CV đầu tiên.
+              </span>
+            </h1>
+
+            <p className="text-sm leading-relaxed text-slate-300/90 sm:text-[15px]">
+              Kết hợp sức mạnh suy luận ngữ nghĩa của LangGraph Agent với động cơ kiểm tra quy tắc xác định,
+              bảo vệ PII chuẩn doanh nghiệp và quy trình duyệt Maker–Checker.
+            </p>
           </div>
 
-          <div className="flex items-center gap-4 pt-4 border-t border-primary-foreground/15 text-xs text-primary-foreground/70">
-            <span className="flex items-center gap-1.5">
-              <ShieldCheck className="size-4 text-emerald-400" /> Audit Log & PII Masking
-            </span>
-            <span className="flex items-center gap-1.5">
-              <Scale className="size-4 text-emerald-400" /> ESCO / O*NET Benchmark
-            </span>
+          <div className="grid grid-cols-2 gap-3.5">
+            {HIGHLIGHTS.map((item) => (
+              <div
+                key={item.title}
+                className="rounded-2xl border border-white/10 bg-white/[0.06] p-4 backdrop-blur-md transition-colors hover:bg-white/[0.09]"
+              >
+                <item.icon className={`size-5 ${item.color}`} />
+                <h3 className="mt-2.5 text-sm font-bold text-white">{item.title}</h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-300/80">{item.desc}</p>
+              </div>
+            ))}
           </div>
+        </div>
+
+        {/* Footer Trust Strip */}
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-4 border-t border-white/10 pt-5 text-xs text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <ShieldCheck className="size-4 text-[#07cdae]" />
+            Audit Log &amp; PII Masking bảo mật nội bộ
+          </span>
+          <span>ESCO / O*NET Standard Taxonomy</span>
         </div>
       </div>
 
-      {/* Form area */}
-      <div className="relative flex flex-col justify-center min-h-screen">
-        {/* Theme mode toggle — góc trên phải */}
-        <div className="absolute right-4 top-4 z-10">
+      {/* Right Login Form Panel */}
+      <div className="relative flex min-h-screen flex-col justify-center lg:col-span-5">
+        <div className="absolute right-5 top-5 z-10">
           <ModeToggle />
         </div>
 
-        {/* Nội dung form */}
-        <div className="flex flex-1 items-center justify-center px-4 py-12 sm:px-8">
-          <div className="w-full max-w-[440px] animate-in fade-in slide-in-from-bottom-4 duration-500">
+        <div className="flex flex-1 flex-col items-center justify-center px-5 py-12 sm:px-10">
+          {/* Mobile Brand Header */}
+          <div className="mb-7 flex items-center gap-2.5 lg:hidden">
+            <Layers className="size-7 text-[#b66dff]" />
+            <span className="bg-gradient-to-r from-[#da8cff] to-[#9a55ff] bg-clip-text text-2xl font-extrabold tracking-tight text-transparent">
+              ScreeningAI
+            </span>
+          </div>
+
+          <div className="w-full max-w-[420px] animate-in fade-in slide-in-from-bottom-4 duration-500">
             <Outlet />
           </div>
         </div>

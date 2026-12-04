@@ -1,9 +1,8 @@
 import {
   BriefcaseBusiness,
   FileCheck2,
-  MessageSquareText,
   LayoutDashboard,
-  Scale,
+  MessageSquareText,
   Settings,
   type LucideIcon,
 } from 'lucide-react'
@@ -26,6 +25,5 @@ export const NAV_ITEMS: NavItem[] = [
   { to: ROUTES.campaigns, label: 'Đợt tuyển dụng', icon: BriefcaseBusiness },
   { to: ROUTES.screening, label: 'Shortlist', recruiterLabel: 'Sàng lọc CV', icon: FileCheck2 },
   { to: ROUTES.interviews, label: 'Phỏng vấn', icon: MessageSquareText, roles: ['hr_manager', 'admin'] },
-  { to: ROUTES.reconciliation, label: 'Chứng từ', icon: Scale },
   { to: ROUTES.settings, label: 'Cài đặt', icon: Settings },
 ]
