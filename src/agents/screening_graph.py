@@ -25,6 +25,7 @@ from typing import Any, TypedDict
 from langgraph.graph import END, StateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.agents.guardrails import guardrails
 from src.config import get_settings
 from src.models.campaign import ScoringMode
 from src.models.campaign_schemas import criteria_list
@@ -78,6 +79,8 @@ class ScreeningGraphState(TypedDict, total=False):
     knockout_passed: bool
     knockout_reasons: list[str]
     salary_exceeded: bool
+    # Guardrail: loại câu giống chỉ dẫn cho AI tìm thấy trong CV (rỗng = sạch)
+    injection_signals: list[str]
 
     # RAG outputs
     rag_matches: list[StandardJDMatch]
@@ -190,10 +193,12 @@ def build_screening_graph(
             if knockout_passed
             else f"Loại tại Hard Gate: {'; '.join(knockout_reasons)}"
         )
+        injection_signals = guardrails.scan_document(state["cv_data"].anonymized_text)
         return {
             "knockout_passed": knockout_passed,
             "knockout_reasons": knockout_reasons,
             "salary_exceeded": salary_exceeded,
+            "injection_signals": injection_signals,
             "agent_trace": _trace_step(
                 state.get("agent_trace", []),
                 node="hard_knockout_gate",
@@ -263,6 +268,8 @@ def build_screening_graph(
                 "salary_expectation_exceeded": bool(state.get("salary_exceeded", False)),
                 "missing_mandatory_skills": state["det_missing_m"],
                 "anomalies": list(cv_data.anomalies),
+                "prompt_injection_suspected": bool(state.get("injection_signals")),
+                "injection_signals": list(state.get("injection_signals") or []),
             },
             token_usage=dict(zero_tokens),
         )
@@ -465,6 +472,12 @@ def build_screening_graph(
 
         xai_warnings: list[str] = []
         confidence_penalty = 0.0
+        injection_signals = list(state.get("injection_signals") or [])
+        if injection_signals:
+            xai_warnings.append(
+                "CV chứa câu giống chỉ dẫn cho AI (" + ", ".join(injection_signals) + ") — AI đã được dặn bỏ qua; "
+                "đề nghị recruiter kiểm tra trước khi shortlist."
+            )
 
         if pruned_count > 0:
             total_raw = max(1, len(verified_quotes) + pruned_count)
@@ -549,6 +562,8 @@ def build_screening_graph(
             confidence -= 0.08
         if confidence_penalty > 0:
             confidence -= confidence_penalty
+        if injection_signals:
+            confidence -= 0.10
         confidence_score = round(max(0.3, min(1.0, confidence)), 2)
 
         rationale = llm_out.ai_rationale.strip()
@@ -603,6 +618,8 @@ def build_screening_graph(
             "salary_expectation_exceeded": False,
             "missing_mandatory_skills": list(llm_out.missing_mandatory_skills),
             "anomalies": list(cv_data.anomalies),
+            "prompt_injection_suspected": bool(injection_signals),
+            "injection_signals": injection_signals,
         }
 
         result = EvaluationResult(

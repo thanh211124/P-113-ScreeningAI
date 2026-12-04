@@ -30,6 +30,16 @@ python eval/judge.py eval/results/<ts>/judge_input.jsonl
 python eval/cost_benchmark.py
 ```
 
+## Eval Vòng 1 — JD → sàng lọc CV (production readiness)
+
+Tổng hợp 4 deliverable (Evaluation · Guardrails · Reliability · Cost): [`eval/PRODUCTION_READINESS.md`](PRODUCTION_READINESS.md).
+
+```powershell
+python eval/screening/run_screening_eval.py --strict              # offline, không cần key (chạy trong CI)
+python eval/screening/run_screening_eval.py --mode llm --repeats 3 # LLM thật, không ghi DB
+python eval/cost_performance_report.py --days 30                   # telemetry production, chỉ đọc
+```
+
 ## Eval Vòng 2 — UC-09 / UC-22 / UC-08 (output thực tế, LLM thật)
 
 Báo cáo: [`results/interview_round2/REPORT.md`](results/interview_round2/REPORT.md) — 12 case, 11/12 PASS qua 3 lần chạy.
