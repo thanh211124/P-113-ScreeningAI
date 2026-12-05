@@ -10,6 +10,7 @@ export interface TrackedInterviewGeneration {
   maskedCode: string
   status: InterviewGenerationStatus
   progressPercent: number
+  attempts?: number
   errorMessage?: string | null
 }
 interface InterviewGenerationQueueValue {
@@ -35,7 +36,7 @@ export function InterviewGenerationQueueProvider({ children }: { children: React
   const update = useCallback((id: string, patch: Partial<Omit<TrackedInterviewGeneration, 'id'>>) => setJobs((current) => current.map((job) => (job.id === id ? { ...job, ...patch } : job))), [])
   const dismiss = useCallback((id: string) => setJobs((current) => current.filter((job) => job.id !== id)), [])
   const dismissAll = useCallback(() => setJobs([]), [])
-  return <InterviewGenerationQueueContext.Provider value={{ jobs, isMinimized, track, update, dismiss, dismissAll, setMinimized }}>{children}{jobs.map((job) => <InterviewGenerationMonitor key={job.id} job={job} update={update} />)}</InterviewGenerationQueueContext.Provider>
+  return <InterviewGenerationQueueContext.Provider value={{ jobs, isMinimized, track, update, dismiss, dismissAll, setMinimized }}>{children}{jobs.map((job) => <InterviewGenerationMonitor key={job.id} job={job} update={update} dismiss={dismiss} />)}</InterviewGenerationQueueContext.Provider>
 }
 // The provider and its hook intentionally share the same private context.
 // eslint-disable-next-line react-refresh/only-export-components

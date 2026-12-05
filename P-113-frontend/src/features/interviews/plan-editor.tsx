@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useFieldArray, useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog'
 import { Input } from '@/components/ui/input'
@@ -52,7 +53,7 @@ export default function PlanEditor({ content, version, disabled, onSave, onDirty
     <AlertDialog open={confirmDiscard} onOpenChange={setConfirmDiscard}>
       <AlertDialogContent>
         <AlertDialogHeader><AlertDialogTitle>Hủy các thay đổi chưa lưu?</AlertDialogTitle><AlertDialogDescription>Các chỉnh sửa chưa lưu sẽ bị bỏ và kế hoạch sẽ trở về phiên bản đã lưu. Bạn không thể khôi phục các chỉnh sửa này.</AlertDialogDescription></AlertDialogHeader>
-        <AlertDialogFooter><AlertDialogCancel>Tiếp tục chỉnh sửa</AlertDialogCancel><AlertDialogAction onClick={discardChanges}>Xác nhận hủy thay đổi</AlertDialogAction></AlertDialogFooter>
+        <AlertDialogFooter><AlertDialogCancel>Tiếp tục chỉnh sửa</AlertDialogCancel><AlertDialogAction onClick={() => { discardChanges(); toast.success('Đã hủy các thay đổi chưa lưu.') }}>Xác nhận hủy thay đổi</AlertDialogAction></AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
     <details className="space-y-2 rounded-lg border p-4" open={Boolean(form.formState.errors.agenda)}>

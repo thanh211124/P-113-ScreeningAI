@@ -3,6 +3,7 @@ import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { format } from 'date-fns'
+import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { calculateInterviewCompensation, getSavedInterviewCompensations } from '@/api/interviews'
@@ -19,7 +20,7 @@ export default function CompensationPanel({ campaignId, screeningId, disabled, o
   const historyKey = ['interviews', campaignId, screeningId, 'compensation-history'] as const
   const history = useQuery({ queryKey: historyKey, queryFn: () => getSavedInterviewCompensations(campaignId, screeningId), retry: false })
   const form = useForm<CompensationRequest>({ resolver: zodResolver(interviewCompensationSchema), defaultValues: { direction: 'gross_to_net', amount: '', insuranceSalary: '', region: 1, dependents: 0, calculationDate: format(new Date(), 'yyyy-MM-dd') } })
-  const calculation = useMutation({ mutationFn: (input: { data: CompensationRequest; save: boolean }) => calculateInterviewCompensation(campaignId, screeningId, input.data, input.save), onSuccess: (data) => { setResult(data); onSaved(data.savedCalculationId); if (data.savedCalculationId) void client.invalidateQueries({ queryKey: historyKey }) } })
+  const calculation = useMutation({ mutationFn: (input: { data: CompensationRequest; save: boolean }) => calculateInterviewCompensation(campaignId, screeningId, input.data, input.save), onSuccess: (data, input) => { setResult(data); onSaved(data.savedCalculationId); if (data.savedCalculationId) { void client.invalidateQueries({ queryKey: historyKey }); if (input.save) toast.success('Đã lưu bản tính đãi ngộ.') } }, onError: (error) => toast.error(getErrorMessage(error, 'Không tính được đãi ngộ.')) })
   const number = (value: string) => new Intl.NumberFormat('vi-VN').format(Number(value))
   return <div className="space-y-4">
     <p className="text-sm text-muted-foreground">Ước tính VND/tháng cho lao động cư trú theo hợp đồng tiêu chuẩn. Chính sách áp dụng theo ngày tính; kết quả không thay đổi điểm CV.</p>
