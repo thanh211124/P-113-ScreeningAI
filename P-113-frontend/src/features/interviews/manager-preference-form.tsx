@@ -57,6 +57,6 @@ export default function ManagerPreferenceForm({ campaignId, screeningId, disable
     }}>Gợi ý chủ đề từ kế hoạch đã sửa</Button>}
     <div className="space-y-1"><label htmlFor="preference-style" className="text-sm font-medium">Phong cách phỏng vấn</label><Input id="preference-style" disabled={!canEdit} placeholder="Ví dụ: hỏi tình huống xử lý sự cố thực tế" {...form.register('interviewStyle')} />{form.formState.errors.interviewStyle && <p role="alert" className="text-sm text-destructive">Tối đa 500 ký tự.</p>}</div>
     <div className="space-y-1"><label htmlFor="preference-focus" className="text-sm font-medium">Trọng tâm đánh giá</label><Textarea id="preference-focus" rows={3} disabled={!canEdit} placeholder="Ví dụ: cách kiểm chứng kết quả và viết test" {...form.register('evaluationFocus')} />{form.formState.errors.evaluationFocus && <p role="alert" className="text-sm text-destructive">Tối đa 500 ký tự.</p>}</div>
-    {canEdit && <Button type="submit" disabled={save.isPending}>{save.isPending ? 'Đang lưu…' : 'Lưu tiêu chí ưu tiên'}</Button>}
+    <Button type="submit" disabled={!canEdit || save.isPending}>{save.isPending ? 'Đang lưu…' : 'Lưu tiêu chí ưu tiên'}</Button>
   </form>
 }
