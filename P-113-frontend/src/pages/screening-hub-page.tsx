@@ -73,7 +73,7 @@ export default function ScreeningHubPage() {
               <SelectTrigger className="h-9 w-[280px] sm:w-[320px]" aria-label="Chọn đợt tuyển dụng">
                 <SelectValue placeholder="Chọn đợt tuyển dụng..." />
               </SelectTrigger>
-              <SelectContent>
+              <SelectContent position="popper" sideOffset={4} align="start" className="max-h-72">
                 {campaigns.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
                     <span className="font-mono text-xs text-muted-foreground">{c.code}</span> · {c.name}
