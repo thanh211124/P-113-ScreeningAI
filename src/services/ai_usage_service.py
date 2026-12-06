@@ -19,7 +19,9 @@ Cách tính chi phí AI trong hệ thống:
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import uuid
 from collections import deque
 from typing import Any
@@ -42,6 +44,8 @@ MODEL_PRICING_PER_1M_FULL: dict[str, tuple[float, float, float]] = {
     "gpt-4.1-mini": (0.40, 0.10, 1.60),
     "gpt-4.1-nano": (0.10, 0.025, 0.40),
     "gpt-4.1": (2.00, 0.50, 8.00),
+    "gemini-2.5-flash-lite": (0.10, 0.025, 0.40),
+    "gemini-2.5-flash": (0.30, 0.075, 2.50),
     "o4-mini": (1.10, 0.275, 4.40),
     "o3-mini": (1.10, 0.55, 4.40),
     "text-embedding-3-small": (0.02, 0.02, 0.0),
@@ -62,8 +66,28 @@ FEATURE_LABELS: dict[str, str] = {
     "rag_embedding": "Tạo Vector Embedding (RAG)",
 }
 
-# Hàng đợi an toàn luồng cho các hàm đồng bộ chạy trong worker thread (vd: Vision OCR)
+# Hàng đợi an toàn luồng cho các hàm đồng bộ (Vision OCR) & async non-blocking telemetry
 _PENDING_THREAD_LOGS: deque[dict[str, Any]] = deque(maxlen=2000)
+_BG_FLUSH_TASK: asyncio.Task[Any] | None = None
+_LAST_BACKFILL_AT: float = 0.0
+_BACKFILL_TTL_SECONDS = 600.0
+
+
+def _schedule_background_flush() -> None:
+    """Đẩy log telemetry ở nền để không cộng +450ms độ trễ DB vào hot path gọi LLM."""
+    global _BG_FLUSH_TASK
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    if _BG_FLUSH_TASK is not None and not _BG_FLUSH_TASK.done():
+        return
+
+    async def _runner() -> None:
+        await asyncio.sleep(0.05)
+        await flush_pending_ai_usage()
+
+    _BG_FLUSH_TASK = loop.create_task(_runner())
 
 
 def normalize_model_name(model: str) -> str:
@@ -223,37 +247,47 @@ async def record_ai_usage(
     if model and model != clean_model:
         meta["raw_model"] = model
 
-    row = AIUsageLog(
-        feature=feature,
-        provider="openrouter" if "/" in (model or "") else provider,
-        model=clean_model,
-        prompt_tokens=p_tok,
-        completion_tokens=c_tok,
-        total_tokens=t_tok,
-        estimated_cost_usd=cost,
-        latency_ms=latency_ms,
-        status=status,
-        error_code=error_code,
-        user_id=user_id,
-        campaign_id=campaign_id,
-        reference_id=reference_id,
-        extra_metadata=meta,
-    )
+    payload: dict[str, Any] = {
+        "feature": feature,
+        "provider": "openrouter" if "/" in (model or "") else provider,
+        "model": clean_model,
+        "prompt_tokens": p_tok,
+        "completion_tokens": c_tok,
+        "total_tokens": t_tok,
+        "estimated_cost_usd": cost,
+        "latency_ms": latency_ms,
+        "status": status,
+        "error_code": error_code,
+        "user_id": user_id,
+        "campaign_id": campaign_id,
+        "reference_id": reference_id,
+        "extra_metadata": meta,
+    }
+
+    if db is None:
+        _PENDING_THREAD_LOGS.append(payload)
+        _schedule_background_flush()
+        return
 
     try:
-        if db is not None:
-            db.add(row)
-            await db.flush()
-            return
-        async with async_session_factory() as session:
-            session.add(row)
-            await session.commit()
+        db.add(AIUsageLog(**payload))
+        await db.flush()
     except Exception as exc:  # noqa: BLE001 — telemetry không được chặn nghiệp vụ chính
         logger.debug("AI usage telemetry write skipped (%s): %s", feature, exc)
 
 
-async def backfill_historical_resume_usage(db: AsyncSession) -> int:
-    """Đồng bộ idempotent lịch sử `resumes.token_usage` có thật vào `ai_usage_logs`."""
+async def backfill_historical_resume_usage(db: AsyncSession, *, force: bool = False) -> int:
+    """Đồng bộ idempotent lịch sử `resumes.token_usage` có thật vào `ai_usage_logs` (throttle 10 phút)."""
+    global _LAST_BACKFILL_AT
+    now_mono = time.monotonic()
+    if (
+        not force
+        and get_settings().app_env != "test"
+        and _LAST_BACKFILL_AT > 0
+        and (now_mono - _LAST_BACKFILL_AT) < _BACKFILL_TTL_SECONDS
+    ):
+        return 0
+    _LAST_BACKFILL_AT = now_mono
     existing_refs = set(
         (
             await db.scalars(

@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { BriefcaseBusiness, Plus, Search } from 'lucide-react'
+import { getCampaign } from '@/api/campaigns'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -21,6 +23,7 @@ import {
   SCORING_MODE_LABELS,
 } from '@/features/campaigns/campaign-labels'
 import { getErrorMessage } from '@/api/api-error'
+import { QUERY_KEYS } from '@/constants/query-keys'
 import { ROUTES } from '@/constants/routes'
 import { useCampaigns } from '@/hooks/use-campaigns'
 import { useDebounce } from '@/hooks/use-debounce'
@@ -32,6 +35,7 @@ const ALL = 'all'
 
 export default function CampaignsPage() {
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [status, setStatus] = useState<CampaignStatus | typeof ALL>(ALL)
   const [mode, setMode] = useState<ScoringMode | typeof ALL>(ALL)
   const [search, setSearch] = useState('')
@@ -155,6 +159,12 @@ export default function CampaignsPage() {
                     <TableRow
                       key={c.id}
                       className="cursor-pointer"
+                      onMouseEnter={() => {
+                        void queryClient.prefetchQuery({
+                          queryKey: QUERY_KEYS.campaign(c.id),
+                          queryFn: () => getCampaign(c.id),
+                        })
+                      }}
                       onClick={() => void navigate(ROUTES.campaignDetail(c.id))}
                     >
                       <TableCell>

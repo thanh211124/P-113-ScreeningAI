@@ -186,7 +186,11 @@ def check_hr_access(user: User) -> None:
         raise InterviewError(403, "CHECKER_ROLE_REQUIRED", "Chỉ HR Manager hoặc Admin mới có quyền soạn và gửi email phỏng vấn.")
 
 
+_BUILTIN_TEMPLATES_ENSURED = False
+
+
 async def ensure_builtin_templates(db: AsyncSession) -> list[EmailTemplate]:
+    global _BUILTIN_TEMPLATES_ENSURED
     existing = (await db.scalars(select(EmailTemplate).where(EmailTemplate.scope == "system"))).all()
     existing_codes = {t.code for t in existing}
     created: list[EmailTemplate] = []
@@ -210,7 +214,18 @@ async def ensure_builtin_templates(db: AsyncSession) -> list[EmailTemplate]:
             created.append(row)
     if created:
         await db.flush()
+    if get_settings().app_env != "test":
+        _BUILTIN_TEMPLATES_ENSURED = True
     return [*existing, *created]
+
+
+def builtin_templates_ready() -> bool:
+    return get_settings().app_env != "test" and _BUILTIN_TEMPLATES_ENSURED
+
+
+def reset_builtin_templates_flag() -> None:
+    global _BUILTIN_TEMPLATES_ENSURED
+    _BUILTIN_TEMPLATES_ENSURED = False
 
 
 def _pick_default_template(templates: list[EmailTemplate], *, round_name: str, mode: str, locale: str = "vi") -> EmailTemplate:

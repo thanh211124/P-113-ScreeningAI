@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Annotated
 
@@ -12,16 +13,46 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import get_settings
-from src.db.session import get_db
+from src.db.session import get_read_db
 from src.models.user import User, UserRole
 from src.security.jwt import decode_access_token
 
 security_scheme = HTTPBearer(auto_error=False)
 
+_USER_CACHE_TTL_SECONDS = 120.0
+_USER_CACHE_MAX = 256
+_USER_CACHE: dict[str, tuple[float, User]] = {}
+
+
+def _snapshot_user(user: User) -> User:
+    """Create a detached in-memory User copy safe to reuse across requests."""
+    return User(
+        id=user.id,
+        email=user.email,
+        hashed_password=user.hashed_password,
+        full_name=user.full_name,
+        role=user.role,
+        department=user.department,
+        is_active=user.is_active,
+        is_verified=user.is_verified,
+        created_at=user.created_at,
+        updated_at=user.updated_at,
+    )
+
+
+def invalidate_user_cache(user_id: uuid.UUID | str | None = None) -> None:
+    """Clear cached active user entries (all or matching user_id)."""
+    if user_id is None:
+        _USER_CACHE.clear()
+        return
+    target = str(user_id)
+    for key in [k for k, (_, u) in _USER_CACHE.items() if str(u.id) == target]:
+        _USER_CACHE.pop(key, None)
+
 
 async def get_current_user(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security_scheme)],
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
 ) -> User:
     """Extract and validate JWT Bearer token, loading the corresponding active user."""
     if not credentials or not credentials.credentials:
@@ -49,6 +80,21 @@ async def get_current_user(
 
     user_id_str = payload.get("userId")
     email = payload.get("sub")
+    cache_key = str(user_id_str or email or "")
+    settings = get_settings()
+
+    if settings.app_env != "test" and cache_key:
+        cached = _USER_CACHE.get(cache_key)
+        if cached is not None:
+            expires_at, cached_user = cached
+            if time.monotonic() < expires_at:
+                if not cached_user.is_active:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="ACCOUNT_DISABLED",
+                    )
+                return _snapshot_user(cached_user)
+            _USER_CACHE.pop(cache_key, None)
 
     query = select(User)
     if user_id_str:
@@ -71,10 +117,16 @@ async def get_current_user(
         )
 
     if not user.is_active:
+        invalidate_user_cache(user.id)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="ACCOUNT_DISABLED",
         )
+
+    if settings.app_env != "test" and cache_key:
+        if len(_USER_CACHE) >= _USER_CACHE_MAX:
+            _USER_CACHE.clear()
+        _USER_CACHE[cache_key] = (time.monotonic() + _USER_CACHE_TTL_SECONDS, _snapshot_user(user))
 
     return user
 

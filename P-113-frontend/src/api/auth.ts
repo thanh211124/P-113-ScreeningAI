@@ -40,9 +40,16 @@ export async function registerUser(data: RegisterRequest): Promise<AuthResponse>
  * Lấy thông tin tài khoản hiện tại qua Bearer token (GET /api/auth/me)
  * FastAPI trả về { id, fullName, email, avatarUrl, role, department, createdAt, updatedAt }
  */
+let currentUserInFlight: Promise<CurrentUser> | null = null
+
 export async function getCurrentUser(): Promise<CurrentUser> {
-  const res = await api.get<CurrentUser>('/auth/me')
-  return res.data
+  currentUserInFlight ??= api
+    .get<CurrentUser>('/auth/me')
+    .then((res) => res.data)
+    .finally(() => {
+      currentUserInFlight = null
+    })
+  return currentUserInFlight
 }
 
 /**

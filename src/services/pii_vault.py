@@ -10,6 +10,7 @@ from copy import deepcopy
 from typing import Any
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.interview_config import get_interview_settings
@@ -143,6 +144,31 @@ async def contact_for_candidate(db: AsyncSession, candidate: Candidate) -> dict[
     return {f: data.get(f) for f in CONTACT_FIELDS}
 
 
+async def batch_contacts_for_candidates(
+    db: AsyncSession,
+    candidates: list[Candidate],
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """Load contact fields for multiple candidates in a single vault query."""
+    if not candidates:
+        return {}
+    if not vault_mode():
+        return {c.id: {f: getattr(c, f, None) for f in CONTACT_FIELDS} for c in candidates}
+
+    cand_ids = list({c.id for c in candidates})
+    vault_rows = (
+        await db.scalars(select(CandidatePIIVault).where(CandidatePIIVault.candidate_id.in_(cand_ids)))
+    ).all()
+    by_id = {row.candidate_id: row for row in vault_rows}
+    out: dict[uuid.UUID, dict[str, Any]] = {}
+    for cand in candidates:
+        row = by_id.get(cand.id)
+        if row is None:
+            raise InterviewError(503, "PII_VAULT_UNAVAILABLE", "Hồ sơ chưa được chuyển sang kho PII.")
+        data = decrypt_payload(f"candidate:{cand.id}", row.envelope)
+        out[cand.id] = {f: data.get(f) for f in CONTACT_FIELDS}
+    return out
+
+
 def audit_event(db: AsyncSession, user_id: uuid.UUID | None, screening_id: uuid.UUID, action: str,
                 values: dict[str, Any], old_values: dict[str, Any] | None = None) -> AuditLog:
     row = AuditLog(id=uuid.uuid4(), user_id=user_id, action=action, entity_table="screenings", entity_id=screening_id,
@@ -166,3 +192,45 @@ async def access_contact(db: AsyncSession, screening: Screening, user: User, rea
         "fields": [field for field in fields if selected.get(field)], "requestId": uuid.uuid4().hex,
     })
     return selected, event.id
+
+
+async def batch_access_contacts(
+    db: AsyncSession,
+    screenings: list[Screening],
+    user: User,
+    reason: str,
+    channel: str = "interview",
+    fields: tuple[str, ...] = CONTACT_FIELDS,
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """Batch version of `access_contact` for paginated lists — avoids N+1 vault/refresh queries."""
+    from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_version
+
+    if not screenings:
+        return {}
+    for screening in screenings:
+        if derive_hitl_status(screening) != HITLStatus.FINAL_SHORTLISTED:
+            raise InterviewError(403, "INTERVIEW_NOT_FINAL_SHORTLISTED", "Chỉ mở thông tin sau khi HR chốt Shortlist.")
+
+    candidates = [s.candidate for s in screenings if s.candidate is not None]
+    by_candidate = await batch_contacts_for_candidates(db, candidates)
+    out: dict[uuid.UUID, dict[str, Any]] = {}
+    for screening in screenings:
+        contact = by_candidate.get(screening.candidate_id, {})
+        selected = {field: contact.get(field) for field in fields}
+        audit_event(
+            db,
+            user.id,
+            screening.id,
+            "PII_DE_ANONYMIZED",
+            {
+                "eventType": "PII_UNMASK",
+                "reason": reason,
+                "channel": channel,
+                "hitlStatus": "final_shortlisted",
+                "hitlVersion": get_hitl_version(screening),
+                "fields": [field for field in fields if selected.get(field)],
+                "requestId": uuid.uuid4().hex,
+            },
+        )
+        out[screening.id] = selected
+    return out

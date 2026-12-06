@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { activateInterviewDraft, generateInterviewPlan, getInterviewCandidates, getInterviewPlan, getManagerPreference, updateInterviewPlan, updateManagerPreference } from '@/api/interviews'
 import type { ManagerPreference } from '@/types/interviews'
 import type { InterviewContent } from '@/types/interviews'
@@ -12,7 +12,7 @@ export const interviewKeys = {
 export function useManagerPreference(campaignId: string, screeningId: string) {
   const client = useQueryClient()
   const queryKey = interviewKeys.preference(campaignId, screeningId)
-  const preference = useQuery({ queryKey, queryFn: () => getManagerPreference(campaignId, screeningId), enabled: Boolean(campaignId && screeningId), retry: false })
+  const preference = useQuery({ queryKey, queryFn: () => getManagerPreference(campaignId, screeningId), enabled: Boolean(campaignId && screeningId), staleTime: 60_000, retry: false })
   const save = useMutation({
     mutationFn: (value: Pick<ManagerPreference, 'priorityTopics' | 'interviewStyle' | 'evaluationFocus'>) => updateManagerPreference(campaignId, screeningId, value),
     onSuccess: async () => {
@@ -26,11 +26,31 @@ export function useManagerPreference(campaignId: string, screeningId: string) {
 }
 
 export function useInterviewCandidates(campaignId: string, page = 1) {
-  return useQuery({ queryKey: [...interviewKeys.candidates(campaignId), page], queryFn: () => getInterviewCandidates(campaignId, page), enabled: Boolean(campaignId), refetchInterval: 15000, retry: false })
+  return useQuery({
+    queryKey: [...interviewKeys.candidates(campaignId), page],
+    queryFn: () => getInterviewCandidates(campaignId, page),
+    enabled: Boolean(campaignId),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    refetchInterval: (query) => (query.state.status === 'error' ? false : 30_000),
+    refetchIntervalInBackground: false,
+    retry: false,
+  })
 }
 
 export function useInterviewPlan(campaignId: string, screeningId: string) {
-  return useQuery({ queryKey: interviewKeys.plan(campaignId, screeningId), queryFn: () => getInterviewPlan(campaignId, screeningId), enabled: Boolean(campaignId && screeningId), retry: false, refetchInterval: 5000 })
+  return useQuery({
+    queryKey: interviewKeys.plan(campaignId, screeningId),
+    queryFn: () => getInterviewPlan(campaignId, screeningId),
+    enabled: Boolean(campaignId && screeningId),
+    staleTime: 60_000,
+    retry: false,
+    refetchIntervalInBackground: false,
+    refetchInterval: (query) => {
+      const state = query.state.data?.state
+      return state === 'pending' || state === 'running' ? 4000 : false
+    },
+  })
 }
 
 export function useInterviewActions(campaignId: string, screeningId: string) {

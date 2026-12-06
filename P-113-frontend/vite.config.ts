@@ -17,9 +17,27 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    warmup: {
+      clientFiles: [
+        './src/main.tsx',
+        './src/pages/dashboard-page.tsx',
+        './src/pages/campaigns-page.tsx',
+        './src/pages/screening-hub-page.tsx',
+        './src/pages/interviews-page.tsx',
+      ],
+    },
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+      },
+    },
+  },
+  preview: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
     },

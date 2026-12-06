@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import {
   AlertTriangle,
@@ -60,19 +61,22 @@ import DataPagination from '@/components/data-pagination'
 import EmptyState from '@/components/empty-state'
 import ErrorState from '@/components/error-state'
 import BatchResumeUploadDialog from '@/features/screenings/components/batch-resume-upload-dialog'
-import BulkFinalDecisionDialog from '@/features/screenings/components/bulk-final-decision-dialog'
-import EmailDraftModal from '@/features/interviews/email-draft-modal'
 import { getLocalInterviewDraft } from '@/features/interviews/local-draft-storage'
 import HitlStatusBadge from '@/features/screenings/components/hitl-status-badge'
-import ProposeReviewDialog from '@/features/screenings/components/propose-review-dialog'
-import ShortlistDetailDialog from '@/features/screenings/components/shortlist-detail-dialog'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
+
+const BulkFinalDecisionDialog = lazy(() => import('@/features/screenings/components/bulk-final-decision-dialog'))
+const EmailDraftModal = lazy(() => import('@/features/interviews/email-draft-modal'))
+const ProposeReviewDialog = lazy(() => import('@/features/screenings/components/propose-review-dialog'))
+const ShortlistDetailDialog = lazy(() => import('@/features/screenings/components/shortlist-detail-dialog'))
 import {
   WARNING_FLAG_META,
   formatScoreColor,
   maskFilenameForBlindMode,
 } from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
+import { getScreeningDetail, getScreenings } from '@/api/screenings'
+import { QUERY_KEYS } from '@/constants/query-keys'
 import { ROUTES } from '@/constants/routes'
 import { isAdmin, isHRManager } from '@/constants/roles'
 import { useAuth } from '@/hooks/use-auth'
@@ -90,7 +94,7 @@ import { cn } from '@/lib/utils'
 import type { FinalDecisionFormInput, ProposeReviewFormInput } from '@/lib/validation'
 import type {
   AIVerdict,
-  CampaignDetail,
+  CampaignSummary,
   FinalGateDecision,
   ProposeAction,
   ScreeningFlagFilter,
@@ -104,7 +108,7 @@ const PAGE_SIZE = 15
 export type PipelineStage = 'review' | 'approval' | 'shortlist' | 'rejected'
 
 interface CampaignScreeningTabProps {
-  campaign: CampaignDetail
+  campaign: CampaignSummary & { screeningCount?: number }
   stage?: PipelineStage
   initialStage?: PipelineStage
   onStageChange?: (stage: PipelineStage) => void
@@ -145,6 +149,7 @@ export default function CampaignScreeningTab({
   onStageChange,
 }: CampaignScreeningTabProps) {
   const { user } = useAuth()
+  const queryClient = useQueryClient()
   const canCheck = isHRManager(user?.role) || isAdmin(user?.role)
 
   // Pipeline rõ ràng theo vai trò:
@@ -229,7 +234,7 @@ export default function CampaignScreeningTab({
   const data = screeningsQuery.data
   const items = data?.items ?? []
   const totalPages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1
-  const totalUnfiltered = data?.totalCount ?? campaign.screeningCount
+  const totalUnfiltered = data?.totalCount ?? campaign.screeningCount ?? 0
 
   const reviewCount = (data?.pendingReviewCount ?? 0) + (data?.returnedCount ?? 0)
   const approvalCount =
@@ -256,6 +261,42 @@ export default function CampaignScreeningTab({
     setPage(1)
     setSelectedIds([])
     onStageChange?.(next)
+  }
+
+  function prefetchBlindStage(nextStage: PipelineStage) {
+    if (nextStage === 'shortlist' || nextStage === stage) return
+    const nextFilter: Pick<ScreeningListParams, 'hitlQueue' | 'hitlStatus'> =
+      nextStage === 'review'
+        ? { hitlQueue: 'awaiting_maker' }
+        : nextStage === 'approval'
+          ? { hitlQueue: 'awaiting_checker' }
+          : { hitlStatus: 'final_rejected' }
+    const nextParams: ScreeningListParams = {
+      ...nextFilter,
+      q: debouncedSearch.trim() || undefined,
+      verdict: verdictFilter === 'all' ? undefined : (verdictFilter as AIVerdict),
+      flagType: flagFilter === 'all' ? undefined : (flagFilter as ScreeningFlagFilter),
+      minScore: validMin,
+      maxScore: validMax,
+      blindMode: true,
+      sortBy,
+      sortOrder,
+      page: 1,
+      size: PAGE_SIZE,
+    }
+    void queryClient.prefetchQuery({
+      queryKey: QUERY_KEYS.screeningList(campaign.id, nextParams),
+      queryFn: () => getScreenings(campaign.id, nextParams),
+    })
+  }
+
+  function prefetchCandidateViewer(screeningId: string) {
+    void import('@/features/screenings/components/shortlist-detail-dialog')
+    if (!effectiveBlind) return
+    void queryClient.prefetchQuery({
+      queryKey: [...QUERY_KEYS.screeningDetail(campaign.id, screeningId), 'blind'] as const,
+      queryFn: () => getScreeningDetail(campaign.id, screeningId, false),
+    })
   }
 
   function toggleRowSelection(id: string, checked: boolean) {
@@ -585,6 +626,8 @@ export default function CampaignScreeningTab({
               type="button"
               role="tab"
               aria-selected={active}
+              onMouseEnter={() => prefetchBlindStage(tab.key)}
+              onFocus={() => prefetchBlindStage(tab.key)}
               onClick={() => switchStage(tab.key)}
               className={cn(
                 'flex items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-left transition-all',
@@ -1219,7 +1262,7 @@ export default function CampaignScreeningTab({
           </div>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className={cn('space-y-3 transition-opacity', screeningsQuery.isFetching && 'opacity-75')}>
           {stage === 'shortlist' ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-baseline justify-between gap-2 px-1">
@@ -1435,6 +1478,7 @@ export default function CampaignScreeningTab({
                                 'h-10 rounded-[10px] px-4 text-sm font-semibold',
                                 !draftStatus && 'bg-[#0E7C5A] text-white hover:bg-[#0B5E44]',
                               )}
+                              onMouseEnter={() => { void import('@/features/interviews/email-draft-modal') }}
                               onClick={() => setEmailDraftRow(row)}
                             >
                               <Mail className="mr-1.5 size-4" />
@@ -1553,6 +1597,7 @@ export default function CampaignScreeningTab({
                       <TableRow
                         key={row.id}
                         className={cn('cursor-pointer hover:bg-muted/40', isChecked && 'bg-primary/5')}
+                        onMouseEnter={() => prefetchCandidateViewer(row.id)}
                         onClick={() => openViewer(row.id, stage === 'approval' && canCheck ? 'hitl' : 'xai')}
                       >
                         {showSelection && (
@@ -1897,35 +1942,43 @@ export default function CampaignScreeningTab({
       )}
 
       {/* Side-by-Side XAI Viewer & HITL Modal */}
-      <ShortlistDetailDialog
-        key={`${viewerScreeningId ?? 'closed'}-${viewerInitialTab}`}
-        campaignId={campaign.id}
-        screeningId={viewerScreeningId}
-        candidateIds={pageIds}
-        onNavigate={(nextId) => setViewerScreeningId(nextId)}
-        open={Boolean(viewerScreeningId)}
-        onOpenChange={(isOpen) => {
-          if (!isOpen) setViewerScreeningId(null)
-        }}
-        blindMode={effectiveBlind}
-        initialRightTab={viewerInitialTab}
-        disabled={archived}
-        onGoToStage={switchStage}
-      />
+      {viewerScreeningId && (
+        <Suspense fallback={null}>
+          <ShortlistDetailDialog
+            key={`${viewerScreeningId}-${viewerInitialTab}`}
+            campaignId={campaign.id}
+            screeningId={viewerScreeningId}
+            candidateIds={pageIds}
+            onNavigate={(nextId) => setViewerScreeningId(nextId)}
+            open
+            onOpenChange={(isOpen) => {
+              if (!isOpen) setViewerScreeningId(null)
+            }}
+            blindMode={effectiveBlind}
+            initialRightTab={viewerInitialTab}
+            disabled={archived}
+            onGoToStage={switchStage}
+          />
+        </Suspense>
+      )}
 
       {/* Single / Bulk Propose Dialog (Maker) */}
-      <ProposeReviewDialog
-        open={proposeModal !== null}
-        onOpenChange={(isOpen) => {
-          if (!isOpen) setProposeModal(null)
-        }}
-        action={proposeModal?.action ?? 'PROPOSE_SHORTLIST'}
-        targetLabel={
-          proposeModal?.singleRow ? proposeModal.singleRow.maskedCode : `${selectedIds.length} hồ sơ đã chọn`
-        }
-        isPending={singleProposeMutation.isPending || bulkProposeMutation.isPending}
-        onSubmitAction={handleSubmitPropose}
-      />
+      {proposeModal !== null && (
+        <Suspense fallback={null}>
+          <ProposeReviewDialog
+            open
+            onOpenChange={(isOpen) => {
+              if (!isOpen) setProposeModal(null)
+            }}
+            action={proposeModal.action}
+            targetLabel={
+              proposeModal.singleRow ? proposeModal.singleRow.maskedCode : `${selectedIds.length} hồ sơ đã chọn`
+            }
+            isPending={singleProposeMutation.isPending || bulkProposeMutation.isPending}
+            onSubmitAction={handleSubmitPropose}
+          />
+        </Suspense>
+      )}
 
       {/* Quick 1-click Confirm Final Shortlist (HR Manager) */}
       <AlertDialog open={quickApproveRow !== null} onOpenChange={(isOpen) => !isOpen && setQuickApproveRow(null)}>
@@ -1965,30 +2018,36 @@ export default function CampaignScreeningTab({
       </AlertDialog>
 
       {/* Single / Bulk Final HITL Decision Dialog (HR Manager / Admin) */}
-      <BulkFinalDecisionDialog
-        open={finalModal !== null}
-        onOpenChange={(isOpen) => {
-          if (!isOpen) setFinalModal(null)
-        }}
-        decision={finalModal?.decision ?? 'FINAL_SHORTLISTED'}
-        count={finalModal?.singleRow ? 1 : selectedIds.length}
-        isPending={singleFinalMutation.isPending || bulkFinalMutation.isPending}
-        onSubmitDecision={handleSubmitBulkFinal}
-      />
+      {finalModal !== null && (
+        <Suspense fallback={null}>
+          <BulkFinalDecisionDialog
+            open
+            onOpenChange={(isOpen) => {
+              if (!isOpen) setFinalModal(null)
+            }}
+            decision={finalModal.decision}
+            count={finalModal.singleRow ? 1 : selectedIds.length}
+            isPending={singleFinalMutation.isPending || bulkFinalMutation.isPending}
+            onSubmitDecision={handleSubmitBulkFinal}
+          />
+        </Suspense>
+      )}
 
       {emailDraftRow && (
-        <EmailDraftModal
-          open={Boolean(emailDraftRow)}
-          onOpenChange={(isOpen) => {
-            if (!isOpen) setEmailDraftRow(null)
-          }}
-          screeningId={emailDraftRow.id}
-          maskedCode={emailDraftRow.maskedCode}
-          candidateName={!effectiveBlind ? emailDraftRow.candidatePii?.fullName : undefined}
-          candidateEmail={!effectiveBlind ? emailDraftRow.candidatePii?.email : undefined}
-          positionTitle={campaign.name}
-          onSent={() => void screeningsQuery.refetch()}
-        />
+        <Suspense fallback={null}>
+          <EmailDraftModal
+            open={Boolean(emailDraftRow)}
+            onOpenChange={(isOpen) => {
+              if (!isOpen) setEmailDraftRow(null)
+            }}
+            screeningId={emailDraftRow.id}
+            maskedCode={emailDraftRow.maskedCode}
+            candidateName={!effectiveBlind ? emailDraftRow.candidatePii?.fullName : undefined}
+            candidateEmail={!effectiveBlind ? emailDraftRow.candidatePii?.email : undefined}
+            positionTitle={campaign.name}
+            onSent={() => void screeningsQuery.refetch()}
+          />
+        </Suspense>
       )}
     </div>
   )

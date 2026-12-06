@@ -1,5 +1,5 @@
 import { Navigate, Outlet } from 'react-router'
-import { Spinner } from '@/components/ui/spinner'
+import { Skeleton } from '@/components/ui/skeleton'
 import ForbiddenPage from '@/pages/forbidden-page'
 import { useAuth } from '@/hooks/use-auth'
 import { ROUTES } from '@/constants/routes'
@@ -17,8 +17,21 @@ export default function RequireAuth({ role, disallowAdmin = false }: RequireAuth
 
   if (isInitializing) {
     return (
-      <div className="flex min-h-screen items-center justify-center">
-        <Spinner />
+      <div className="min-h-screen bg-background">
+        <div className="h-16 border-b px-6 flex items-center justify-between">
+          <Skeleton className="h-6 w-32" />
+          <div className="hidden md:flex gap-3">
+            <Skeleton className="h-8 w-24" />
+            <Skeleton className="h-8 w-28" />
+            <Skeleton className="h-8 w-24" />
+          </div>
+          <Skeleton className="h-8 w-36 rounded-full" />
+        </div>
+        <div className="mx-auto max-w-7xl space-y-5 px-4 py-8 sm:px-6 lg:px-8">
+          <Skeleton className="h-10 w-72" />
+          <Skeleton className="h-36 w-full rounded-xl" />
+          <Skeleton className="h-72 w-full rounded-xl" />
+        </div>
       </div>
     )
   }

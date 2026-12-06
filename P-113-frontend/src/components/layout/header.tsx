@@ -1,12 +1,15 @@
 import { useState } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import { Layers, LogOut, Shield, UserCheck } from 'lucide-react'
 import { toast } from 'sonner'
+import { getCampaigns } from '@/api/campaigns'
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import ModeToggle from '@/components/mode-toggle'
 import { useAuth } from '@/hooks/use-auth'
 import { NAV_ITEMS } from '@/constants/nav'
+import { QUERY_KEYS } from '@/constants/query-keys'
 import { ROUTES } from '@/constants/routes'
 import { cn } from '@/lib/utils'
 
@@ -22,7 +25,26 @@ function getInitials(fullName?: string | null, email?: string | null): string {
 export default function Header() {
   const { user, isAuthenticated, logout } = useAuth()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const [loggingOut, setLoggingOut] = useState(false)
+
+  function prefetchNavRoute(to: string) {
+    if (to === ROUTES.campaigns) {
+      const params = { page: 1, size: 10 }
+      void queryClient.prefetchQuery({
+        queryKey: QUERY_KEYS.campaignList(params),
+        queryFn: () => getCampaigns(params),
+      })
+      return
+    }
+    if (to === ROUTES.home || to === ROUTES.screening || to === ROUTES.interviews) {
+      const params = { page: 1, size: 100 }
+      void queryClient.prefetchQuery({
+        queryKey: QUERY_KEYS.campaignList(params),
+        queryFn: () => getCampaigns(params),
+      })
+    }
+  }
 
   const userRole = user?.role?.toLowerCase()
   const isHRManager = userRole === 'hr_manager'
@@ -70,6 +92,8 @@ export default function Header() {
                 <NavLink
                   to={item.to}
                   end={item.end}
+                  onMouseEnter={() => prefetchNavRoute(item.to)}
+                  onFocus={() => prefetchNavRoute(item.to)}
                   className={({ isActive }) =>
                     cn(
                       'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-sm font-medium whitespace-nowrap transition-colors',
@@ -143,6 +167,8 @@ export default function Header() {
                 <NavLink
                   to={item.to}
                   end={item.end}
+                  onMouseEnter={() => prefetchNavRoute(item.to)}
+                  onFocus={() => prefetchNavRoute(item.to)}
                   className={({ isActive }) =>
                     cn(
                       'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium whitespace-nowrap transition-colors',

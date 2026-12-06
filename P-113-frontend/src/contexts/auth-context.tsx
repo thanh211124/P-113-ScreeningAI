@@ -3,26 +3,74 @@ import type { ReactNode } from 'react'
 import { getCurrentUser, loginUser, loginWithGoogle, logoutUser, registerUser } from '@/api/auth'
 import { AUTH_EXPIRED_EVENT } from '@/api/client'
 import { tokenStorage } from '@/api/token-storage'
+import { STORAGE_KEYS } from '@/constants/storage-keys'
 import { queryClient } from '@/contexts/query-client'
 import { AuthContext } from '@/contexts/auth-context-def'
 import type { AuthContextValue, AuthResponse, LoginRequest, RegisterRequest } from '@/types/auth'
 import type { CurrentUser } from '@/types/api'
 
+const USER_CACHE_TTL_MS = 60_000
+
+interface CachedUserEnvelope {
+  user: CurrentUser
+  cachedAt: number
+}
+
+function readCachedUserEnvelope(): CachedUserEnvelope | null {
+  try {
+    const tokenUserId = tokenStorage.getUserId()
+    if (!tokenUserId) return null
+    const raw = sessionStorage.getItem(STORAGE_KEYS.user)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as CachedUserEnvelope | CurrentUser
+    const userObj = 'user' in parsed ? parsed.user : parsed
+    const cachedAt = 'cachedAt' in parsed && typeof parsed.cachedAt === 'number' ? parsed.cachedAt : 0
+    if (!userObj || String(userObj.id) !== String(tokenUserId)) return null
+    return { user: userObj, cachedAt }
+  } catch {
+    return null
+  }
+}
+
+function writeCachedUser(user: CurrentUser | null) {
+  try {
+    if (user) {
+      const payload: CachedUserEnvelope = { user, cachedAt: Date.now() }
+      sessionStorage.setItem(STORAGE_KEYS.user, JSON.stringify(payload))
+    } else {
+      sessionStorage.removeItem(STORAGE_KEYS.user)
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<CurrentUser | null>(null)
-  const [isInitializing, setIsInitializing] = useState(true)
+  const [initialEnvelope] = useState<CachedUserEnvelope | null>(() => readCachedUserEnvelope())
+  const [user, setUser] = useState<CurrentUser | null>(() => initialEnvelope?.user ?? null)
+  const [isInitializing, setIsInitializing] = useState(
+    () => !initialEnvelope?.user && Boolean(tokenStorage.getAccessToken()),
+  )
 
   useEffect(() => {
     let cancelled = false
 
     async function hydrateUser() {
       if (!tokenStorage.getAccessToken()) {
+        writeCachedUser(null)
+        if (!cancelled) setIsInitializing(false)
+        return
+      }
+
+      // Skip redundant /auth/me call when user was verified recently in this session
+      if (initialEnvelope && Date.now() - initialEnvelope.cachedAt < USER_CACHE_TTL_MS) {
         if (!cancelled) setIsInitializing(false)
         return
       }
 
       try {
         const currentUser = await getCurrentUser()
+        writeCachedUser(currentUser)
         if (!cancelled) setUser(currentUser)
       } catch {
         const hadAccessToken = Boolean(tokenStorage.getAccessToken())
@@ -40,7 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [initialEnvelope])
 
   useEffect(() => {
     function handleExpired() {
@@ -81,6 +129,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       queryClient.clear()
       const currentUser = await getCurrentUser()
+      writeCachedUser(currentUser)
       setUser(currentUser)
       return response
     } catch (error) {

@@ -4,20 +4,22 @@ import GuestGuard from '@/routes/guest-guard'
 import RequireAuth from '@/routes/require-auth'
 import RootLayout from '@/routes/root-layout'
 import RouteErrorBoundary from '@/routes/route-error-boundary'
-import AdminLayout from '@/features/admin/layouts/admin-layout'
-import AdminOverviewPage from '@/pages/admin/admin-overview-page'
-import AdminUsersPage from '@/pages/admin/admin-users-page'
-import AdminRagPage from '@/pages/admin/admin-rag-page'
-import AdminAICostsPage from '@/pages/admin/admin-ai-costs-page'
-import DashboardPage from '@/pages/dashboard-page'
-import LoginPage from '@/pages/login-page'
-import SettingsPage from '@/pages/settings-page'
-import CampaignsPage from '@/pages/campaigns-page'
+import {
+  AdminAICostsPage,
+  AdminLayout,
+  AdminOverviewPage,
+  AdminRagPage,
+  AdminUsersPage,
+} from '@/routes/lazy-pages'
 import CampaignCreatePage from '@/pages/campaign-create-page'
 import CampaignDetailPage from '@/pages/campaign-detail-page'
-import ScreeningHubPage from '@/pages/screening-hub-page'
+import CampaignsPage from '@/pages/campaigns-page'
+import DashboardPage from '@/pages/dashboard-page'
 import InterviewsPage from '@/pages/interviews-page'
+import LoginPage from '@/pages/login-page'
 import NotFoundPage from '@/pages/not-found-page'
+import ScreeningHubPage from '@/pages/screening-hub-page'
+import SettingsPage from '@/pages/settings-page'
 import { ROUTES } from '@/constants/routes'
 
 export const router = createBrowserRouter([

@@ -12,6 +12,7 @@ import json
 import logging
 import math
 import re
+import time
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -23,8 +24,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import get_settings
 from src.models.standard_jd import StandardJDTemplate
+from src.services.llm import borrow_openai_client
 
 logger = logging.getLogger(__name__)
+
+_ORIGIN_ASYNC_OPENAI = AsyncOpenAI
+_EMBED_CACHE_TTL_SECONDS = 3600.0
+_EMBED_CACHE_MAX = 128
+_EMBED_CACHE: dict[tuple[str, str], tuple[float, list[float]]] = {}
+_RAG_CACHE_TTL_SECONDS = 1800.0
+_RAG_CACHE_MAX = 64
+_RAG_CACHE: dict[tuple[str, str, str, str, int], tuple[float, list[StandardJDMatch]]] = {}
+
+
+def invalidate_rag_cache() -> None:
+    """Clear cached RAG search and embedding results when templates change."""
+    _RAG_CACHE.clear()
+    _EMBED_CACHE.clear()
 
 _LIBRARY_PATH = Path(__file__).resolve().parents[2] / "data" / "standard_jds" / "standard_jd_library.json"
 _TOKEN_RE = re.compile(r"[a-z0-9+#.]{2,}", re.I)
@@ -279,12 +295,24 @@ async def embed_text(value: str) -> list[float] | None:
     if not cleaned:
         return None
 
-    client_kwargs: dict[str, Any] = {"api_key": settings.openai_api_key, "timeout": 15.0}
-    if settings.openai_base_url:
-        client_kwargs["base_url"] = settings.openai_base_url
+    embed_key = (settings.rag_embedding_model, cleaned[:8_000])
+    if settings.app_env != "test":
+        cached = _EMBED_CACHE.get(embed_key)
+        if cached is not None:
+            exp, cached_vec = cached
+            if time.monotonic() < exp:
+                return list(cached_vec)
+            _EMBED_CACHE.pop(embed_key, None)
 
     try:
-        async with AsyncOpenAI(**client_kwargs) as client:
+        async with borrow_openai_client(
+            AsyncOpenAI,
+            _ORIGIN_ASYNC_OPENAI,
+            api_key=settings.openai_api_key,
+            base_url=settings.openai_base_url or None,
+            timeout=15.0,
+            max_retries=2,
+        ) as client:
             resp = await client.embeddings.create(
                 model=settings.rag_embedding_model,
                 input=cleaned[:8_000],
@@ -302,7 +330,12 @@ async def embed_text(value: str) -> list[float] | None:
                     total_tokens=prompt_tok,
                 )
             vec = resp.data[0].embedding if resp.data else None
-            return [float(x) for x in vec] if vec else None
+            out = [float(x) for x in vec] if vec else None
+            if out and settings.app_env != "test":
+                if len(_EMBED_CACHE) >= _EMBED_CACHE_MAX:
+                    _EMBED_CACHE.clear()
+                _EMBED_CACHE[embed_key] = (time.monotonic() + _EMBED_CACHE_TTL_SECONDS, list(out))
+            return out
     except Exception as exc:  # noqa: BLE001 — log warning rõ ràng trước khi fallback
         logger.warning("Embedding API unavailable (%s: %s), falling back to lexical RAG.", type(exc).__name__, exc)
         return None
@@ -381,6 +414,7 @@ async def seed_standard_jds(
         upserted += 1
 
     await db.commit()
+    invalidate_rag_cache()
     return upserted
 
 
@@ -512,6 +546,15 @@ async def retrieve_standard_jds(
     )
     exclude_entry_levels = _is_senior_target(norm_level)
 
+    rag_cache_key = (cleaned_query, norm_family or "", norm_level or "", (domain or "").strip().casefold(), k)
+    if settings.app_env != "test" and db is not None and use_embeddings:
+        cached_rag = _RAG_CACHE.get(rag_cache_key)
+        if cached_rag is not None:
+            exp, cached_matches = cached_rag
+            if time.monotonic() < exp:
+                return list(cached_matches)
+            _RAG_CACHE.pop(rag_cache_key, None)
+
     query_vec: list[float] | None = None
     if use_embeddings and db is not None:
         query_vec = await embed_text(cleaned_query)
@@ -529,10 +572,15 @@ async def retrieve_standard_jds(
                 exclude_entry_levels=exclude_entry_levels,
             )
             if rows:
-                return [
+                out = [
                     _row_to_match(r, max(0.0, min(1.0, float(r.get("similarity") or 0.0))), "pgvector")
                     for r in rows
                 ]
+                if settings.app_env != "test":
+                    if len(_RAG_CACHE) >= _RAG_CACHE_MAX:
+                        _RAG_CACHE.clear()
+                    _RAG_CACHE[rag_cache_key] = (time.monotonic() + _RAG_CACHE_TTL_SECONDS, list(out))
+                return out
             logger.warning(
                 "pgvector returned 0 rows (table may not be seeded with embedding_vec yet), trying JSONB fallback."
             )
@@ -564,7 +612,12 @@ async def retrieve_standard_jds(
                         scored_db.sort(key=lambda item: item[0], reverse=True)
                         top_db = [item for item in scored_db[:k] if item[0] > 0.0]
                         if top_db:
-                            return [_row_to_match(r, score, "vector_jsonb") for score, r in top_db]
+                            out = [_row_to_match(r, score, "vector_jsonb") for score, r in top_db]
+                            if settings.app_env != "test":
+                                if len(_RAG_CACHE) >= _RAG_CACHE_MAX:
+                                    _RAG_CACHE.clear()
+                                _RAG_CACHE[rag_cache_key] = (time.monotonic() + _RAG_CACHE_TTL_SECONDS, list(out))
+                            return out
         except Exception as exc:  # noqa: BLE001
             logger.warning("DB JSONB vector lookup failed (%s: %s), using lexical fallback.", type(exc).__name__, exc)
 

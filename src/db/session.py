@@ -7,9 +7,11 @@ Features:
 - Provides async session dependency for FastAPI and standalone scripts
 """
 
+import inspect
 from collections.abc import AsyncGenerator
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
+from fastapi import Request
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -86,6 +88,16 @@ async_session_factory = async_sessionmaker(
     autoflush=False,
 )
 
+# Read-only AUTOCOMMIT engine/session factory (bỏ BEGIN/COMMIT RTT khi chỉ SELECT)
+readonly_engine = engine.execution_options(isolation_level="AUTOCOMMIT")
+async_read_session_factory = async_sessionmaker(
+    bind=readonly_engine,
+    class_=AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
 
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI dependency for obtaining an async database session."""
@@ -98,3 +110,22 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
             raise
         finally:
             await session.close()
+
+
+async def get_read_db(request: Request) -> AsyncGenerator[AsyncSession, None]:
+    """Read-only AUTOCOMMIT session (không gửi BEGIN/COMMIT thừa); tôn trọng test override của get_db."""
+    override = request.app.dependency_overrides.get(get_db)
+    if override is not None:
+        result = override()
+        if inspect.isasyncgen(result):
+            try:
+                async for item in result:
+                    yield item
+            finally:
+                await result.aclose()
+        else:
+            yield await result
+        return
+
+    async with async_read_session_factory() as session:
+        yield session

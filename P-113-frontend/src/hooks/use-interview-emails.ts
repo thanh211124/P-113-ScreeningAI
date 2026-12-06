@@ -6,6 +6,7 @@ export function useInterviewSlots(screeningId: string | null, enabled = true) {
     queryKey: ['interview-slots', screeningId],
     queryFn: () => listInterviewSlots(screeningId!),
     enabled: Boolean(screeningId) && enabled,
+    staleTime: 60_000,
   })
 }
 
@@ -17,6 +18,7 @@ export function useEmailTemplates(
     queryKey: ['email-templates', params ?? {}],
     queryFn: () => listEmailTemplates(params),
     enabled,
+    staleTime: 60_000,
   })
 }
 

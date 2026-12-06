@@ -9,9 +9,10 @@ from datetime import timedelta
 
 from openai import APIStatusError
 from pydantic import ValidationError
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
+from src.db.session import async_read_session_factory, async_session_factory
 from src.interview_config import get_interview_settings
 from src.models.base import utc_now
 from src.models.interview_workflow import InterviewGenerationJob
@@ -43,28 +44,64 @@ async def run_interview_worker_loop(
     settings = get_interview_settings()
     wake_event = asyncio.Event()
     _WAKE_EVENT = wake_event
-    ticks = 0
+    base_interval = max(float(settings.poll_seconds), 5.0)
+    idle_wait = base_interval
+    last_reconcile_at = 0.0
+    read_factory = async_read_session_factory if session_factory is async_session_factory else session_factory
     logger.info("Interview Plan Background Worker started (poll=%.1fs)", settings.poll_seconds)
 
     try:
         while stop_event is None or not stop_event.is_set():
             wake_event.clear()
             try:
-                if ticks % 20 == 0:
-                    await reconcile_final_screenings(session_factory)
-                processed = await process_one(session_factory)
-                ticks += 1
-                if not processed:
+                now_mono = asyncio.get_running_loop().time()
+                if now_mono - last_reconcile_at >= 300.0:
+                    await reconcile_final_screenings(read_factory, write_factory=session_factory)
+                    last_reconcile_at = now_mono
+
+                # Kiểm tra nhanh không mở transaction nếu chưa có job pending/running
+                has_work = False
+                async with read_factory() as rdb:
+                    has_work = (
+                        await rdb.scalar(
+                            select(InterviewGenerationJob.id)
+                            .where(InterviewGenerationJob.state.in_(["pending", "running"]))
+                            .limit(1)
+                        )
+                    ) is not None
+
+                processed = False
+                if has_work:
+                    processed = await process_one(session_factory)
+                    # Drain up to 3 concurrent generation jobs when backlog exists
+                    if processed:
+                        extra = await asyncio.gather(
+                            process_one(session_factory),
+                            process_one(session_factory),
+                        )
+                        processed = processed or any(extra)
+
+                if processed:
+                    idle_wait = base_interval
+                else:
                     waiters: list[asyncio.Task[object]] = [asyncio.create_task(wake_event.wait())]
                     if stop_event is not None:
                         waiters.append(asyncio.create_task(stop_event.wait()))
                     try:
-                        await asyncio.wait(waiters, timeout=settings.poll_seconds, return_when=asyncio.FIRST_COMPLETED)
+                        done_waiters, _ = await asyncio.wait(
+                            waiters,
+                            timeout=idle_wait,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
                     finally:
                         for w in waiters:
                             if not w.done():
                                 w.cancel()
                         await asyncio.gather(*waiters, return_exceptions=True)
+                    if wake_event.is_set():
+                        idle_wait = base_interval
+                    elif not done_waiters:
+                        idle_wait = min(30.0, idle_wait * 2.0)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
@@ -114,21 +151,39 @@ async def on_final_decision(db, screening, actor_id):
     wake_interview_worker()
 
 
-async def reconcile_final_screenings(session_factory):
+async def reconcile_final_screenings(session_factory, *, write_factory=None):
     """Recovery for legacy approvals and deployments with previously disabled automation."""
     from src.models.job import JobDescription, JobStatus
     from src.services.hitl_service import HITLStatus, derive_hitl_status
 
     async with session_factory() as db:
-        rows = (await db.scalars(select(Screening).join(JobDescription, Screening.job_id == JobDescription.id).where(
-            JobDescription.status != JobStatus.ARCHIVED,
-            or_(Screening.flags["hitl_status"].astext == "final_shortlisted",
-                and_(Screening.is_shortlisted.is_(True), Screening.reviewed_by_id.is_not(None))),
-        ))).all()
+        has_job = exists(
+            select(InterviewGenerationJob.id).where(
+                InterviewGenerationJob.screening_id == Screening.id,
+            )
+        )
+        rows = (
+            await db.scalars(
+                select(Screening)
+                .join(JobDescription, Screening.job_id == JobDescription.id)
+                .where(
+                    JobDescription.status != JobStatus.ARCHIVED,
+                    ~has_job,
+                    or_(
+                        Screening.flags["hitl_status"].astext == "final_shortlisted",
+                        and_(Screening.is_shortlisted.is_(True), Screening.reviewed_by_id.is_not(None)),
+                    ),
+                )
+            )
+        ).all()
+    if not rows:
+        return
+    writer = write_factory or session_factory
+    async with writer() as wdb:
         for screening in rows:
             if derive_hitl_status(screening) == HITLStatus.FINAL_SHORTLISTED:
-                await on_final_decision(db, screening, screening.reviewed_by_id)
-        await db.commit()
+                await on_final_decision(wdb, screening, screening.reviewed_by_id)
+        await wdb.commit()
 
 
 async def claim_job(session_factory, screening_id: uuid.UUID | None = None):

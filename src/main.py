@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from src.api.admin import router as admin_router
@@ -18,7 +19,8 @@ from src.api.routes import router
 from src.api.screenings import candidate_documents_router, register_screening_error_handlers
 from src.api.screenings import router as screenings_router
 from src.config import get_settings
-from src.db.session import async_session_factory
+from src.db.session import async_read_session_factory
+from src.db.session import async_session_factory as _default_session_factory
 from src.interview_config import get_interview_settings
 from src.services.interview_errors import InterviewError
 from src.services.interview_jobs import run_interview_worker_loop
@@ -26,6 +28,7 @@ from src.services.screening_worker_service import run_screening_worker_loop
 from src.services.storage_service import get_storage_service
 
 logger = logging.getLogger(__name__)
+async_session_factory = _default_session_factory
 
 
 @asynccontextmanager
@@ -74,6 +77,7 @@ app = FastAPI(
 )
 
 settings = get_settings()
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins.split(","),
@@ -207,8 +211,14 @@ async def health_ready():
     checks: dict[str, object] = {}
     db_ok = False
     started = asyncio.get_running_loop().time()
+    # Tôn trọng monkeypatch async_session_factory trong test; runtime dùng AUTOCOMMIT giảm RTT tới Neon.
+    session_factory = (
+        async_read_session_factory
+        if async_session_factory is _default_session_factory
+        else async_session_factory
+    )
     try:
-        async with async_session_factory() as session:
+        async with session_factory() as session:
             await asyncio.wait_for(session.execute(text("SELECT 1")), timeout=3.0)
         db_ok = True
         checks["database"] = {"status": "ok"}

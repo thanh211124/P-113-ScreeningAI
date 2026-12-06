@@ -74,7 +74,7 @@ class Settings(BaseSettings):
     # Batch CV & JD Limits
     max_cv_file_size_mb: int = Field(default=10, ge=1, le=50)
     max_cv_batch_size: int = Field(default=100, ge=1, le=200)
-    cv_parse_concurrency: int = Field(default=5, ge=1, le=20)
+    cv_parse_concurrency: int = Field(default=8, ge=1, le=20)
     max_jd_file_size_mb: int = Field(default=10, ge=1, le=50)
     # Dedicated Background CV Extraction Worker
     # - True: tự khởi chạy worker loop bất đồng bộ trong FastAPI lifespan (tiện cho dev / 1 container)
@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     jd_parser_mode: Literal["auto", "rule_based"] = "auto"
     jd_llm_timeout_seconds: float = Field(default=60.0, ge=5, le=300)
     # Cắt bớt JD quá dài trước khi gửi LLM — kiểm soát chi phí token.
-    jd_llm_max_chars: int = Field(default=24_000, ge=2_000, le=100_000)
+    jd_llm_max_chars: int = Field(default=15_000, ge=2_000, le=100_000)
 
     # Vector Store & Standard JD RAG
     chroma_persist_dir: str = "./data/chroma"
@@ -109,10 +109,10 @@ class Settings(BaseSettings):
     ocr_engine: Literal["auto", "tesseract", "vision_llm", "off"] = "auto"
     ocr_vision_fallback: bool = True
     ocr_languages: str = "vie+eng"
-    ocr_dpi: int = Field(default=200, ge=120, le=300)
+    ocr_dpi: int = Field(default=160, ge=120, le=300)
     ocr_max_pages: int = Field(default=8, ge=1, le=20)
     ocr_min_page_chars: int = Field(default=40, ge=10, le=200)
-    ocr_concurrency: int = Field(default=2, ge=1, le=6)
+    ocr_concurrency: int = Field(default=3, ge=1, le=6)
 
     # Outbound Interview Invitation Email (SMTP / Dry-run)
     company_name: str = "ScreeningAI"

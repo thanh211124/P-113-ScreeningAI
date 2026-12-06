@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
@@ -15,7 +16,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.config import get_settings
-from src.db.session import get_db
+from src.db.session import get_db, get_read_db
 from src.models.base import utc_now
 from src.models.interview_email import EmailDraft, EmailSendLog, EmailTemplate, InterviewSlot
 from src.models.job import JobDescription
@@ -51,11 +52,13 @@ from src.services.interview_email_service import (
     _pick_default_template,
     build_smtp_email_message,
     build_template_variables,
+    builtin_templates_ready,
     check_hr_access,
     check_template_safe_for_save,
     ensure_builtin_templates,
     evaluate_draft,
     mask_email,
+    reset_builtin_templates_flag,
     send_email_with_retry,
     send_interview_draft,
     validate_email_address,
@@ -70,7 +73,27 @@ from src.services.template_vars import render_email_template
 
 router = APIRouter(tags=["Interview Email Drafts"])
 DB = Annotated[AsyncSession, Depends(get_db)]
+ReadDB = Annotated[AsyncSession, Depends(get_read_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+_EMAIL_TEMPLATE_CACHE_TTL_SECONDS = 30.0
+_EMAIL_TEMPLATE_CACHE: dict[tuple[str, str, str, str, str], tuple[float, list[EmailTemplateOut]]] = {}
+_INTERVIEWER_CACHE_TTL_SECONDS = 60.0
+_INTERVIEWER_CACHE: tuple[float, list[InterviewerOptionOut]] | None = None
+
+
+def invalidate_email_template_cache() -> None:
+    _EMAIL_TEMPLATE_CACHE.clear()
+
+
+def invalidate_interviewer_cache() -> None:
+    global _INTERVIEWER_CACHE
+    _INTERVIEWER_CACHE = None
+
+
+def invalidate_interview_email_caches() -> None:
+    invalidate_email_template_cache()
+    invalidate_interviewer_cache()
 
 
 def _to_slot_out(slot: InterviewSlot) -> InterviewSlotOut:
@@ -199,7 +222,7 @@ async def _build_draft_out(
 
 
 @router.get("/screenings/{screening_id}/interview-slots", response_model=list[InterviewSlotOut])
-async def list_interview_slots(screening_id: uuid.UUID, user: CurrentUser, db: DB) -> list[InterviewSlotOut]:
+async def list_interview_slots(screening_id: uuid.UUID, user: CurrentUser, db: ReadDB) -> list[InterviewSlotOut]:
     check_hr_access(user)
     rows = (
         await db.scalars(
@@ -508,18 +531,38 @@ async def resolve_unknown_draft(
 @router.get("/email-templates", response_model=list[EmailTemplateOut])
 async def list_email_templates(
     user: CurrentUser,
-    db: DB,
+    db: ReadDB,
     round: str | None = Query(default=None),
     mode: str | None = Query(default=None),
     locale: str | None = Query(default=None),
     scope: str | None = Query(default=None),
 ) -> list[EmailTemplateOut]:
     check_hr_access(user)
+    settings = get_settings()
+    role_str = user_role_str(user)
+    cache_key = (
+        "admin" if role_str == "admin" else str(user.id),
+        scope or "",
+        round or "",
+        mode or "",
+        locale or "",
+    )
+    now_mono = time.monotonic()
+    if settings.app_env != "test":
+        cached = _EMAIL_TEMPLATE_CACHE.get(cache_key)
+        if cached is not None and now_mono < cached[0]:
+            return cached[1]
+
     try:
-        await ensure_builtin_templates(db)
+        if not builtin_templates_ready():
+            await ensure_builtin_templates(db)
+            if db.in_transaction():
+                await db.commit()
         rows = (await db.scalars(select(EmailTemplate).order_by(EmailTemplate.scope.asc(), EmailTemplate.version.desc()))).all()
     except ProgrammingError:
-        await db.rollback()
+        reset_builtin_templates_flag()
+        if db.in_transaction():
+            await db.rollback()
         if scope == "pending":
             return []
         out_fallback: list[EmailTemplateOut] = []
@@ -599,7 +642,10 @@ async def list_email_templates(
                 is_system=(row.scope == "system"),
             )
         )
-    await db.commit()
+    if settings.app_env != "test":
+        if len(_EMAIL_TEMPLATE_CACHE) >= 64:
+            _EMAIL_TEMPLATE_CACHE.clear()
+        _EMAIL_TEMPLATE_CACHE[cache_key] = (time.monotonic() + _EMAIL_TEMPLATE_CACHE_TTL_SECONDS, out)
     return out
 
 
@@ -756,6 +802,7 @@ async def save_draft_as_template(
     )
     db.add(row)
     await db.commit()
+    invalidate_email_template_cache()
     return EmailTemplateOut(
         id=str(row.id),
         code=row.code,
@@ -796,6 +843,7 @@ async def clone_email_template(template_id: uuid.UUID, user: CurrentUser, db: DB
     )
     db.add(row)
     await db.commit()
+    invalidate_email_template_cache()
     return EmailTemplateOut(
         id=str(row.id),
         code=row.code,
@@ -814,11 +862,17 @@ async def clone_email_template(template_id: uuid.UUID, user: CurrentUser, db: DB
 
 
 @router.get("/email-interviewers", response_model=list[InterviewerOptionOut])
-async def list_interviewers(user: CurrentUser, db: DB) -> list[InterviewerOptionOut]:
+async def list_interviewers(user: CurrentUser, db: ReadDB) -> list[InterviewerOptionOut]:
     """Return active HR/Recruiter/Admin users for interviewer selection."""
+    global _INTERVIEWER_CACHE
     check_hr_access(user)
+    settings = get_settings()
+    now_mono = time.monotonic()
+    if settings.app_env != "test" and _INTERVIEWER_CACHE is not None and now_mono < _INTERVIEWER_CACHE[0]:
+        return _INTERVIEWER_CACHE[1]
+
     rows = (await db.scalars(select(User).where(User.is_active.is_(True)).order_by(User.full_name.asc()))).all()
-    return [
+    out = [
         InterviewerOptionOut(
             id=str(u.id),
             full_name=u.full_name,
@@ -828,6 +882,9 @@ async def list_interviewers(user: CurrentUser, db: DB) -> list[InterviewerOption
         )
         for u in rows
     ]
+    if settings.app_env != "test":
+        _INTERVIEWER_CACHE = (now_mono + _INTERVIEWER_CACHE_TTL_SECONDS, out)
+    return out
 
 
 @router.post("/email-templates", response_model=EmailTemplateOut, status_code=status.HTTP_201_CREATED)
@@ -857,6 +914,7 @@ async def create_email_template(
     )
     db.add(row)
     await db.commit()
+    invalidate_email_template_cache()
     return EmailTemplateOut(
         id=str(row.id),
         code=row.code,
@@ -1034,6 +1092,7 @@ async def review_team_email_template(
         row.status = "active"
 
     await db.commit()
+    invalidate_email_template_cache()
     return EmailTemplateOut(
         id=str(row.id),
         code=row.code,

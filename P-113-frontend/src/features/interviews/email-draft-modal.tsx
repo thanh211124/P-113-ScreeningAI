@@ -199,48 +199,48 @@ export default function EmailDraftModal({
   const [draft, setDraft] = useState<EmailDraft | null>(() =>
     initialLocal
       ? {
-          id: initialLocal.id,
-          candidateId: screeningId,
+        id: initialLocal.id,
+        candidateId: screeningId,
+        screeningId,
+        interviewId: `local-slot-${screeningId}`,
+        sourceTemplateId: initialLocal.sourceTemplateId,
+        sourceTemplateVersion: 1,
+        latestTemplateVersion: 1,
+        subjectTpl: initialLocal.subject,
+        bodyTpl: initialLocal.bodyText,
+        renderedSubject: initialLocal.subject,
+        renderedBodyText: initialLocal.bodyText,
+        renderedBodyHtml: initialLocal.bodyText,
+        version: initialLocal.version,
+        status: initialLocal.status,
+        issues: [],
+        canSend: true,
+        hasUndo: false,
+        maskedToEmail: initialLocal.maskedToEmail,
+        candidateName: initialLocal.candidateName,
+        formattedTimeRange: initialLocal.formattedTimeRange,
+        formattedDeadline: null,
+        ccEmails: initialLocal.ccEmails,
+        overrideReason: initialLocal.overrideReason || null,
+        slot: {
+          id: `local-slot-${screeningId}`,
           screeningId,
-          interviewId: `local-slot-${screeningId}`,
-          sourceTemplateId: initialLocal.sourceTemplateId,
-          sourceTemplateVersion: 1,
-          latestTemplateVersion: 1,
-          subjectTpl: initialLocal.subject,
-          bodyTpl: initialLocal.bodyText,
-          renderedSubject: initialLocal.subject,
-          renderedBodyText: initialLocal.bodyText,
-          renderedBodyHtml: initialLocal.bodyText,
-          version: initialLocal.version,
-          status: initialLocal.status,
-          issues: [],
-          canSend: true,
-          hasUndo: false,
-          maskedToEmail: initialLocal.maskedToEmail,
-          candidateName: initialLocal.candidateName,
-          formattedTimeRange: initialLocal.formattedTimeRange,
-          formattedDeadline: null,
-          ccEmails: initialLocal.ccEmails,
-          overrideReason: initialLocal.overrideReason || null,
-          slot: {
-            id: `local-slot-${screeningId}`,
-            screeningId,
-            roundName: initialLocal.selectedRounds[0] ?? 'round1',
-            startUtc: initialLocal.startUtc,
-            endUtc: initialLocal.endUtc,
-            tz: 'Asia/Ho_Chi_Minh',
-            mode: initialLocal.mode,
-            locationOrLink: initialLocal.locationOrLink,
-            roomName: null,
-            interviewerIds: [],
-            interviewerNames: initialLocal.interviewers,
-            icsUid: `local-${screeningId}`,
-            icsSequence: 0,
-            status: initialLocal.status === 'sent' ? 'invited' : 'scheduled',
-          },
-          lastSendError: initialLocal.lastSendError,
-          sentAt: initialLocal.sentAt,
-        }
+          roundName: initialLocal.selectedRounds[0] ?? 'round1',
+          startUtc: initialLocal.startUtc,
+          endUtc: initialLocal.endUtc,
+          tz: 'Asia/Ho_Chi_Minh',
+          mode: initialLocal.mode,
+          locationOrLink: initialLocal.locationOrLink,
+          roomName: null,
+          interviewerIds: [],
+          interviewerNames: initialLocal.interviewers,
+          icsUid: `local-${screeningId}`,
+          icsSequence: 0,
+          status: initialLocal.status === 'sent' ? 'invited' : 'scheduled',
+        },
+        lastSendError: initialLocal.lastSendError,
+        sentAt: initialLocal.sentAt,
+      }
       : null,
   )
   const [subjectInput, setSubjectInput] = useState(() => initialLocal?.subject ?? '')
@@ -873,7 +873,7 @@ export default function EmailDraftModal({
   return (
     <>
       <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="flex h-[92vh] max-h-[900px] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1280px]">
+        <DialogContent className="flex h-[94dvh] max-h-[900px] max-w-[96vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[1280px]">
           {/* Header (Screen 3) */}
           <DialogHeader className="shrink-0 border-b px-6 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3 pr-8">
@@ -1007,786 +1007,794 @@ export default function EmailDraftModal({
             </div>
           </div>
 
-          <div className="grid min-h-0 flex-1 lg:grid-cols-[470px_1fr]">
-              {/* Left Column: 1 · THÔNG TIN BUỔI PHỎNG VẤN */}
-              <ScrollArea className="border-b lg:border-r lg:border-b-0">
-                <div className="flex flex-col gap-3.5 p-6">
-                  <div className="text-xs font-bold tracking-wider text-[#0B5E44] dark:text-emerald-400">
-                    1 · THÔNG TIN BUỔI PHỎNG VẤN
+          <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[470px_minmax(0,1fr)] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+            {/* Left Column: 1 · THÔNG TIN BUỔI PHỎNG VẤN */}
+            <div className="min-h-0 border-b lg:h-full lg:overflow-y-auto lg:border-r lg:border-b-0">
+              <div className="flex flex-col gap-3.5 p-6">
+                <div className="text-xs font-bold tracking-wider text-[#0B5E44] dark:text-emerald-400">
+                  1 · THÔNG TIN BUỔI PHỎNG VẤN
+                </div>
+
+                {slotFormError && (
+                  <Alert variant="destructive">
+                    <XCircle className="size-4" />
+                    <AlertTitle className="text-sm">
+                      {slotFormError.status >= 500 ? 'Lỗi hệ thống' : 'Không thể tạo lịch phỏng vấn'}
+                    </AlertTitle>
+                    <AlertDescription className="text-xs">
+                      <p>{slotFormError.message}</p>
+                      {slotFormError.requestId && (
+                        <p className="mt-1 font-mono text-[11px] opacity-90">
+                          Mã tham chiếu: {slotFormError.requestId}
+                        </p>
+                      )}
+                    </AlertDescription>
+                  </Alert>
+                )}
+
+                {/* Vòng mời */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Vòng mời</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {ROUND_ORDER.map((rk) => {
+                      const checked = selectedRounds.includes(rk)
+                      return (
+                        <label
+                          key={rk}
+                          className={cn(
+                            'flex h-9 cursor-pointer items-center gap-2 rounded-[10px] border px-3 text-xs font-semibold transition-colors',
+                            checked
+                              ? 'border-[#0E7C5A] bg-[#E3F4EC] text-[#0B5E44] dark:bg-emerald-950/50 dark:text-emerald-300'
+                              : 'border-input bg-background text-foreground hover:bg-muted/40',
+                          )}
+                        >
+                          <Checkbox checked={checked} disabled={isReadOnly} onCheckedChange={() => toggleRound(rk)} />
+                          <span>{ROUND_META[rk].label}</span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Ngày + Hình thức */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <Label htmlFor="slot-date" className="text-xs font-semibold">
+                      Ngày (GMT+7)
+                    </Label>
+                    <Input
+                      id="slot-date"
+                      type="date"
+                      value={slotDate}
+                      disabled={isReadOnly}
+                      onChange={(e) => {
+                        setSlotDate(e.target.value)
+                        if (slotFormError) setSlotFormError(null)
+                      }}
+                      className="h-10 rounded-[10px] text-sm"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {dateInfo.weekday} ·{' '}
+                      {dateInfo.daysRemaining >= 0
+                        ? `còn ${dateInfo.daysRemaining} ngày`
+                        : 'ngày trong quá khứ'}
+                    </p>
                   </div>
 
-                  {slotFormError && (
-                    <Alert variant="destructive">
-                      <XCircle className="size-4" />
-                      <AlertTitle className="text-sm">
-                        {slotFormError.status >= 500 ? 'Lỗi hệ thống' : 'Không thể tạo lịch phỏng vấn'}
-                      </AlertTitle>
-                      <AlertDescription className="text-xs">
-                        <p>{slotFormError.message}</p>
-                        {slotFormError.requestId && (
-                          <p className="mt-1 font-mono text-[11px] opacity-90">
-                            Mã tham chiếu: {slotFormError.requestId}
-                          </p>
+                  <div className="space-y-1">
+                    <Label className="text-xs font-semibold">Hình thức</Label>
+                    <Select
+                      value={slotMode}
+                      disabled={isReadOnly}
+                      onValueChange={(v) => handleModeChange(v as 'online' | 'offline')}
+                    >
+                      <SelectTrigger className="h-10 rounded-[10px] text-sm">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="offline">Trực tiếp tại văn phòng</SelectItem>
+                        <SelectItem value="online">Online (Meet/Zoom/Teams)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+
+                {/* Địa điểm / Link họp (Screen 3 & Screen 6) */}
+                <div className="space-y-1">
+                  <Label htmlFor="slot-location" className="text-xs font-semibold">
+                    {slotMode === 'online' ? 'Link họp (bắt buộc)' : 'Địa điểm (bắt buộc)'}
+                  </Label>
+                  <Input
+                    ref={locationInputRef}
+                    id="slot-location"
+                    value={slotLocation}
+                    disabled={isReadOnly}
+                    onChange={(e) => {
+                      setSlotLocation(e.target.value)
+                      setOnlineLinkAcked(false)
+                      if (slotFormError) setSlotFormError(null)
+                    }}
+                    placeholder={
+                      slotMode === 'online' ? 'https://meet.google.com/...' : 'Nhập địa chỉ, tầng, phòng'
+                    }
+                    className={cn(
+                      'h-10 rounded-[10px] text-sm',
+                      locationMissing && 'border-[#C0392B]',
+                      untrustedOnlineLink && 'border-[#B9812A]',
+                    )}
+                  />
+                  {locationMissing && (
+                    <p className="text-[11px] font-medium text-[#9B1C1C]">
+                      {slotMode === 'online'
+                        ? 'Chưa nhập link họp. Nút Gửi bị khoá.'
+                        : 'Chưa nhập địa điểm. Nút Gửi bị khoá.'}
+                    </p>
+                  )}
+                  {slotFormError?.fieldErrors?.locationOrLink && (
+                    <p className="text-[11px] text-destructive">{slotFormError.fieldErrors.locationOrLink}</p>
+                  )}
+                </div>
+
+                {slotMode === 'offline' ? (
+                  <div className="space-y-1">
+                    <Label htmlFor="slot-maps" className="text-xs font-semibold">
+                      Link Google Maps (không bắt buộc)
+                    </Label>
+                    <div className="flex gap-2">
+                      <Input
+                        id="slot-maps"
+                        value={googleMapsUrl}
+                        disabled={isReadOnly}
+                        onChange={(e) => setGoogleMapsUrl(e.target.value)}
+                        placeholder="https://maps.app.goo.gl/..."
+                        className="h-10 rounded-[10px] text-sm"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!googleMapsUrl.trim()}
+                        className="h-10 shrink-0 rounded-[10px] text-xs"
+                        onClick={() => window.open(googleMapsUrl, '_blank', 'noopener,noreferrer')}
+                      >
+                        <ExternalLink className="mr-1 size-3.5" /> Xem thử
+                      </Button>
+                    </div>
+                    {googleMapsUrl.trim() && (
+                      <p
+                        className={cn(
+                          'text-[11px]',
+                          isGoogleMapsUrl(googleMapsUrl) ? 'text-[#0B5E44]' : 'text-[#6B4200]',
                         )}
+                      >
+                        {isGoogleMapsUrl(googleMapsUrl)
+                          ? 'Link Google Maps hợp lệ. Ứng viên bấm vào để mở bản đồ.'
+                          : 'Link không thuộc Google Maps; hãy kiểm tra kỹ trước khi gửi.'}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {untrustedOnlineLink && (
+                      <div className="space-y-1.5 rounded-[10px] border border-[#EBCB8B] bg-[#FFF3DC] p-2.5 text-xs text-[#6B4200]">
+                        <div>Link không thuộc Meet, Zoom, Teams. Kiểm tra lại trước khi gửi.</div>
+                        <label className="flex items-center gap-2 font-medium">
+                          <Checkbox
+                            checked={onlineLinkAcked}
+                            onCheckedChange={(c) => setOnlineLinkAcked(Boolean(c))}
+                          />
+                          Tôi đã xem
+                        </label>
+                      </div>
+                    )}
+                    <div className="rounded-[10px] border border-[#DDE5E1] bg-[#EEF3F1] p-2.5 text-xs text-foreground">
+                      Online: nhắc ứng viên vào link sớm 5 phút. Đổi từ Trực tiếp sang Online sẽ xoá giá trị Địa điểm cũ.
+                    </div>
+                  </>
+                )}
+
+                {/* Người phỏng vấn (Screen 5) */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs font-semibold">Người phỏng vấn</Label>
+                  <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-[10px] border border-input bg-background px-2.5 py-1.5">
+                    {interviewers.map((person) => (
+                      <span
+                        key={person}
+                        className="inline-flex items-center gap-1 rounded-full bg-[#E3F4EC] py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-[#0B5E44] dark:bg-emerald-950/60 dark:text-emerald-300"
+                      >
+                        {person}
+                        {!isReadOnly && (
+                          <button
+                            type="button"
+                            aria-label={`Xoá ${person}`}
+                            onClick={() => setInterviewers((prev) => prev.filter((p) => p !== person))}
+                            className="rounded-full bg-background p-0.5 text-foreground hover:bg-muted"
+                          >
+                            <X className="size-3" />
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                    {!isReadOnly && (
+                      <Popover open={interviewerPopoverOpen} onOpenChange={setInterviewerPopoverOpen}>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="h-7 rounded-lg border-[#0E7C5A] px-2.5 text-xs text-[#0B5E44]"
+                          >
+                            + Thêm người
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent align="start" className="w-80 p-3">
+                          <div className="space-y-2.5">
+                            <Input
+                              value={interviewerSearch}
+                              onChange={(e) => setInterviewerSearch(e.target.value)}
+                              placeholder="Tìm theo tên hoặc chức danh"
+                              className="h-8 text-xs"
+                            />
+                            <div className="max-h-44 space-y-1 overflow-y-auto">
+                              {DEFAULT_INTERVIEWER_OPTIONS
+                                .filter((u) => {
+                                  const q = interviewerSearch.trim().toLowerCase()
+                                  if (!q) return true
+                                  return (
+                                    u.fullName.toLowerCase().includes(q) ||
+                                    u.role.toLowerCase().includes(q)
+                                  )
+                                })
+                                .map((u) => {
+                                  const label = `${u.fullName} · ${ROLE_LABELS[u.role] ?? u.role}`
+                                  const checked = interviewers.includes(label)
+                                  return (
+                                    <label
+                                      key={u.id}
+                                      className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-muted/50"
+                                    >
+                                      <Checkbox
+                                        checked={checked}
+                                        onCheckedChange={() => toggleInterviewerOption(label)}
+                                      />
+                                      <span className="flex-1 truncate">{label}</span>
+                                      {checked && <span className="text-[11px] text-muted-foreground">(đã thêm)</span>}
+                                    </label>
+                                  )
+                                })}
+                            </div>
+                            <div className="flex gap-1.5 border-t pt-2">
+                              <Input
+                                value={customInterviewer}
+                                onChange={(e) => setCustomInterviewer(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    addCustomInterviewer()
+                                  }
+                                }}
+                                placeholder="Hoặc thêm người ngoài danh sách..."
+                                className="h-8 text-xs"
+                              />
+                              <Button type="button" size="sm" className="h-8 text-xs" onClick={addCustomInterviewer}>
+                                Thêm
+                              </Button>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground">
+                              Chọn từ danh sách nhân sự. Người được thêm sẽ hiện trong email và có thể được CC.
+                            </p>
+                          </div>
+                        </PopoverContent>
+                      </Popover>
+                    )}
+                  </div>
+                </div>
+
+                {/* KHUNG GIỜ TỪNG VÒNG */}
+                <div className="space-y-2 pt-1">
+                  <div className="text-xs font-bold tracking-wider text-[#0B5E44] dark:text-emerald-400">
+                    KHUNG GIỜ TỪNG VÒNG (giờ kết thúc tự tính)
+                  </div>
+                  {orderedSelected.map((rk) => {
+                    const meta = ROUND_META[rk]
+                    const range = roundTimes[rk]
+                    const mins = diffMinutes(range.start, range.end)
+                    const isOdd = mins <= 0 || mins !== meta.durationMins
+                    return (
+                      <div key={rk} className="space-y-1">
+                        <div className="grid grid-cols-[92px_1fr_1fr] items-end gap-2">
+                          <div className="flex h-10 items-center text-xs font-bold text-foreground">
+                            {meta.label}
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-[11px] font-semibold">Từ</Label>
+                            <Select
+                              value={range.start}
+                              disabled={isReadOnly}
+                              onValueChange={(v) => handleRoundStartChange(rk, v)}
+                            >
+                              <SelectTrigger className="h-10 rounded-[10px] text-sm tabular-nums">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent
+                                position="popper"
+                                sideOffset={4}
+                                className="max-h-[min(14rem,var(--radix-select-content-available-height))]"
+                              >
+                                {TIME_OPTIONS_24H.map((t) => (
+                                  <SelectItem key={t} value={t} className="tabular-nums">
+                                    {t}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                          <div className="space-y-1">
+                            <Label className="text-[11px] font-semibold">Đến</Label>
+                            <Select
+                              value={range.end}
+                              disabled={isReadOnly}
+                              onValueChange={(v) =>
+                                setRoundTimes((prev) => ({
+                                  ...prev,
+                                  [rk]: { ...prev[rk], end: v },
+                                }))
+                              }
+                            >
+                              <SelectTrigger className="h-10 rounded-[10px] text-sm tabular-nums">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent
+                                position="popper"
+                                sideOffset={4}
+                                className="max-h-[min(14rem,var(--radix-select-content-available-height))]"
+                              >
+                                {TIME_OPTIONS_24H.map((t) => (
+                                  <SelectItem key={t} value={t} className="tabular-nums">
+                                    {t}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                        {mins <= 0 ? (
+                          <p className="text-[11px] text-destructive">Giờ kết thúc phải sau giờ bắt đầu.</p>
+                        ) : isOdd ? (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                            Thời lượng {mins} phút (mặc định {meta.durationMins}).
+                          </p>
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isReadOnly || createOrUpdateDraftMutation.isPending}
+                  onClick={() => {
+                    setSlotFormError(null)
+                    createOrUpdateDraftMutation.mutate()
+                  }}
+                  className="mt-1 h-10 rounded-[10px] border-[#0E7C5A] text-sm font-semibold text-[#0B5E44] hover:bg-[#E3F4EC]/50"
+                >
+                  {createOrUpdateDraftMutation.isPending && <Spinner className="mr-2 size-4" />}
+                  {draft ? 'Cập nhật lịch & sinh lại bản nháp' : 'Tạo lịch & Sinh bản nháp'}
+                </Button>
+              </div>
+            </div>
+
+            {/* Right Column: 2 · BẢN NHÁP */}
+            <div className="flex min-h-0 flex-col bg-[#F6F8F7] lg:h-full dark:bg-muted/20">
+              <div className="min-h-0 lg:flex-1 lg:overflow-y-auto">
+                <div className="flex flex-col gap-3 p-6">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-bold tracking-wider text-[#0B5E44] dark:text-emerald-400">
+                      2 · BẢN NHÁP · MẪU “{activeTemplateName.toUpperCase()}”
+                    </div>
+                    {dirty && (
+                      <span className="rounded-full bg-[#FFF3DC] px-2.5 py-0.5 text-xs font-medium text-[#6B4200]">
+                        Đã sửa tay
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Screen 10: Status banners after send */}
+                  {draft?.status === 'sending' && (
+                    <Alert className="border-[#DDE5E1] bg-[#EEF3F1]">
+                      <Info className="size-4" />
+                      <AlertTitle className="text-sm font-semibold">Đang gửi...</AlertTitle>
+                      <AlertDescription className="text-xs">
+                        Nút bị khoá. Đóng cửa sổ không huỷ việc gửi.
                       </AlertDescription>
                     </Alert>
                   )}
 
-                  {/* Vòng mời */}
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-semibold">Vòng mời</Label>
-                    <div className="flex flex-wrap gap-2">
-                      {ROUND_ORDER.map((rk) => {
-                        const checked = selectedRounds.includes(rk)
-                        return (
-                          <label
-                            key={rk}
-                            className={cn(
-                              'flex h-9 cursor-pointer items-center gap-2 rounded-[10px] border px-3 text-xs font-semibold transition-colors',
-                              checked
-                                ? 'border-[#0E7C5A] bg-[#E3F4EC] text-[#0B5E44] dark:bg-emerald-950/50 dark:text-emerald-300'
-                                : 'border-input bg-background text-foreground hover:bg-muted/40',
-                            )}
+                  {draft?.status === 'sent' && (
+                    <Alert className="border-[#B7DFCB] bg-[#E3F4EC] text-[#0B5E44]">
+                      <CheckCircle2 className="size-4 text-[#0B5E44]" />
+                      <AlertTitle className="text-sm font-semibold">
+                        Đã gửi{draft.sentAt ? ` lúc ${new Date(draft.sentAt).toLocaleString('vi-VN')}` : ''}
+                      </AlertTitle>
+                      <AlertDescription className="mt-1.5 space-y-2 text-xs">
+                        <p>Bản nháp chuyển sang chỉ đọc. Trạng thái ứng viên: Đã mời phỏng vấn.</p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 bg-background text-xs text-foreground"
+                            onClick={() => {
+                              setDraft(null)
+                              setDirty(false)
+                              toast.info('Chỉnh sửa ngày/giờ ở cột trái rồi bấm "Tạo lịch & Sinh bản nháp" để đổi lịch.')
+                            }}
                           >
-                            <Checkbox checked={checked} disabled={isReadOnly} onCheckedChange={() => toggleRound(rk)} />
-                            <span>{ROUND_META[rk].label}</span>
-                          </label>
-                        )
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Ngày + Hình thức */}
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <Label htmlFor="slot-date" className="text-xs font-semibold">
-                        Ngày (GMT+7)
-                      </Label>
-                      <Input
-                        id="slot-date"
-                        type="date"
-                        value={slotDate}
-                        disabled={isReadOnly}
-                        onChange={(e) => {
-                          setSlotDate(e.target.value)
-                          if (slotFormError) setSlotFormError(null)
-                        }}
-                        className="h-10 rounded-[10px] text-sm"
-                      />
-                      <p className="text-[11px] text-muted-foreground">
-                        {dateInfo.weekday} ·{' '}
-                        {dateInfo.daysRemaining >= 0
-                          ? `còn ${dateInfo.daysRemaining} ngày`
-                          : 'ngày trong quá khứ'}
-                      </p>
-                    </div>
-
-                    <div className="space-y-1">
-                      <Label className="text-xs font-semibold">Hình thức</Label>
-                      <Select
-                        value={slotMode}
-                        disabled={isReadOnly}
-                        onValueChange={(v) => handleModeChange(v as 'online' | 'offline')}
-                      >
-                        <SelectTrigger className="h-10 rounded-[10px] text-sm">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="offline">Trực tiếp tại văn phòng</SelectItem>
-                          <SelectItem value="online">Online (Meet/Zoom/Teams)</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                  </div>
-
-                  {/* Địa điểm / Link họp (Screen 3 & Screen 6) */}
-                  <div className="space-y-1">
-                    <Label htmlFor="slot-location" className="text-xs font-semibold">
-                      {slotMode === 'online' ? 'Link họp (bắt buộc)' : 'Địa điểm (bắt buộc)'}
-                    </Label>
-                    <Input
-                      ref={locationInputRef}
-                      id="slot-location"
-                      value={slotLocation}
-                      disabled={isReadOnly}
-                      onChange={(e) => {
-                        setSlotLocation(e.target.value)
-                        setOnlineLinkAcked(false)
-                        if (slotFormError) setSlotFormError(null)
-                      }}
-                      placeholder={
-                        slotMode === 'online' ? 'https://meet.google.com/...' : 'Nhập địa chỉ, tầng, phòng'
-                      }
-                      className={cn(
-                        'h-10 rounded-[10px] text-sm',
-                        locationMissing && 'border-[#C0392B]',
-                        untrustedOnlineLink && 'border-[#B9812A]',
-                      )}
-                    />
-                    {locationMissing && (
-                      <p className="text-[11px] font-medium text-[#9B1C1C]">
-                        {slotMode === 'online'
-                          ? 'Chưa nhập link họp. Nút Gửi bị khoá.'
-                          : 'Chưa nhập địa điểm. Nút Gửi bị khoá.'}
-                      </p>
-                    )}
-                    {slotFormError?.fieldErrors?.locationOrLink && (
-                      <p className="text-[11px] text-destructive">{slotFormError.fieldErrors.locationOrLink}</p>
-                    )}
-                  </div>
-
-                  {slotMode === 'offline' ? (
-                    <div className="space-y-1">
-                      <Label htmlFor="slot-maps" className="text-xs font-semibold">
-                        Link Google Maps (không bắt buộc)
-                      </Label>
-                      <div className="flex gap-2">
-                        <Input
-                          id="slot-maps"
-                          value={googleMapsUrl}
-                          disabled={isReadOnly}
-                          onChange={(e) => setGoogleMapsUrl(e.target.value)}
-                          placeholder="https://maps.app.goo.gl/..."
-                          className="h-10 rounded-[10px] text-sm"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          disabled={!googleMapsUrl.trim()}
-                          className="h-10 shrink-0 rounded-[10px] text-xs"
-                          onClick={() => window.open(googleMapsUrl, '_blank', 'noopener,noreferrer')}
-                        >
-                          <ExternalLink className="mr-1 size-3.5" /> Xem thử
-                        </Button>
-                      </div>
-                      {googleMapsUrl.trim() && (
-                        <p
-                          className={cn(
-                            'text-[11px]',
-                            isGoogleMapsUrl(googleMapsUrl) ? 'text-[#0B5E44]' : 'text-[#6B4200]',
-                          )}
-                        >
-                          {isGoogleMapsUrl(googleMapsUrl)
-                            ? 'Link Google Maps hợp lệ. Ứng viên bấm vào để mở bản đồ.'
-                            : 'Link không thuộc Google Maps; hãy kiểm tra kỹ trước khi gửi.'}
-                        </p>
-                      )}
-                    </div>
-                  ) : (
-                    <>
-                      {untrustedOnlineLink && (
-                        <div className="space-y-1.5 rounded-[10px] border border-[#EBCB8B] bg-[#FFF3DC] p-2.5 text-xs text-[#6B4200]">
-                          <div>Link không thuộc Meet, Zoom, Teams. Kiểm tra lại trước khi gửi.</div>
-                          <label className="flex items-center gap-2 font-medium">
-                            <Checkbox
-                              checked={onlineLinkAcked}
-                              onCheckedChange={(c) => setOnlineLinkAcked(Boolean(c))}
-                            />
-                            Tôi đã xem
-                          </label>
+                            Đổi lịch (tạo bản nháp mới)
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 bg-background text-xs text-foreground"
+                            onClick={() => setSentDetailOpen(true)}
+                          >
+                            Xem email đã gửi
+                          </Button>
                         </div>
-                      )}
-                      <div className="rounded-[10px] border border-[#DDE5E1] bg-[#EEF3F1] p-2.5 text-xs text-foreground">
-                        Online: nhắc ứng viên vào link sớm 5 phút. Đổi từ Trực tiếp sang Online sẽ xoá giá trị Địa điểm cũ.
-                      </div>
-                    </>
+                      </AlertDescription>
+                    </Alert>
                   )}
 
-                  {/* Người phỏng vấn (Screen 5) */}
-                  <div className="space-y-1.5">
-                    <Label className="text-xs font-semibold">Người phỏng vấn</Label>
-                    <div className="flex min-h-10 flex-wrap items-center gap-1.5 rounded-[10px] border border-input bg-background px-2.5 py-1.5">
-                      {interviewers.map((person) => (
-                        <span
-                          key={person}
-                          className="inline-flex items-center gap-1 rounded-full bg-[#E3F4EC] py-0.5 pr-1.5 pl-2.5 text-xs font-medium text-[#0B5E44] dark:bg-emerald-950/60 dark:text-emerald-300"
-                        >
-                          {person}
-                          {!isReadOnly && (
-                            <button
-                              type="button"
-                              aria-label={`Xoá ${person}`}
-                              onClick={() => setInterviewers((prev) => prev.filter((p) => p !== person))}
-                              className="rounded-full bg-background p-0.5 text-foreground hover:bg-muted"
-                            >
-                              <X className="size-3" />
-                            </button>
-                          )}
-                        </span>
-                      ))}
-                      {!isReadOnly && (
-                        <Popover open={interviewerPopoverOpen} onOpenChange={setInterviewerPopoverOpen}>
-                          <PopoverTrigger asChild>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 rounded-lg border-[#0E7C5A] px-2.5 text-xs text-[#0B5E44]"
-                            >
-                              + Thêm người
-                            </Button>
-                          </PopoverTrigger>
-                          <PopoverContent align="start" className="w-80 p-3">
-                            <div className="space-y-2.5">
-                              <Input
-                                value={interviewerSearch}
-                                onChange={(e) => setInterviewerSearch(e.target.value)}
-                                placeholder="Tìm theo tên hoặc chức danh"
-                                className="h-8 text-xs"
-                              />
-                              <div className="max-h-44 space-y-1 overflow-y-auto">
-                                {DEFAULT_INTERVIEWER_OPTIONS
-                                  .filter((u) => {
-                                    const q = interviewerSearch.trim().toLowerCase()
-                                    if (!q) return true
-                                    return (
-                                      u.fullName.toLowerCase().includes(q) ||
-                                      u.role.toLowerCase().includes(q)
-                                    )
-                                  })
-                                  .map((u) => {
-                                    const label = `${u.fullName} · ${ROLE_LABELS[u.role] ?? u.role}`
-                                    const checked = interviewers.includes(label)
-                                    return (
-                                      <label
-                                        key={u.id}
-                                        className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-xs hover:bg-muted/50"
-                                      >
-                                        <Checkbox
-                                          checked={checked}
-                                          onCheckedChange={() => toggleInterviewerOption(label)}
-                                        />
-                                        <span className="flex-1 truncate">{label}</span>
-                                        {checked && <span className="text-[11px] text-muted-foreground">(đã thêm)</span>}
-                                      </label>
-                                    )
-                                  })}
-                              </div>
-                              <div className="flex gap-1.5 border-t pt-2">
-                                <Input
-                                  value={customInterviewer}
-                                  onChange={(e) => setCustomInterviewer(e.target.value)}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault()
-                                      addCustomInterviewer()
-                                    }
-                                  }}
-                                  placeholder="Hoặc thêm người ngoài danh sách..."
-                                  className="h-8 text-xs"
-                                />
-                                <Button type="button" size="sm" className="h-8 text-xs" onClick={addCustomInterviewer}>
-                                  Thêm
-                                </Button>
-                              </div>
-                              <p className="text-[11px] text-muted-foreground">
-                                Chọn từ danh sách nhân sự. Người được thêm sẽ hiện trong email và có thể được CC.
-                              </p>
-                            </div>
-                          </PopoverContent>
-                        </Popover>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* KHUNG GIỜ TỪNG VÒNG */}
-                  <div className="space-y-2 pt-1">
-                    <div className="text-xs font-bold tracking-wider text-[#0B5E44] dark:text-emerald-400">
-                      KHUNG GIỜ TỪNG VÒNG (giờ kết thúc tự tính)
-                    </div>
-                    {orderedSelected.map((rk) => {
-                      const meta = ROUND_META[rk]
-                      const range = roundTimes[rk]
-                      const mins = diffMinutes(range.start, range.end)
-                      const isOdd = mins <= 0 || mins !== meta.durationMins
-                      return (
-                        <div key={rk} className="space-y-1">
-                          <div className="grid grid-cols-[92px_1fr_1fr] items-end gap-2">
-                            <div className="flex h-10 items-center text-xs font-bold text-foreground">
-                              {meta.label}
-                            </div>
-                            <div className="space-y-1">
-                              <Label className="text-[11px] font-semibold">Từ</Label>
-                              <Select
-                                value={range.start}
-                                disabled={isReadOnly}
-                                onValueChange={(v) => handleRoundStartChange(rk, v)}
-                              >
-                                <SelectTrigger className="h-10 rounded-[10px] text-sm tabular-nums">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {TIME_OPTIONS_24H.map((t) => (
-                                    <SelectItem key={t} value={t} className="tabular-nums">
-                                      {t}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                            <div className="space-y-1">
-                              <Label className="text-[11px] font-semibold">Đến</Label>
-                              <Select
-                                value={range.end}
-                                disabled={isReadOnly}
-                                onValueChange={(v) =>
-                                  setRoundTimes((prev) => ({
-                                    ...prev,
-                                    [rk]: { ...prev[rk], end: v },
-                                  }))
-                                }
-                              >
-                                <SelectTrigger className="h-10 rounded-[10px] text-sm tabular-nums">
-                                  <SelectValue />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {TIME_OPTIONS_24H.map((t) => (
-                                    <SelectItem key={t} value={t} className="tabular-nums">
-                                      {t}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                          </div>
-                          {mins <= 0 ? (
-                            <p className="text-[11px] text-destructive">Giờ kết thúc phải sau giờ bắt đầu.</p>
-                          ) : isOdd ? (
-                            <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                              Thời lượng {mins} phút (mặc định {meta.durationMins}).
-                            </p>
-                          ) : null}
-                        </div>
-                      )
-                    })}
-                  </div>
-
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={isReadOnly || createOrUpdateDraftMutation.isPending}
-                    onClick={() => {
-                      setSlotFormError(null)
-                      createOrUpdateDraftMutation.mutate()
-                    }}
-                    className="mt-1 h-10 rounded-[10px] border-[#0E7C5A] text-sm font-semibold text-[#0B5E44] hover:bg-[#E3F4EC]/50"
-                  >
-                    {createOrUpdateDraftMutation.isPending && <Spinner className="mr-2 size-4" />}
-                    {draft ? 'Cập nhật lịch & sinh lại bản nháp' : 'Tạo lịch & Sinh bản nháp'}
-                  </Button>
-                </div>
-              </ScrollArea>
-
-              {/* Right Column: 2 · BẢN NHÁP */}
-              <div className="flex min-h-0 flex-col bg-[#F6F8F7] dark:bg-muted/20">
-                <ScrollArea className="min-h-0 flex-1">
-                  <div className="flex flex-col gap-3 p-6">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="text-xs font-bold tracking-wider text-[#0B5E44] dark:text-emerald-400">
-                        2 · BẢN NHÁP · MẪU “{activeTemplateName.toUpperCase()}”
-                      </div>
-                      {dirty && (
-                        <span className="rounded-full bg-[#FFF3DC] px-2.5 py-0.5 text-xs font-medium text-[#6B4200]">
-                          Đã sửa tay
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Screen 10: Status banners after send */}
-                    {draft?.status === 'sending' && (
-                      <Alert className="border-[#DDE5E1] bg-[#EEF3F1]">
-                        <Info className="size-4" />
-                        <AlertTitle className="text-sm font-semibold">Đang gửi...</AlertTitle>
-                        <AlertDescription className="text-xs">
-                          Nút bị khoá. Đóng cửa sổ không huỷ việc gửi.
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
-                    {draft?.status === 'sent' && (
-                      <Alert className="border-[#B7DFCB] bg-[#E3F4EC] text-[#0B5E44]">
-                        <CheckCircle2 className="size-4 text-[#0B5E44]" />
-                        <AlertTitle className="text-sm font-semibold">
-                          Đã gửi{draft.sentAt ? ` lúc ${new Date(draft.sentAt).toLocaleString('vi-VN')}` : ''}
-                        </AlertTitle>
-                        <AlertDescription className="mt-1.5 space-y-2 text-xs">
-                          <p>Bản nháp chuyển sang chỉ đọc. Trạng thái ứng viên: Đã mời phỏng vấn.</p>
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-8 bg-background text-xs text-foreground"
-                              onClick={() => {
-                                setDraft(null)
-                                setDirty(false)
-                                toast.info('Chỉnh sửa ngày/giờ ở cột trái rồi bấm "Tạo lịch & Sinh bản nháp" để đổi lịch.')
-                              }}
-                            >
-                              Đổi lịch (tạo bản nháp mới)
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-8 bg-background text-xs text-foreground"
-                              onClick={() => setSentDetailOpen(true)}
-                            >
-                              Xem email đã gửi
-                            </Button>
-                          </div>
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
-                    {draft?.status === 'failed' && (
-                      <Alert variant="destructive">
-                        <XCircle className="size-4" />
-                        <AlertTitle className="text-sm font-semibold">
-                          Gửi thất bại: {draft.lastSendError || 'Không thể gửi email'}
-                        </AlertTitle>
-                        <AlertDescription className="mt-1.5 space-y-2 text-xs">
-                          <p>
-                            Ứng viên chưa được chuyển sang Đã mời.
-                            {lastRequestId ? ` Mã tham chiếu: ${lastRequestId}.` : ''}
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-8 bg-background text-xs text-foreground"
-                              onClick={() => {
-                                setFixEmailValue('')
-                                setFixAddressOpen(true)
-                              }}
-                            >
-                              Sửa địa chỉ
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              className="h-8 bg-background text-xs text-foreground"
-                              disabled={!canClickSend || sendMutation.isPending}
-                              onClick={() => sendMutation.mutate()}
-                            >
-                              Thử lại
-                            </Button>
-                          </div>
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
-                    {draft?.status === 'unknown' && (
-                      <Alert className="border-[#E9B27A] bg-[#FFE9D2] text-[#5A3000]">
-                        <AlertTriangle className="size-4 text-[#5A3000]" />
-                        <AlertTitle className="text-sm font-semibold">Chưa xác định email đã đi hay chưa</AlertTitle>
-                        <AlertDescription className="mt-1.5 space-y-2 text-xs">
-                          <p>
-                            Máy chủ dừng giữa chừng. Hãy kiểm tra hộp Đã gửi của HR rồi chọn. Hệ thống không tự gửi lại.
-                          </p>
-                          <div className="flex flex-wrap gap-2">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-8 bg-background text-xs text-foreground"
-                              onClick={() => persistLocalDraft('sent', { sentAt: new Date().toISOString() })}
-                            >
-                              Đã gửi rồi
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-8 bg-background text-xs text-foreground"
-                              onClick={() => persistLocalDraft('draft')}
-                            >
-                              Chưa gửi, soạn lại
-                            </Button>
-                          </div>
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
-                    {serverInfos.length > 0 && (
-                      <Alert>
-                        <Info className="size-4" />
-                        <AlertDescription className="text-xs">
-                          {serverInfos.map((info, idx) => (
-                            <div key={idx}>{info.message}</div>
-                          ))}
-                        </AlertDescription>
-                      </Alert>
-                    )}
-
-                    {/* Envelope Card (Screen 3) */}
-                    <div className="space-y-1.5 rounded-xl border bg-background px-4 py-2.5 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-muted-foreground">Đến</span>
-                        <span className="font-medium text-foreground">
-                          {displayToEmail} <span className="text-muted-foreground">(lấy từ hồ sơ)</span>
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-muted-foreground">CC</span>
-                        <Input
-                          value={ccInput}
-                          disabled={isReadOnly}
-                          onChange={(e) => {
-                            setCcInput(e.target.value)
-                            setDirty(true)
-                          }}
-                          placeholder="interviewer@company.com"
-                          className="h-8 rounded-lg text-xs"
-                        />
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-muted-foreground">Reply-To</span>
-                        <span className="text-foreground">{user?.email || 'HR phụ trách'}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="w-16 shrink-0 text-muted-foreground">Tiêu đề</span>
-                        <Input
-                          value={draft || manualSubjectEdited ? subjectInput : localPreviewSubject}
-                          disabled={isReadOnly}
-                          onChange={(e) => {
-                            setSubjectInput(e.target.value)
-                            setManualSubjectEdited(true)
-                            setDirty(true)
-                          }}
-                          className="h-8 rounded-lg text-xs"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Formatting Toolbar (Screen 3) */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isReadOnly}
-                        onClick={() => {
-                          if (!draft && !manualBodyEdited) setBodyInput(buildLocalBodyText())
-                          setManualBodyEdited(true)
-                          wrapBodySelection('**', '**')
-                        }}
-                        className="h-8 w-8 p-0 text-xs font-bold"
-                        title="In đậm"
-                      >
-                        B
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isReadOnly}
-                        onClick={() => {
-                          if (!draft && !manualBodyEdited) setBodyInput(buildLocalBodyText())
-                          setManualBodyEdited(true)
-                          wrapBodySelection('_', '_')
-                        }}
-                        className="h-8 w-8 p-0 text-xs italic"
-                        title="In nghiêng"
-                      >
-                        I
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isReadOnly}
-                        onClick={() => {
-                          if (!draft && !manualBodyEdited) setBodyInput(buildLocalBodyText())
-                          setManualBodyEdited(true)
-                          wrapBodySelection('[', '](https://...)')
-                        }}
-                        className="h-8 px-2 text-xs"
-                      >
-                        Link
-                      </Button>
-                      <Button
-                        type="button"
-                        variant={isEditingBody ? 'secondary' : 'outline'}
-                        size="sm"
-                        disabled={isReadOnly}
-                        onClick={() => {
-                          if (isEditingBody) {
-                            setIsEditingBody(false)
-                          } else {
-                            enterManualBodyEdit()
-                          }
-                        }}
-                        className="h-8 px-2.5 text-xs"
-                      >
-                        <Pencil className="mr-1 size-3" /> {isEditingBody ? 'Xem bản render' : 'Sửa nội dung'}
-                      </Button>
-                    </div>
-
-                    {/* Email Body (Editable or Live Preview) */}
-                    {isEditingBody ? (
-                      <div className="space-y-2 rounded-xl border-2 border-[#0E7C5A] bg-background p-4">
-                        <Textarea
-                          ref={bodyTextareaRef}
-                          rows={12}
-                          value={bodyInput}
-                          disabled={isReadOnly}
-                          onChange={(e) => {
-                            setBodyInput(e.target.value)
-                            setManualBodyEdited(true)
-                            setDirty(true)
-                          }}
-                          className="font-mono text-xs leading-relaxed"
-                        />
-                        <div className="space-y-1">
-                          <Label className="text-[11px] text-muted-foreground">
-                            Lý do gửi ngoại lệ (nếu có cảnh báo)
-                          </Label>
-                          <Input
-                            value={overrideReason}
-                            disabled={isReadOnly}
-                            onChange={(e) => {
-                              setOverrideReason(e.target.value)
-                              setDirty(true)
+                  {draft?.status === 'failed' && (
+                    <Alert variant="destructive">
+                      <XCircle className="size-4" />
+                      <AlertTitle className="text-sm font-semibold">
+                        Gửi thất bại: {draft.lastSendError || 'Không thể gửi email'}
+                      </AlertTitle>
+                      <AlertDescription className="mt-1.5 space-y-2 text-xs">
+                        <p>
+                          Ứng viên chưa được chuyển sang Đã mời.
+                          {lastRequestId ? ` Mã tham chiếu: ${lastRequestId}.` : ''}
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 bg-background text-xs text-foreground"
+                            onClick={() => {
+                              setFixEmailValue('')
+                              setFixAddressOpen(true)
                             }}
-                            placeholder="VD: Ứng viên đồng ý lịch gấp"
-                            className="h-8 text-xs"
-                          />
+                          >
+                            Sửa địa chỉ
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="h-8 bg-background text-xs text-foreground"
+                            disabled={!canClickSend || sendMutation.isPending}
+                            onClick={() => sendMutation.mutate()}
+                          >
+                            Thử lại
+                          </Button>
                         </div>
-                      </div>
-                    ) : draft ? (
-                      <div
-                        onClick={enterManualBodyEdit}
-                        title={isReadOnly ? undefined : 'Bấm để chỉnh sửa nội dung email'}
-                        className={cn(
-                          'flex-1 rounded-xl border-2 border-[#0E7C5A] bg-background p-5 text-sm leading-relaxed',
-                          !isReadOnly && 'cursor-text',
-                        )}
-                      >
-                        <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-                          {draft.renderedBodyText}
-                        </pre>
-                      </div>
-                    ) : manualBodyEdited ? (
-                      <div
-                        onClick={enterManualBodyEdit}
-                        title="Bấm để chỉnh sửa nội dung email"
-                        className="flex-1 cursor-text rounded-xl border-2 border-[#0E7C5A] bg-background p-5 text-sm leading-relaxed"
-                      >
-                        <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
-                          {bodyInput}
-                        </pre>
-                      </div>
-                    ) : (
-                      <div
-                        onClick={enterManualBodyEdit}
-                        title="Bấm để chỉnh sửa nội dung email"
-                        className="flex flex-1 cursor-text flex-col gap-3 rounded-xl border-2 border-[#0E7C5A] bg-background p-5 text-sm leading-relaxed text-foreground"
-                      >
-                        <p className="m-0">Kính gửi {displayCandidateName},</p>
-                        <p className="m-0">
-                          Cảm ơn bạn đã quan tâm và ứng tuyển vào vị trí {displayPosition} tại ScreeningAI. Sau khi xem
-                          xét hồ sơ, chúng tôi nhận thấy bạn phù hợp với yêu cầu tuyển dụng và mong muốn mời bạn tham
-                          gia buổi phỏng vấn để trao đổi chi tiết hơn về công việc.
-                        </p>
-                        <ul className="m-0 list-disc space-y-1 pl-5">
-                          <li>
-                            Thời gian: <b>{dateInfo.full}</b>{' '}
-                            {orderedSelected.map((rk, idx) => (
-                              <span key={rk}>
-                                {idx > 0 ? ' · ' : '('}
-                                {ROUND_META[rk].label}{' '}
-                                <span className="rounded bg-[#E3F4EC] px-1 font-semibold text-[#0B5E44]">
-                                  {roundTimes[rk].start}–{roundTimes[rk].end}
-                                </span>
-                                {idx === orderedSelected.length - 1 ? ')' : ''}
-                              </span>
-                            ))}
-                          </li>
-                          <li>
-                            {slotMode === 'online' ? 'Link phòng họp online' : 'Địa điểm'}:{' '}
-                            {slotLocation.trim() ? (
-                              slotLocation.trim()
-                            ) : (
-                              <span className="rounded bg-[#FDE8E8] px-1 text-[#9B1C1C]">[chưa có địa điểm]</span>
-                            )}
-                            {slotMode === 'offline' && googleMapsUrl.trim() && ` · Bản đồ: ${googleMapsUrl.trim()}`}
-                          </li>
-                          <li>
-                            Người liên hệ: {user?.fullName || 'Phòng Nhân sự'} · {user?.email || 'hr@company.com'}
-                          </li>
-                        </ul>
-                        <p className="m-0">
-                          Vui lòng xác nhận sự tham gia của bạn bằng cách phản hồi email này trước {dateInfo.full}. Nếu
-                          bạn có bất kỳ câu hỏi nào, đừng ngần ngại liên hệ với chúng tôi qua thông tin trên.
-                        </p>
-                        <p className="m-0">Rất mong được gặp bạn trong buổi phỏng vấn!</p>
-                        <p className="m-0">
-                          Trân trọng,
-                          <br />
-                          {user?.fullName || 'Phòng Nhân sự'}
-                          <br />
-                          {ROLE_LABELS[user?.role ?? ''] || 'HR Manager'} · ScreeningAI · {user?.email || 'hr@company.com'}
-                        </p>
-                      </div>
-                    )}
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
-                    <p className="text-[11px] text-muted-foreground">
-                      Bấm vào nội dung hoặc nút <strong>Sửa nội dung</strong> để chỉnh sửa bằng tay.
-                    </p>
+                  {draft?.status === 'unknown' && (
+                    <Alert className="border-[#E9B27A] bg-[#FFE9D2] text-[#5A3000]">
+                      <AlertTriangle className="size-4 text-[#5A3000]" />
+                      <AlertTitle className="text-sm font-semibold">Chưa xác định email đã đi hay chưa</AlertTitle>
+                      <AlertDescription className="mt-1.5 space-y-2 text-xs">
+                        <p>
+                          Máy chủ dừng giữa chừng. Hãy kiểm tra hộp Đã gửi của HR rồi chọn. Hệ thống không tự gửi lại.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 bg-background text-xs text-foreground"
+                            onClick={() => persistLocalDraft('sent', { sentAt: new Date().toISOString() })}
+                          >
+                            Đã gửi rồi
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-8 bg-background text-xs text-foreground"
+                            onClick={() => persistLocalDraft('draft')}
+                          >
+                            Chưa gửi, soạn lại
+                          </Button>
+                        </div>
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {serverInfos.length > 0 && (
+                    <Alert>
+                      <Info className="size-4" />
+                      <AlertDescription className="text-xs">
+                        {serverInfos.map((info, idx) => (
+                          <div key={idx}>{info.message}</div>
+                        ))}
+                      </AlertDescription>
+                    </Alert>
+                  )}
+
+                  {/* Envelope Card (Screen 3) */}
+                  <div className="space-y-1.5 rounded-xl border bg-background px-4 py-2.5 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 shrink-0 text-muted-foreground">Đến</span>
+                      <span className="font-medium text-foreground">
+                        {displayToEmail} <span className="text-muted-foreground">(lấy từ hồ sơ)</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 shrink-0 text-muted-foreground">CC</span>
+                      <Input
+                        value={ccInput}
+                        disabled={isReadOnly}
+                        onChange={(e) => {
+                          setCcInput(e.target.value)
+                          setDirty(true)
+                        }}
+                        placeholder="interviewer@company.com"
+                        className="h-8 rounded-lg text-xs"
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 shrink-0 text-muted-foreground">Reply-To</span>
+                      <span className="text-foreground">{user?.email || 'HR phụ trách'}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="w-16 shrink-0 text-muted-foreground">Tiêu đề</span>
+                      <Input
+                        value={draft || manualSubjectEdited ? subjectInput : localPreviewSubject}
+                        disabled={isReadOnly}
+                        onChange={(e) => {
+                          setSubjectInput(e.target.value)
+                          setManualSubjectEdited(true)
+                          setDirty(true)
+                        }}
+                        className="h-8 rounded-lg text-xs"
+                      />
+                    </div>
                   </div>
-                </ScrollArea>
 
-                {/* Right Panel Footer (Screen 3) */}
-                <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t bg-background px-6 py-3">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-10 rounded-[10px] px-4 text-sm font-semibold"
-                    disabled={isReadOnly || saveDraftMutation.isPending || createOrUpdateDraftMutation.isPending}
-                    onClick={() => {
-                      if (draft) {
-                        saveDraftMutation.mutate()
-                      } else {
-                        setSlotFormError(null)
-                        createOrUpdateDraftMutation.mutate()
-                      }
-                    }}
-                  >
-                    {(saveDraftMutation.isPending || createOrUpdateDraftMutation.isPending) && (
-                      <Spinner className="mr-1.5 size-3.5" />
-                    )}
-                    <Save className="mr-1.5 size-3.5" /> Lưu nháp
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-10 rounded-[10px] px-4 text-sm font-semibold"
-                    disabled={!draft || dirty || totalErrorCount > 0 || previewSendMutation.isPending}
-                    onClick={() => previewSendMutation.mutate()}
-                  >
-                    {previewSendMutation.isPending && <Spinner className="mr-1.5 size-3.5" />}
-                    Gửi thử cho tôi
-                  </Button>
-                  <Button
-                    type="button"
-                    className="h-10 rounded-[10px] bg-[#0E7C5A] px-5 text-sm font-semibold text-white hover:bg-[#0B5E44]"
-                    disabled={!canClickSend || sendMutation.isPending}
-                    onClick={() => {
-                      setConfirmChecked(false)
-                      setConfirmSendOpen(true)
-                    }}
-                  >
-                    {sendMutation.isPending ? (
-                      <Spinner className="mr-1.5 size-4" />
-                    ) : (
-                      <Send className="mr-1.5 size-4" />
-                    )}
-                    {totalErrorCount > 0 ? `Gửi (còn ${totalErrorCount} lỗi)` : 'Xác nhận và gửi'}
-                  </Button>
+                  {/* Formatting Toolbar (Screen 3) */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isReadOnly}
+                      onClick={() => {
+                        if (!draft && !manualBodyEdited) setBodyInput(buildLocalBodyText())
+                        setManualBodyEdited(true)
+                        wrapBodySelection('**', '**')
+                      }}
+                      className="h-8 w-8 p-0 text-xs font-bold"
+                      title="In đậm"
+                    >
+                      B
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isReadOnly}
+                      onClick={() => {
+                        if (!draft && !manualBodyEdited) setBodyInput(buildLocalBodyText())
+                        setManualBodyEdited(true)
+                        wrapBodySelection('_', '_')
+                      }}
+                      className="h-8 w-8 p-0 text-xs italic"
+                      title="In nghiêng"
+                    >
+                      I
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isReadOnly}
+                      onClick={() => {
+                        if (!draft && !manualBodyEdited) setBodyInput(buildLocalBodyText())
+                        setManualBodyEdited(true)
+                        wrapBodySelection('[', '](https://...)')
+                      }}
+                      className="h-8 px-2 text-xs"
+                    >
+                      Link
+                    </Button>
+                    <Button
+                      type="button"
+                      variant={isEditingBody ? 'secondary' : 'outline'}
+                      size="sm"
+                      disabled={isReadOnly}
+                      onClick={() => {
+                        if (isEditingBody) {
+                          setIsEditingBody(false)
+                        } else {
+                          enterManualBodyEdit()
+                        }
+                      }}
+                      className="h-8 px-2.5 text-xs"
+                    >
+                      <Pencil className="mr-1 size-3" /> {isEditingBody ? 'Xem bản render' : 'Sửa nội dung'}
+                    </Button>
+                  </div>
+
+                  {/* Email Body (Editable or Live Preview) */}
+                  {isEditingBody ? (
+                    <div className="space-y-2 rounded-xl border-2 border-[#0E7C5A] bg-background p-4">
+                      <Textarea
+                        ref={bodyTextareaRef}
+                        rows={12}
+                        value={bodyInput}
+                        disabled={isReadOnly}
+                        onChange={(e) => {
+                          setBodyInput(e.target.value)
+                          setManualBodyEdited(true)
+                          setDirty(true)
+                        }}
+                        className="font-mono text-xs leading-relaxed"
+                      />
+                      <div className="space-y-1">
+                        <Label className="text-[11px] text-muted-foreground">
+                          Lý do gửi ngoại lệ (nếu có cảnh báo)
+                        </Label>
+                        <Input
+                          value={overrideReason}
+                          disabled={isReadOnly}
+                          onChange={(e) => {
+                            setOverrideReason(e.target.value)
+                            setDirty(true)
+                          }}
+                          placeholder="VD: Ứng viên đồng ý lịch gấp"
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                    </div>
+                  ) : draft ? (
+                    <div
+                      onClick={enterManualBodyEdit}
+                      title={isReadOnly ? undefined : 'Bấm để chỉnh sửa nội dung email'}
+                      className={cn(
+                        'flex-1 rounded-xl border-2 border-[#0E7C5A] bg-background p-5 text-sm leading-relaxed',
+                        !isReadOnly && 'cursor-text',
+                      )}
+                    >
+                      <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
+                        {draft.renderedBodyText}
+                      </pre>
+                    </div>
+                  ) : manualBodyEdited ? (
+                    <div
+                      onClick={enterManualBodyEdit}
+                      title="Bấm để chỉnh sửa nội dung email"
+                      className="flex-1 cursor-text rounded-xl border-2 border-[#0E7C5A] bg-background p-5 text-sm leading-relaxed"
+                    >
+                      <pre className="whitespace-pre-wrap font-sans text-sm leading-relaxed text-foreground">
+                        {bodyInput}
+                      </pre>
+                    </div>
+                  ) : (
+                    <div
+                      onClick={enterManualBodyEdit}
+                      title="Bấm để chỉnh sửa nội dung email"
+                      className="flex flex-1 cursor-text flex-col gap-3 rounded-xl border-2 border-[#0E7C5A] bg-background p-5 text-sm leading-relaxed text-foreground"
+                    >
+                      <p className="m-0">Kính gửi {displayCandidateName},</p>
+                      <p className="m-0">
+                        Cảm ơn bạn đã quan tâm và ứng tuyển vào vị trí {displayPosition} tại ScreeningAI. Sau khi xem
+                        xét hồ sơ, chúng tôi nhận thấy bạn phù hợp với yêu cầu tuyển dụng và mong muốn mời bạn tham
+                        gia buổi phỏng vấn để trao đổi chi tiết hơn về công việc.
+                      </p>
+                      <ul className="m-0 list-disc space-y-1 pl-5">
+                        <li>
+                          Thời gian: <b>{dateInfo.full}</b>{' '}
+                          {orderedSelected.map((rk, idx) => (
+                            <span key={rk}>
+                              {idx > 0 ? ' · ' : '('}
+                              {ROUND_META[rk].label}{' '}
+                              <span className="rounded bg-[#E3F4EC] px-1 font-semibold text-[#0B5E44]">
+                                {roundTimes[rk].start}–{roundTimes[rk].end}
+                              </span>
+                              {idx === orderedSelected.length - 1 ? ')' : ''}
+                            </span>
+                          ))}
+                        </li>
+                        <li>
+                          {slotMode === 'online' ? 'Link phòng họp online' : 'Địa điểm'}:{' '}
+                          {slotLocation.trim() ? (
+                            slotLocation.trim()
+                          ) : (
+                            <span className="rounded bg-[#FDE8E8] px-1 text-[#9B1C1C]">[chưa có địa điểm]</span>
+                          )}
+                          {slotMode === 'offline' && googleMapsUrl.trim() && ` · Bản đồ: ${googleMapsUrl.trim()}`}
+                        </li>
+                        <li>
+                          Người liên hệ: {user?.fullName || 'Phòng Nhân sự'} · {user?.email || 'hr@company.com'}
+                        </li>
+                      </ul>
+                      <p className="m-0">
+                        Vui lòng xác nhận sự tham gia của bạn bằng cách phản hồi email này trước {dateInfo.full}. Nếu
+                        bạn có bất kỳ câu hỏi nào, đừng ngần ngại liên hệ với chúng tôi qua thông tin trên.
+                      </p>
+                      <p className="m-0">Rất mong được gặp bạn trong buổi phỏng vấn!</p>
+                      <p className="m-0">
+                        Trân trọng,
+                        <br />
+                        {user?.fullName || 'Phòng Nhân sự'}
+                        <br />
+                        {ROLE_LABELS[user?.role ?? ''] || 'HR Manager'} · ScreeningAI · {user?.email || 'hr@company.com'}
+                      </p>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-muted-foreground">
+                    Bấm vào nội dung hoặc nút <strong>Sửa nội dung</strong> để chỉnh sửa bằng tay.
+                  </p>
                 </div>
               </div>
+
+              {/* Right Panel Footer (Screen 3) */}
+              <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5 border-t bg-background px-6 py-3">
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10 rounded-[10px] px-4 text-sm font-semibold"
+                  disabled={isReadOnly || saveDraftMutation.isPending || createOrUpdateDraftMutation.isPending}
+                  onClick={() => {
+                    if (draft) {
+                      saveDraftMutation.mutate()
+                    } else {
+                      setSlotFormError(null)
+                      createOrUpdateDraftMutation.mutate()
+                    }
+                  }}
+                >
+                  {(saveDraftMutation.isPending || createOrUpdateDraftMutation.isPending) && (
+                    <Spinner className="mr-1.5 size-3.5" />
+                  )}
+                  <Save className="mr-1.5 size-3.5" /> Lưu nháp
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10 rounded-[10px] px-4 text-sm font-semibold"
+                  disabled={!draft || dirty || totalErrorCount > 0 || previewSendMutation.isPending}
+                  onClick={() => previewSendMutation.mutate()}
+                >
+                  {previewSendMutation.isPending && <Spinner className="mr-1.5 size-3.5" />}
+                  Gửi thử cho tôi
+                </Button>
+                <Button
+                  type="button"
+                  className="h-10 rounded-[10px] bg-[#0E7C5A] px-5 text-sm font-semibold text-white hover:bg-[#0B5E44]"
+                  disabled={!canClickSend || sendMutation.isPending}
+                  onClick={() => {
+                    setConfirmChecked(false)
+                    setConfirmSendOpen(true)
+                  }}
+                >
+                  {sendMutation.isPending ? (
+                    <Spinner className="mr-1.5 size-4" />
+                  ) : (
+                    <Send className="mr-1.5 size-4" />
+                  )}
+                  {totalErrorCount > 0 ? `Gửi (còn ${totalErrorCount} lỗi)` : 'Xác nhận và gửi'}
+                </Button>
+              </div>
             </div>
+          </div>
         </DialogContent>
       </Dialog>
 

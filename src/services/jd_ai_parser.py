@@ -28,8 +28,11 @@ Kết quả vẫn ở trạng thái draft để recruiter rà soát (HITL) trư�
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
 import logging
 import re
+import time
 import unicodedata
 from collections.abc import Iterable
 from typing import Any, Protocol
@@ -141,7 +144,7 @@ class JDExtractor(Protocol):
 
 def build_extraction_prompt(vocabulary: list[tuple[str, list[str]]]) -> str:
     vocab_lines = "\n".join(
-        f"- {name}" + (f" (alias: {', '.join(aliases)})" if aliases else "") for name, aliases in vocabulary
+        f"- {name}" + (f" (alias: {', '.join(aliases[:6])})" if aliases else "") for name, aliases in vocabulary
     )
     return (
         load_prompt("jd_extraction.md")
@@ -156,7 +159,7 @@ async def llm_extract(text: str, vocabulary: list[tuple[str, list[str]]]) -> AIJ
     """Gọi LLM thật (model rẻ `MODEL_CLASSIFY` — đây là việc extraction)."""
     settings = get_settings()
     # function_calling + include_raw=True: vừa tương thích OpenAI/OpenRouter vừa lấy được usage_metadata thật.
-    structured = get_llm("classify").with_structured_output(
+    structured = get_llm("classify", max_tokens=2500).with_structured_output(
         AIJDExtraction,
         method="function_calling",
         include_raw=True,
@@ -196,6 +199,11 @@ async def llm_extract(text: str, vocabulary: list[tuple[str, list[str]]]) -> AIJ
 # -----------------------------------------------------------------------------
 
 
+_JD_PARSE_CACHE_TTL_SECONDS = 1800.0
+_JD_PARSE_CACHE_MAX = 64
+_JD_PARSE_CACHE: dict[tuple[str, str, str], tuple[float, ParsedJD]] = {}
+
+
 async def parse_jd(
     text: str,
     known_skills: Iterable[tuple[str, Iterable[str]]] | None = None,
@@ -209,6 +217,19 @@ async def parse_jd(
     lùi về so khớp lexical. Kết quả đối chiếu CHỈ là gợi ý (warnings) — xem `_attach_rag_benchmark_suggestions`.
     """
     known = [(name, list(aliases)) for name, aliases in (known_skills or [])]
+    settings = get_settings()
+    norm_for_key = normalize_text(text)
+    cache_key: tuple[str, str, str] | None = None
+    if extractor is None and settings.app_env != "test":
+        text_hash = hashlib.sha256(norm_for_key.encode("utf-8")).hexdigest()
+        cache_key = (text_hash, settings.jd_parser_mode, settings.model_classify)
+        cached = _JD_PARSE_CACHE.get(cache_key)
+        if cached is not None:
+            exp, cached_parsed = cached
+            if time.monotonic() < exp:
+                return copy.deepcopy(cached_parsed)
+            _JD_PARSE_CACHE.pop(cache_key, None)
+
     baseline = parse_jd_text(text, known_skills=known)  # raise JDParseError nếu JD quá ngắn/dài
     # Guardrail: JD là dữ liệu tải lên — câu giống chỉ dẫn cho AI không bị làm theo, nhưng recruiter cần biết.
     injection_signals = guardrails.scan_document(text)
@@ -219,7 +240,7 @@ async def parse_jd(
         )
 
     if extractor is None:
-        if get_settings().jd_parser_mode == "rule_based":
+        if settings.jd_parser_mode == "rule_based":
             return baseline
         if not has_llm_credentials():
             baseline.warnings.append(
@@ -230,7 +251,7 @@ async def parse_jd(
 
     vocabulary = build_skill_vocabulary(known)
     try:
-        ai = await extractor(normalize_text(text), vocabulary)
+        ai = await extractor(norm_for_key, vocabulary)
     except Exception as exc:  # mạng, timeout, quota, schema lỗi... → không chặn recruiter
         logger.warning("AI JD extraction failed, fallback rule-based: %s", type(exc).__name__)
         baseline.warnings.append(
@@ -239,8 +260,12 @@ async def parse_jd(
         await _attach_rag_benchmark_suggestions(baseline, text, db=db)
         return baseline
 
-    merged = merge_ai_result(baseline, ai, text, vocabulary, model=get_settings().model_classify)
+    merged = merge_ai_result(baseline, ai, text, vocabulary, model=settings.model_classify)
     await _attach_rag_benchmark_suggestions(merged, text, db=db)
+    if cache_key is not None:
+        if len(_JD_PARSE_CACHE) >= _JD_PARSE_CACHE_MAX:
+            _JD_PARSE_CACHE.clear()
+        _JD_PARSE_CACHE[cache_key] = (time.monotonic() + _JD_PARSE_CACHE_TTL_SECONDS, copy.deepcopy(merged))
     return merged
 
 

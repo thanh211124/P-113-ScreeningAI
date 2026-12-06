@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { Download, Mail, Sparkles, Unlock } from 'lucide-react'
 import { toast } from 'sonner'
-import EmailDraftModal from '@/features/interviews/email-draft-modal'
+
+const EmailDraftModal = lazy(() => import('@/features/interviews/email-draft-modal'))
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from '@/components/ui/alert-dialog'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -81,7 +82,14 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
           <Button variant="outline" onClick={() => exporter.mutate({ format: 'pdf', questionsOnly: true })} disabled={exporter.isPending}>Xuất câu hỏi (PDF){isDirty ? ' · bản đã lưu' : ''}</Button>
           <details className="space-y-3 rounded-md border p-3"><summary className="cursor-pointer text-sm font-medium">Phiếu cho hội đồng</summary><div className="mt-3 space-y-3"><label className="flex items-center gap-2 text-sm"><Checkbox checked={includePii} onCheckedChange={(checked) => setIncludePii(checked === true)} />Kèm thông tin liên hệ</label><label className="flex items-center gap-2 text-sm"><Checkbox checked={includeCalculation} disabled={!calculationId} onCheckedChange={(checked) => setIncludeCalculation(checked === true)} />Kèm bản tính đã lưu</label><div className="flex gap-2">{(['md', 'pdf'] as const).map((format) => <Button key={format} variant="outline" disabled={exporter.isPending} onClick={() => exporter.mutate({ format })}>Xuất {format === 'md' ? 'Markdown' : 'PDF'}{isDirty ? ' · bản đã lưu' : ''}</Button>)}</div></div></details>
         </DialogContent></Dialog>}
-        <Button size="sm" disabled={archived} onClick={() => setEmailModalOpen(true)}><Mail className="mr-2 size-4" />Soạn email mời</Button></div>
+        <Button
+          size="sm"
+          disabled={archived}
+          onMouseEnter={() => { void import('@/features/interviews/email-draft-modal') }}
+          onClick={() => setEmailModalOpen(true)}
+        >
+          <Mail className="mr-2 size-4" />Soạn email mời
+        </Button></div>
     </header>
     {data.sourceChanged && <p role="alert" className="rounded-md border p-3 text-sm">Nguồn hồ sơ hoặc lần duyệt đã thay đổi. Hãy sinh và duyệt bản nháp mới trước khi xuất phiếu.</p>}
     {actionError && <p role="alert" className="text-sm text-destructive">{getErrorMessage(actionError, 'Không thực hiện được thao tác.')}</p>}
@@ -98,6 +106,10 @@ export default function InterviewWorkspace({ campaignId, screeningId, maskedCode
       <TabsContent value="preferences" className="mt-4"><ManagerPreferenceForm campaignId={campaignId} screeningId={screeningId} disabled={archived} suggestedTopics={data.activePlan?.source === 'manual' ? data.activePlan.questions.filter((question) => ['technical_depth', 'missing_skill', 'project_probe'].includes(question.category)).map((question) => question.targetSkillOrGap).filter(Boolean) : []} /></TabsContent>
       <TabsContent value="compensation" className="mt-4"><CompensationPanel campaignId={campaignId} screeningId={screeningId} disabled={archived} onSaved={(id) => { setCalculationId(id); setIncludeCalculation(Boolean(id)) }} /></TabsContent>
     </Tabs>
-    <EmailDraftModal open={emailModalOpen} onOpenChange={setEmailModalOpen} screeningId={screeningId} maskedCode={data.maskedCode ?? maskedCode} />
+    {emailModalOpen && (
+      <Suspense fallback={null}>
+        <EmailDraftModal open={emailModalOpen} onOpenChange={setEmailModalOpen} screeningId={screeningId} maskedCode={data.maskedCode ?? maskedCode} />
+      </Suspense>
+    )}
   </div>
 }

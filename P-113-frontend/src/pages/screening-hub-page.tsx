@@ -11,7 +11,7 @@ import { getErrorMessage } from '@/api/api-error'
 import { isAdmin, isHRManager } from '@/constants/roles'
 import { ROUTES } from '@/constants/routes'
 import { useAuth } from '@/hooks/use-auth'
-import { useCampaign, useCampaigns } from '@/hooks/use-campaigns'
+import { useCampaigns } from '@/hooks/use-campaigns'
 
 const VALID_STAGES: PipelineStage[] = ['review', 'approval', 'shortlist', 'rejected']
 
@@ -26,7 +26,7 @@ export default function ScreeningHubPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const campaignsQuery = useCampaigns({ page: 1, size: 50 })
+  const campaignsQuery = useCampaigns({ page: 1, size: 100 })
   const campaigns = campaignsQuery.data?.items ?? []
 
   const requestedId = searchParams.get('campaignId') ?? ''
@@ -36,7 +36,7 @@ export default function ScreeningHubPage() {
 
   const rawRequestedStage = parseStage(searchParams.get('stage'))
   const requestedStage = !canCheck && rawRequestedStage === 'shortlist' ? 'review' : rawRequestedStage
-  const detailQuery = useCampaign(effectiveCampaignId)
+  const selectedCampaign = campaigns.find((c) => c.id === effectiveCampaignId)
 
   function handleSelectCampaign(nextId: string) {
     const next = new URLSearchParams(searchParams)
@@ -86,7 +86,7 @@ export default function ScreeningHubPage() {
               <>
                 <BatchResumeUploadDialog
                   campaignId={effectiveCampaignId}
-                  disabled={detailQuery.data?.status === 'archived'}
+                  disabled={selectedCampaign?.status === 'archived'}
                   triggerLabel="Tải lên CV"
                 />
                 <Button variant="outline" size="sm" className="h-9" asChild>
@@ -118,17 +118,12 @@ export default function ScreeningHubPage() {
           actionLabel="Tạo đợt tuyển dụng mới"
           onAction={() => void navigate(ROUTES.campaignNew)}
         />
-      ) : detailQuery.isLoading ? (
+      ) : !selectedCampaign ? (
         <Skeleton className="h-96 w-full" />
-      ) : detailQuery.isError || !detailQuery.data ? (
-        <ErrorState
-          message={getErrorMessage(detailQuery.error, 'Không tải được thông tin đợt tuyển dụng.')}
-          onRetry={() => void detailQuery.refetch()}
-        />
       ) : (
         <ShortlistReviewTab
-          key={detailQuery.data.id}
-          campaign={detailQuery.data}
+          key={selectedCampaign.id}
+          campaign={selectedCampaign}
           stage={requestedStage ?? 'review'}
           onStageChange={handleStageChange}
         />

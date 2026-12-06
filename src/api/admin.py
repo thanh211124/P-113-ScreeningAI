@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import re
+import time
 import unicodedata
 import uuid
 from collections import defaultdict
@@ -16,9 +17,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 
+from src.api.interview_emails import invalidate_interviewer_cache
 from src.config import get_settings
-from src.db.session import get_db
+from src.db.session import get_db, get_read_db
 from src.models.ai_usage import AIUsageLog
 from src.models.candidate import Resume
 from src.models.hitl import HITLReview
@@ -55,7 +58,7 @@ from src.schemas.admin import (
     RagTemplateSummaryOut,
     RagTemplateUpdateRequest,
 )
-from src.security.dependencies import require_admin
+from src.security.dependencies import invalidate_user_cache, require_admin
 from src.security.password import hash_password
 from src.services.ai_usage_service import (
     FEATURE_LABELS,
@@ -66,6 +69,7 @@ from src.services.ai_usage_service import (
 from src.services.jd_rag_service import (
     _format_pgvector_literal,
     embed_text,
+    invalidate_rag_cache,
     retrieve_standard_jds,
     seed_standard_jds,
 )
@@ -81,7 +85,16 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/admin", tags=["Admin Console"])
 
 DB = Annotated[AsyncSession, Depends(get_db)]
+ReadDB = Annotated[AsyncSession, Depends(get_read_db)]
 AdminUser = Annotated[User, Depends(require_admin)]
+
+_ADMIN_OVERVIEW_CACHE_TTL_SECONDS = 15.0
+_ADMIN_OVERVIEW_CACHE: tuple[float, AdminOverviewOut] | None = None
+
+
+def invalidate_admin_overview_cache() -> None:
+    global _ADMIN_OVERVIEW_CACHE
+    _ADMIN_OVERVIEW_CACHE = None
 
 
 # -----------------------------------------------------------------------------
@@ -197,7 +210,11 @@ async def get_admin_overview(
     _: AdminUser,
     db: DB,
 ) -> AdminOverviewOut:
+    global _ADMIN_OVERVIEW_CACHE
     settings = get_settings()
+    now_mono = time.monotonic()
+    if settings.app_env != "test" and _ADMIN_OVERVIEW_CACHE is not None and now_mono < _ADMIN_OVERVIEW_CACHE[0]:
+        return _ADMIN_OVERVIEW_CACHE[1]
     since_30d = datetime.now(UTC) - timedelta(days=30)
 
     # Users stats
@@ -215,35 +232,51 @@ async def get_admin_overview(
         else:
             inactive_users += int(cnt)
 
-    total_campaigns = int((await db.scalar(select(func.count(JobDescription.id)))) or 0)
-    total_resumes = int((await db.scalar(select(func.count(Resume.id)))) or 0)
-    total_screenings = int((await db.scalar(select(func.count(Screening.id)))) or 0)
+    counts_row = (
+        await db.execute(
+            select(
+                select(func.count(JobDescription.id)).scalar_subquery(),
+                select(func.count(Resume.id)).scalar_subquery(),
+                select(func.count(Screening.id)).scalar_subquery(),
+                select(func.count(StandardJDTemplate.id)).scalar_subquery(),
+                select(func.count(StandardJDTemplate.id))
+                .where(StandardJDTemplate.embedding.is_not(None))
+                .scalar_subquery(),
+            )
+        )
+    ).one()
+    total_campaigns = int(counts_row[0] or 0)
+    total_resumes = int(counts_row[1] or 0)
+    total_screenings = int(counts_row[2] or 0)
+    total_rag = int(counts_row[3] or 0)
+    embedded_rag = int(counts_row[4] or 0)
 
-    # RAG stats
-    rag_rows = (await db.execute(select(StandardJDTemplate.id, StandardJDTemplate.embedding))).all()
-    total_rag = len(rag_rows)
-    embedded_rag = sum(1 for _, emb in rag_rows if isinstance(emb, list) and len(emb) > 0)
-
-    # Đồng bộ log từ worker thread (Vision OCR) & backfill lịch sử `resumes.token_usage` (idempotent)
+    # Đồng bộ log từ worker thread & backfill lịch sử (đã throttle 10 phút)
     await flush_pending_ai_usage(db)
     await backfill_historical_resume_usage(db)
 
-    # AI usage stats (30d + all time từ single source of truth `ai_usage_logs`)
-    log_30d = (
+    # AI usage stats (30d + all time từ single source of truth `ai_usage_logs`) trong 1 query
+    log_stats = (
         await db.execute(
             select(
+                func.coalesce(
+                    func.sum(AIUsageLog.estimated_cost_usd).filter(AIUsageLog.created_at >= since_30d),
+                    0.0,
+                ),
+                func.coalesce(
+                    func.sum(AIUsageLog.total_tokens).filter(AIUsageLog.created_at >= since_30d),
+                    0,
+                ),
+                func.count(AIUsageLog.id).filter(AIUsageLog.created_at >= since_30d),
                 func.coalesce(func.sum(AIUsageLog.estimated_cost_usd), 0.0),
-                func.coalesce(func.sum(AIUsageLog.total_tokens), 0),
-                func.count(AIUsageLog.id),
-            ).where(AIUsageLog.created_at >= since_30d)
+            )
         )
     ).one()
-    log_all_cost = float((await db.scalar(select(func.coalesce(func.sum(AIUsageLog.estimated_cost_usd), 0.0)))) or 0.0)
 
-    ai_cost_30d = round(float(log_30d[0] or 0.0), 6)
-    ai_tokens_30d = int(log_30d[1] or 0)
-    ai_calls_30d = int(log_30d[2] or 0)
-    ai_cost_all_time = round(log_all_cost, 6)
+    ai_cost_30d = round(float(log_stats[0] or 0.0), 6)
+    ai_tokens_30d = int(log_stats[1] or 0)
+    ai_calls_30d = int(log_stats[2] or 0)
+    ai_cost_all_time = round(float(log_stats[3] or 0.0), 6)
 
     # Nếu đã cấu hình OPENAI_ADMIN_API_KEY (sk-admin-...), ưu tiên hóa đơn thật từ OpenAI Platform
     billing_snap = await fetch_openai_billing_snapshot(days=30)
@@ -258,7 +291,7 @@ async def get_admin_overview(
     budget = float(settings.ai_monthly_budget_usd)
     usage_pct = round((ai_cost_30d / budget) * 100.0, 2) if budget > 0 else 0.0
 
-    return AdminOverviewOut(
+    out = AdminOverviewOut(
         total_users=active_users + inactive_users,
         active_users=active_users,
         inactive_users=inactive_users,
@@ -279,6 +312,9 @@ async def get_admin_overview(
         openai_admin_synced=billing_snap.synced,
         tracked_api_key_name=billing_snap.tracked_api_key_name,
     )
+    if settings.app_env != "test":
+        _ADMIN_OVERVIEW_CACHE = (time.monotonic() + _ADMIN_OVERVIEW_CACHE_TTL_SECONDS, out)
+    return out
 
 
 # -----------------------------------------------------------------------------
@@ -289,7 +325,7 @@ async def get_admin_overview(
 @router.get("/users", response_model=AdminUserListOut)
 async def list_admin_users(
     _: AdminUser,
-    db: DB,
+    db: ReadDB,
     q: str | None = Query(default=None, max_length=120),
     role: UserRole | None = Query(default=None),
     is_active: bool | None = Query(default=None),
@@ -399,6 +435,9 @@ async def create_admin_user(
     )
     db.add(user)
     await db.commit()
+    invalidate_user_cache(user.id)
+    invalidate_interviewer_cache()
+    invalidate_admin_overview_cache()
     await db.refresh(user)
 
     return AdminUserOut(
@@ -466,6 +505,9 @@ async def update_admin_user(
             )
 
     await db.commit()
+    invalidate_user_cache(user.id)
+    invalidate_interviewer_cache()
+    invalidate_admin_overview_cache()
     await db.refresh(user)
     return AdminUserOut(
         id=str(user.id),
@@ -494,6 +536,8 @@ async def reset_user_password(
     user.hashed_password = hash_password(payload.new_password)
     await db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(is_revoked=True))
     await db.commit()
+    invalidate_user_cache(user.id)
+    invalidate_interviewer_cache()
 
 
 # -----------------------------------------------------------------------------
@@ -504,13 +548,19 @@ async def reset_user_password(
 @router.get("/rag/templates", response_model=RagTemplateListOut)
 async def list_rag_templates(
     _: AdminUser,
-    db: DB,
+    db: ReadDB,
     q: str | None = Query(default=None, max_length=150),
     role_family: str | None = Query(default=None, max_length=100),
     level: str | None = Query(default=None, max_length=50),
 ) -> RagTemplateListOut:
     settings = get_settings()
-    all_rows = (await db.scalars(select(StandardJDTemplate).order_by(StandardJDTemplate.updated_at.desc()))).all()
+    all_rows = (
+        await db.scalars(
+            select(StandardJDTemplate)
+            .options(defer(StandardJDTemplate.content_text), defer(StandardJDTemplate.rubric_notes))
+            .order_by(StandardJDTemplate.updated_at.desc())
+        )
+    ).all()
     role_families = sorted({r.role_family for r in all_rows if r.role_family})
     levels = sorted({r.level for r in all_rows if r.level})
     embedded_total = sum(1 for r in all_rows if isinstance(r.embedding, list) and len(r.embedding) > 0)
@@ -545,7 +595,7 @@ async def list_rag_templates(
 async def get_rag_template_detail(
     template_id: uuid.UUID,
     _: AdminUser,
-    db: DB,
+    db: ReadDB,
 ) -> RagTemplateDetailOut:
     row = await db.get(StandardJDTemplate, template_id)
     if row is None:
@@ -586,6 +636,8 @@ async def create_rag_template(
     await db.flush()
     await _sync_pgvector_column(db, row.id, vec)
     await db.commit()
+    invalidate_rag_cache()
+    invalidate_admin_overview_cache()
     await db.refresh(row)
     return _template_to_detail(row)
 
@@ -679,6 +731,8 @@ async def update_rag_template(
             await _sync_pgvector_column(db, row.id, vec)
 
     await db.commit()
+    invalidate_rag_cache()
+    invalidate_admin_overview_cache()
     await db.refresh(row)
     return _template_to_detail(row)
 
@@ -694,6 +748,8 @@ async def delete_rag_template(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="RAG_TEMPLATE_NOT_FOUND")
     await db.delete(row)
     await db.commit()
+    invalidate_rag_cache()
+    invalidate_admin_overview_cache()
 
 
 @router.post("/rag/reindex", response_model=RagReindexOut)
@@ -725,6 +781,8 @@ async def reindex_rag_library(
                 reindexed += 1
 
     await db.commit()
+    invalidate_rag_cache()
+    invalidate_admin_overview_cache()
     refreshed = (await db.scalars(select(StandardJDTemplate))).all()
     embedded_count = sum(1 for r in refreshed if isinstance(r.embedding, list) and len(r.embedding) > 0)
     return RagReindexOut(
@@ -743,8 +801,8 @@ async def test_rag_retrieval(
 ) -> RagSearchTestOut:
     total = int((await db.scalar(select(func.count(StandardJDTemplate.id)))) or 0)
     matches = await retrieve_standard_jds(
-        db,
-        query_text=payload.query,
+        payload.query,
+        db=db,
         role_family=payload.role_family,
         level=payload.level,
         top_k=payload.top_k,

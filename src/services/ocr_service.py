@@ -17,6 +17,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -24,8 +25,9 @@ from src.config import get_settings
 
 logger = logging.getLogger(__name__)
 
-_MAX_IMAGE_WIDTH = 2000
-_VISION_MAX_IMAGE_WIDTH = 1600
+_MAX_IMAGE_WIDTH = 1800
+_VISION_MAX_IMAGE_WIDTH = 1280
+_TESSERACT_UNAVAILABLE: bool = False
 # PyMuPDF (fitz / MuPDF C library) KHÔNG thread-safe (đặc biệt `fitz.TOOLS.store_shrink` dùng global store).
 # Mọi thao tác `fitz.open / get_text / get_pixmap / redact / store_shrink` đều phải đi qua khóa này (~20-50ms/file),
 # còn các lệnh OCR mạng (OpenAI Vision) & Tesseract chạy NGOÀI khóa này.
@@ -102,7 +104,7 @@ def _preprocess_image_bytes(img_bytes: bytes) -> tuple[Any, bytes]:
                 Image.Resampling.LANCZOS,
             )
         buf = io.BytesIO()
-        vision_img.save(buf, format="JPEG", quality=85, optimize=True)
+        vision_img.save(buf, format="JPEG", quality=75, optimize=True)
         return gray, buf.getvalue()
 
 
@@ -241,7 +243,7 @@ def ocr_image_vision_llm(img_bytes: bytes) -> str:
                 resp = client.chat.completions.create(
                     model=model,
                     temperature=0.0,
-                    max_tokens=2500,
+                    max_tokens=1800,
                     messages=[
                         {"role": "system", "content": _VISION_OCR_SYSTEM_PROMPT},
                         {
@@ -329,13 +331,18 @@ def _run_ocr_on_image_bytes(
                 return "", None, warnings
 
         # `auto` hoặc `tesseract`: ưu tiên chạy Tesseract cục bộ trước
+        global _TESSERACT_UNAVAILABLE
         tess_text = ""
         tess_failed = False
-        try:
-            tess_text = tess(img_bytes)
-        except Exception as exc:  # noqa: BLE001
-            tess_failed = True
-            logger.info("Local Tesseract OCR unavailable/failed (%s).", exc)
+        skip_default_tess = tesseract_fn is None and _TESSERACT_UNAVAILABLE and resolved_engine == "auto" and settings.ocr_vision_fallback
+        if not skip_default_tess:
+            try:
+                tess_text = tess(img_bytes)
+            except Exception as exc:  # noqa: BLE001
+                tess_failed = True
+                if tesseract_fn is None and ("not installed" in str(exc).lower() or "pytesseract" in str(exc).lower() or "tesseract is not" in str(exc).lower()):
+                    _TESSERACT_UNAVAILABLE = True
+                logger.info("Local Tesseract OCR unavailable/failed (%s).", exc)
 
         if len(tess_text.strip()) >= threshold:
             return tess_text.strip(), "tesseract", warnings
@@ -444,24 +451,46 @@ def extract_pdf_text_with_ocr(
         except Exception:  # noqa: BLE001
             pass
 
-    # Pha 2 (NGOÀI PYMUPDF_LOCK): chạy Tesseract / Vision OCR an toàn trên bytes PNG đã render
-    page_texts: list[str] = []
-    engines_used: set[str] = set()
-    ocr_pages = 0
-
-    for native_text, page_png in page_slots:
-        if page_png is None:
-            if native_text:
-                page_texts.append(native_text)
-            continue
-
-        ocr_text, used_engine, page_warnings = _run_ocr_on_image_bytes(
-            page_png,
+    # Pha 2 (NGOÀI PYMUPDF_LOCK): chạy Tesseract / Vision OCR (song song nếu có >= 2 trang scan)
+    scan_indices = [idx for idx, (_, png) in enumerate(page_slots) if png is not None]
+    ocr_results: dict[int, tuple[str, str | None, list[str]]] = {}
+    if len(scan_indices) > 1:
+        max_workers = min(3, max(1, int(settings.ocr_concurrency)), len(scan_indices))
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = {
+                idx: executor.submit(
+                    _run_ocr_on_image_bytes,
+                    page_slots[idx][1],  # type: ignore[arg-type]
+                    engine=engine,
+                    min_chars=min_page_chars,
+                    tesseract_fn=tesseract_fn,
+                    vision_fn=vision_fn,
+                )
+                for idx in scan_indices
+            }
+            for idx, fut in futures.items():
+                ocr_results[idx] = fut.result()
+    elif len(scan_indices) == 1:
+        idx0 = scan_indices[0]
+        ocr_results[idx0] = _run_ocr_on_image_bytes(
+            page_slots[idx0][1],  # type: ignore[arg-type]
             engine=engine,
             min_chars=min_page_chars,
             tesseract_fn=tesseract_fn,
             vision_fn=vision_fn,
         )
+
+    page_texts: list[str] = []
+    engines_used: set[str] = set()
+    ocr_pages = 0
+
+    for idx, (native_text, page_png) in enumerate(page_slots):
+        if page_png is None:
+            if native_text:
+                page_texts.append(native_text)
+            continue
+
+        ocr_text, used_engine, page_warnings = ocr_results[idx]
         warnings.extend(page_warnings)
         if used_engine:
             ocr_pages += 1

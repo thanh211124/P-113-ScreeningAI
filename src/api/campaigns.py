@@ -24,6 +24,7 @@ Khi đợt đã có hồ sơ sàng lọc (screenings.job_id) thì khoá JD + mod
 
 from __future__ import annotations
 
+import time
 import uuid
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Annotated, Any, TypeAlias
@@ -32,10 +33,10 @@ from fastapi import APIRouter, Depends, FastAPI, File, Form, Query, Request, Upl
 from fastapi.responses import JSONResponse
 from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import defer, joinedload
 
 from src.config import get_settings
-from src.db.session import get_db
+from src.db.session import get_db, get_read_db
 from src.models.campaign import JDSourceType, ScoringMode
 from src.models.campaign_schemas import (
     CampaignDetail,
@@ -62,6 +63,7 @@ CampaignUser: TypeAlias = Annotated[
     User, Depends(require_role(UserRole.RECRUITER, UserRole.HR_MANAGER, UserRole.ADMIN))
 ]
 DB: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
+ReadDB: TypeAlias = Annotated[AsyncSession, Depends(get_read_db)]
 
 DEFAULT_DEPARTMENT = "Chưa phân loại"
 CAMPAIGN_META_KEY = "campaign"
@@ -187,7 +189,7 @@ async def close_expired_campaigns(db: AsyncSession, job_id: uuid.UUID | None = N
         stmt = stmt.where(JobDescription.id == job_id)
     result = await db.execute(stmt)
     changed = int(result.rowcount or 0)
-    if changed:
+    if changed and db.in_transaction():
         await db.commit()
     return changed
 
@@ -230,10 +232,42 @@ async def _read_jd_input(jd_file: UploadFile | None, jd_text: str | None) -> tup
     return extract_text(content, source_type), source_type, filename
 
 
+_SKILL_INDEX_TTL_SECONDS = 300.0
+_SKILL_INDEX_CACHE: tuple[float, list[tuple[str, list[str]]], dict[str, uuid.UUID]] | None = None
+_CLOSE_EXPIRED_TTL_SECONDS = 300.0
+_LAST_AUTO_CLOSE_AT: float = 0.0
+_LAST_AUTO_CLOSE_DAY: date | None = None
+_CAMPAIGN_CACHE_TTL_SECONDS = 60.0
+_CAMPAIGN_LIST_CACHE: dict[tuple[str, str, str, str, int, int], tuple[float, CampaignListResponse]] = {}
+_CAMPAIGN_DETAIL_CACHE: dict[tuple[str, str], tuple[float, CampaignDetail]] = {}
+
+
+def invalidate_campaign_cache(job_id: uuid.UUID | str | None = None) -> None:
+    """Clear campaign list/detail caches after campaign or screening updates."""
+    _CAMPAIGN_LIST_CACHE.clear()
+    if job_id is None:
+        _CAMPAIGN_DETAIL_CACHE.clear()
+        return
+    target = str(job_id)
+    for k in [key for key in _CAMPAIGN_DETAIL_CACHE if key[1] == target]:
+        _CAMPAIGN_DETAIL_CACHE.pop(k, None)
+
+
 async def _load_skill_index(db: AsyncSession) -> tuple[list[tuple[str, list[str]]], dict[str, uuid.UUID]]:
+    global _SKILL_INDEX_CACHE
+    settings = get_settings()
+    now_mono = time.monotonic()
+    if settings.app_env != "test" and _SKILL_INDEX_CACHE is not None:
+        expires_at, cached_vocab, cached_ids = _SKILL_INDEX_CACHE
+        if now_mono < expires_at:
+            return [(n, list(a)) for n, a in cached_vocab], dict(cached_ids)
+
     rows = (await db.execute(select(StandardSkill.id, StandardSkill.name, StandardSkill.aliases))).all()
     vocab = [(name, list(aliases or [])) for _, name, aliases in rows]
-    return vocab, {name.lower(): skill_id for skill_id, name, _ in rows}
+    skill_ids = {name.lower(): skill_id for skill_id, name, _ in rows}
+    if settings.app_env != "test":
+        _SKILL_INDEX_CACHE = (now_mono + _SKILL_INDEX_TTL_SECONDS, [(n, list(a)) for n, a in vocab], dict(skill_ids))
+    return vocab, skill_ids
 
 
 def _apply_parsed(
@@ -281,13 +315,21 @@ async def _screening_count(db: AsyncSession, job_id: uuid.UUID) -> int:
     return int(await db.scalar(select(func.count()).select_from(Screening).where(Screening.job_id == job_id)) or 0)
 
 
-async def _get_campaign(db: AsyncSession, campaign_id: uuid.UUID, user: User) -> JobDescription:
+async def _get_campaign(
+    db: AsyncSession,
+    campaign_id: uuid.UUID,
+    user: User,
+    *,
+    defer_raw_text: bool = False,
+) -> JobDescription:
     stmt = (
         select(JobDescription)
         .options(joinedload(JobDescription.creator))
         .where(JobDescription.id == campaign_id)
         .execution_options(populate_existing=True)
     )
+    if defer_raw_text:
+        stmt = stmt.options(defer(JobDescription.raw_text))
     job = (await db.execute(stmt)).unique().scalar_one_or_none()
     # Không phân biệt "không tồn tại" và "không có quyền" — tránh lộ ID đợt của người khác.
     if not job or (not _can_see_all(user) and job.created_by_id != user.id):
@@ -360,8 +402,8 @@ def _to_job_out(job: JobDescription) -> JobDescriptionOut:
     )
 
 
-async def _to_detail(db: AsyncSession, job: JobDescription) -> CampaignDetail:
-    count = await _screening_count(db, job.id)
+async def _to_detail(db: AsyncSession, job: JobDescription, *, screening_count: int | None = None) -> CampaignDetail:
+    count = screening_count if screening_count is not None else await _screening_count(db, job.id)
     return CampaignDetail(
         **_to_summary_fields(job),
         description=_meta(job).get("description"),
@@ -497,13 +539,14 @@ async def create_campaign(
     await db.flush()
     await _sync_jd_skills(db, job.id, job.parsed_criteria, skill_ids)
     await db.commit()
-    return await _to_detail(db, await _get_campaign(db, job.id, current_user))
+    invalidate_campaign_cache(job.id)
+    return await _to_detail(db, await _get_campaign(db, job.id, current_user), screening_count=0)
 
 
 @router.get("", response_model=CampaignListResponse)
 async def list_campaigns(
     current_user: CampaignUser,
-    db: DB,
+    db: ReadDB,
     status_filter: Annotated[JobStatus | None, Query(alias="status")] = None,
     scoring_mode: Annotated[ScoringMode | None, Query(alias="scoringMode")] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
@@ -511,7 +554,35 @@ async def list_campaigns(
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> CampaignListResponse:
     """Danh sách đợt tuyển dụng (mới nhất trước). Recruiter chỉ thấy đợt của mình."""
-    await close_expired_campaigns(db)  # đợt hết hạn mà vẫn "Đang tuyển" → "Đã đóng" trước khi lọc
+    global _LAST_AUTO_CLOSE_AT, _LAST_AUTO_CLOSE_DAY
+    settings = get_settings()
+    scope_key = "ALL" if _can_see_all(current_user) else str(current_user.id)
+    list_cache_key = (
+        scope_key,
+        status_filter.value if status_filter else "",
+        scoring_mode.value if scoring_mode else "",
+        (q or "").strip().lower(),
+        page,
+        size,
+    )
+    now_mono = time.monotonic()
+    if settings.app_env != "test":
+        cached = _CAMPAIGN_LIST_CACHE.get(list_cache_key)
+        if cached is not None and now_mono < cached[0]:
+            return cached[1]
+
+    today_vn = _today()
+    if (
+        settings.app_env == "test"
+        or _LAST_AUTO_CLOSE_DAY != today_vn
+        or (now_mono - _LAST_AUTO_CLOSE_AT) >= _CLOSE_EXPIRED_TTL_SECONDS
+    ):
+        changed = await close_expired_campaigns(db)  # đợt hết hạn mà vẫn "Đang tuyển" → "Đã đóng" trước khi lọc
+        if changed:
+            invalidate_campaign_cache()
+        _LAST_AUTO_CLOSE_DAY = today_vn
+        _LAST_AUTO_CLOSE_AT = now_mono
+
     conditions = []
     if not _can_see_all(current_user):
         conditions.append(JobDescription.created_by_id == current_user.id)
@@ -534,35 +605,75 @@ async def list_campaigns(
             )
         )
 
-    base = select(JobDescription)
-    if conditions:
-        base = base.where(*conditions)
-
-    total = int(await db.scalar(select(func.count()).select_from(base.subquery())) or 0)
-    rows = (
-        (
-            await db.execute(
-                base.options(joinedload(JobDescription.creator))
-                .order_by(JobDescription.created_at.desc())
-                .offset((page - 1) * size)
-                .limit(size)
-            )
-        )
-        .unique()
-        .scalars()
-        .all()
+    stmt = (
+        select(JobDescription, func.count().over().label("_total_count"))
+        .options(defer(JobDescription.raw_text), joinedload(JobDescription.creator))
+        .where(*conditions)
+        .order_by(JobDescription.created_at.desc())
+        .offset((page - 1) * size)
+        .limit(size)
     )
-    return CampaignListResponse(
+    result_rows = (await db.execute(stmt)).unique().all()
+    if result_rows:
+        total = int(result_rows[0][1] or 0)
+        rows = [r[0] for r in result_rows]
+    else:
+        rows = []
+        if page > 1:
+            base = select(JobDescription.id).where(*conditions)
+            total = int(await db.scalar(select(func.count()).select_from(base.subquery())) or 0)
+        else:
+            total = 0
+
+    out = CampaignListResponse(
         items=[CampaignSummary(**_to_summary_fields(j)) for j in rows],
         total=total,
         page=page,
         size=size,
     )
+    if settings.app_env != "test":
+        if len(_CAMPAIGN_LIST_CACHE) >= 64:
+            _CAMPAIGN_LIST_CACHE.clear()
+        _CAMPAIGN_LIST_CACHE[list_cache_key] = (time.monotonic() + _CAMPAIGN_CACHE_TTL_SECONDS, out)
+    return out
 
 
 @router.get("/{campaign_id}", response_model=CampaignDetail)
-async def get_campaign(campaign_id: uuid.UUID, current_user: CampaignUser, db: DB) -> CampaignDetail:
-    return await _to_detail(db, await _get_campaign(db, campaign_id, current_user))
+async def get_campaign(campaign_id: uuid.UUID, current_user: CampaignUser, db: ReadDB) -> CampaignDetail:
+    settings = get_settings()
+    scope_key = "ALL" if _can_see_all(current_user) else str(current_user.id)
+    cache_key = (scope_key, str(campaign_id))
+    now_mono = time.monotonic()
+    if settings.app_env != "test":
+        cached = _CAMPAIGN_DETAIL_CACHE.get(cache_key)
+        if cached is not None and now_mono < cached[0]:
+            return cached[1]
+
+    count_subq = (
+        select(func.count(Screening.id))
+        .where(Screening.job_id == JobDescription.id)
+        .scalar_subquery()
+    )
+    stmt = (
+        select(JobDescription, count_subq.label("_screening_count"))
+        .options(joinedload(JobDescription.creator))
+        .where(JobDescription.id == campaign_id)
+        .execution_options(populate_existing=True)
+    )
+    row = (await db.execute(stmt)).unique().first()
+    job = row[0] if row else None
+    if not job or (not _can_see_all(current_user) and job.created_by_id != current_user.id):
+        raise CampaignError(404, "CAMPAIGN_NOT_FOUND", "Không tìm thấy đợt tuyển dụng.")
+    if _needs_auto_close(job) and await close_expired_campaigns(db, job.id):
+        job.status = JobStatus.CLOSED
+        invalidate_campaign_cache(job.id)
+    sc_count = int(row[1] or 0) if row else 0
+    detail = await _to_detail(db, job, screening_count=sc_count)
+    if settings.app_env != "test":
+        if len(_CAMPAIGN_DETAIL_CACHE) >= 64:
+            _CAMPAIGN_DETAIL_CACHE.clear()
+        _CAMPAIGN_DETAIL_CACHE[cache_key] = (time.monotonic() + _CAMPAIGN_CACHE_TTL_SECONDS, detail)
+    return detail
 
 
 @router.patch("/{campaign_id}", response_model=CampaignDetail)
@@ -697,6 +808,7 @@ async def update_campaign(
         job.status = JobStatus.CLOSED
 
     await db.commit()
+    invalidate_campaign_cache(job.id)
     return await _to_detail(db, await _get_campaign(db, campaign_id, current_user))
 
 
@@ -721,6 +833,7 @@ async def replace_campaign_jd(
     _set_meta(job, jd_source_type=source_type.value, jd_source_filename=filename)
     await _sync_jd_skills(db, job.id, job.parsed_criteria, skill_ids)
     await db.commit()
+    invalidate_campaign_cache(job.id)
     return await _to_detail(db, await _get_campaign(db, campaign_id, current_user))
 
 
@@ -738,3 +851,7 @@ async def delete_campaign(campaign_id: uuid.UUID, current_user: CampaignUser, db
     await db.execute(delete(JDSkill).where(JDSkill.job_id == job.id))
     await db.execute(delete(JobDescription).where(JobDescription.id == job.id))
     await db.commit()
+    invalidate_campaign_cache(job.id)
+    from src.api.screenings import invalidate_screening_cache
+
+    invalidate_screening_cache(job.id)

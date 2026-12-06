@@ -20,6 +20,7 @@ Mount dưới /api/campaigns và /api/v1/campaigns:
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
@@ -29,12 +30,12 @@ from fastapi import APIRouter, Body, Depends, FastAPI, File, Query, Request, Upl
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import defer, joinedload
 
-from src.api.campaigns import CampaignError, CampaignUser, _ensure_editable, _get_campaign
+from src.api.campaigns import CampaignError, CampaignUser, _can_see_all, _ensure_editable, _get_campaign
 from src.config import get_settings
-from src.db.session import get_db
-from src.models.candidate import Resume, ResumeAttachment
+from src.db.session import get_db, get_read_db
+from src.models.candidate import Resume
 from src.models.extraction_job import CVExtractionBatch, CVExtractionItem
 from src.models.hitl import HITLReview
 from src.models.screening import AIVerdict, Screening
@@ -124,6 +125,8 @@ from src.services.pdf_redactor import (
 )
 from src.services.pii_vault import (
     access_contact,
+    batch_access_contacts,
+    batch_contacts_for_candidates,
     contact_for_candidate,
     private_raw_text,
     resolve_private_storage_key,
@@ -142,7 +145,21 @@ from src.services.storage_service import StorageError, StorageService, build_red
 router = APIRouter(prefix="/campaigns", tags=["Batch CV Screening & Shortlist"])
 candidate_documents_router = APIRouter(tags=["Candidate Document Preview"])
 DB: TypeAlias = Annotated[AsyncSession, Depends(get_db)]
+ReadDB: TypeAlias = Annotated[AsyncSession, Depends(get_read_db)]
 Storage: TypeAlias = Annotated[StorageService, Depends(get_storage_service)]
+
+_SCREENING_CACHE_TTL_SECONDS = 20.0
+_SCREENING_LIST_CACHE: dict[tuple[Any, ...], tuple[float, str, ScreeningListResponse]] = {}
+
+
+def invalidate_screening_cache(job_id: uuid.UUID | str | None = None) -> None:
+    """Xoá cache bảng sàng lọc khi có upload CV, duyệt HITL hoặc chấm điểm xong."""
+    if job_id is None:
+        _SCREENING_LIST_CACHE.clear()
+        return
+    target = str(job_id)
+    for k in [key for key in _SCREENING_LIST_CACHE if key[0] == target]:
+        _SCREENING_LIST_CACHE.pop(k, None)
 
 MAX_BATCH_FILES = MAX_BATCH_ZIP_FILES
 
@@ -1001,6 +1018,7 @@ async def upload_resumes_batch(
 
     await db.flush()
     await db.commit()
+    invalidate_screening_cache(job.id)
     if queued_count > 0:
         wake_screening_worker()
 
@@ -1028,10 +1046,10 @@ async def get_extraction_batch_status(
     target_id: uuid.UUID,
     batch_id: uuid.UUID,
     current_user: CampaignUser,
-    db: DB,
+    db: ReadDB,
 ) -> ExtractionBatchStatusResponse:
     """Polling endpoint trả tiến độ thời gian thực của 1 batch trích xuất CV."""
-    job = await _get_campaign(db, target_id, current_user)
+    job = await _get_campaign(db, target_id, current_user, defer_raw_text=True)
     batch = await db.scalar(
         select(CVExtractionBatch).where(
             CVExtractionBatch.id == batch_id,
@@ -1057,11 +1075,11 @@ async def get_extraction_batch_status(
 async def list_extraction_batches(
     target_id: uuid.UUID,
     current_user: CampaignUser,
-    db: DB,
+    db: ReadDB,
     limit: Annotated[int, Query(ge=1, le=20)] = 5,
 ) -> list[ExtractionBatchStatusResponse]:
     """Lấy danh sách các lô trích xuất gần nhất của đợt tuyển dụng (hỗ trợ khôi phục Progress Widget)."""
-    job = await _get_campaign(db, target_id, current_user)
+    job = await _get_campaign(db, target_id, current_user, defer_raw_text=True)
     batches = list(
         (
             await db.scalars(
@@ -1104,23 +1122,21 @@ HITLQueueField: TypeAlias = Literal["awaiting_checker", "awaiting_maker", "final
 async def _load_campaign_screenings(
     db: AsyncSession,
     job_id: uuid.UUID,
+    *,
+    include_rationale: bool = False,
 ) -> list[Screening]:
     """Tải danh sách Screening cho bảng xếp hạng / KPI / Export.
-    Tối ưu hiệu năng (OPT-01): dùng `defer()` để không tải các cột văn bản CV lớn (`ocr_raw_text`, `anonymized_text`) vào RAM.
+    Tối ưu hiệu năng (OPT-01): dùng `defer()` để không tải các cột văn bản lớn (`ocr_raw_text`, `anonymized_text`, `ai_rationale`) vào RAM.
     """
-    stmt = (
-        select(Screening)
-        .options(
-            joinedload(Screening.candidate),
-            joinedload(Screening.resume)
-            .defer(Resume.ocr_raw_text)
-            .defer(Resume.anonymized_text)
-            .selectinload(Resume.attachment_records)
-            .defer(ResumeAttachment.extracted_text),
-        )
-        .where(Screening.job_id == job_id)
-        .execution_options(populate_existing=True)
+    stmt = select(Screening).options(
+        joinedload(Screening.candidate),
+        joinedload(Screening.resume)
+        .defer(Resume.ocr_raw_text)
+        .defer(Resume.anonymized_text),
     )
+    if not include_rationale:
+        stmt = stmt.options(defer(Screening.ai_rationale))
+    stmt = stmt.where(Screening.job_id == job_id).execution_options(populate_existing=True)
     return list((await db.execute(stmt)).unique().scalars().all())
 
 
@@ -1286,8 +1302,8 @@ async def list_passed_cv_candidates(
     db: DB,
 ) -> PassedCVListResponse:
     """Danh sách ứng viên đã Pass vòng CV (FINAL_SHORTLISTED) xếp theo thứ hạng, kèm trọng tâm chuẩn bị câu hỏi phỏng vấn."""
-    job = await _get_campaign(db, target_id, current_user)
-    all_rows = await _load_campaign_screenings(db, job.id)
+    job = await _get_campaign(db, target_id, current_user, defer_raw_text=True)
+    all_rows = await _load_campaign_screenings(db, job.id, include_rationale=True)
     passed_rows = _filter_and_sort_screenings(
         all_rows,
         hitl_status=HITLStatus.FINAL_SHORTLISTED,
@@ -1297,11 +1313,11 @@ async def list_passed_cv_candidates(
     )
 
     ip, ua = _request_meta(request)
+    passed_with_cand = [s for s in passed_rows if s.candidate is not None]
+    contacts_by_cand = await batch_contacts_for_candidates(db, [s.candidate for s in passed_with_cand if s.candidate is not None])
     items: list[PassedCVCandidateOut] = []
-    for s in passed_rows:
-        if s.candidate is None:
-            continue
-        contact = await contact_for_candidate(db, s.candidate)
+    for s in passed_with_cand:
+        contact = contacts_by_cand.get(s.candidate_id, {})
         await record_pii_access_audit(
             db,
             user=current_user,
@@ -1388,7 +1404,37 @@ async def list_screenings(
     size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> ScreeningListResponse:
     """UC-04 (US-15): Bảng xếp hạng Shortlist chế độ ẩn danh — lọc điểm, trạng thái HITL, cờ cảnh báo & sắp xếp."""
-    job = await _get_campaign(db, target_id, current_user)
+    settings = get_settings()
+    can_view_unlocked = is_checker(current_user) or hitl_status == HITLStatus.FINAL_SHORTLISTED
+    effective_blind = True if not can_view_unlocked else blind_mode
+    list_cache_key = (
+        str(target_id),
+        verdict.value if verdict else "",
+        is_shortlisted,
+        knockout_passed,
+        min_score,
+        max_score,
+        hitl_status.value if hitl_status else "",
+        hitl_queue or "",
+        has_anomalies,
+        flag_type or "",
+        has_pending_override_param,
+        effective_blind,
+        (q or "").strip().lower(),
+        sort_by,
+        sort_order,
+        page,
+        size,
+    )
+    now_mono = time.monotonic()
+    if settings.app_env != "test" and effective_blind:
+        cached = _SCREENING_LIST_CACHE.get(list_cache_key)
+        if cached is not None and now_mono < cached[0]:
+            exp, owner_id_str, cached_resp = cached
+            if _can_see_all(current_user) or owner_id_str == str(current_user.id):
+                return cached_resp
+
+    job = await _get_campaign(db, target_id, current_user, defer_raw_text=True)
     all_rows = await _load_campaign_screenings(db, job.id)
     stats = _compute_kpi_stats(all_rows)
     can_view_unlocked = is_checker(current_user) or hitl_status == HITLStatus.FINAL_SHORTLISTED
@@ -1396,9 +1442,17 @@ async def list_screenings(
 
     search_contacts = {}
     if q and not effective_blind and vault_mode():
-        for item in all_rows:
-            if can_reveal_pii(item, current_user):
-                search_contacts[item.id] = await contact_for_candidate(db, item.candidate)
+        revealable_cands = [
+            item.candidate
+            for item in all_rows
+            if item.candidate is not None and can_reveal_pii(item, current_user)
+        ]
+        by_cand = await batch_contacts_for_candidates(db, revealable_cands)
+        search_contacts = {
+            item.id: by_cand[item.candidate_id]
+            for item in all_rows
+            if item.candidate_id in by_cand and can_reveal_pii(item, current_user)
+        }
 
     filtered = _filter_and_sort_screenings(
         all_rows,
@@ -1425,13 +1479,14 @@ async def list_screenings(
 
     contacts = {}
     if not effective_blind:
-        for row in page_rows:
-            if can_reveal_pii(row, current_user):
-                contacts[row.id], _ = await access_contact(db, row, current_user, "legacy_contact_view", "legacy_list")
-        if contacts:
+        reveal_rows = [row for row in page_rows if can_reveal_pii(row, current_user)]
+        if reveal_rows:
+            contacts = await batch_access_contacts(
+                db, reveal_rows, current_user, "legacy_contact_view", "legacy_list"
+            )
             await db.commit()
 
-    return ScreeningListResponse(
+    out = ScreeningListResponse(
         items=[
             _to_summary(
                 row,
@@ -1446,6 +1501,15 @@ async def list_screenings(
         size=size,
         **stats,
     )
+    if settings.app_env != "test" and effective_blind:
+        if len(_SCREENING_LIST_CACHE) >= 128:
+            _SCREENING_LIST_CACHE.clear()
+        _SCREENING_LIST_CACHE[list_cache_key] = (
+            time.monotonic() + _SCREENING_CACHE_TTL_SECONDS,
+            str(job.created_by_id or ""),
+            out,
+        )
+    return out
 
 
 @router.get("/{target_id}/screenings/export")
@@ -1477,9 +1541,17 @@ async def export_screenings(
     effective_blind = True if not can_view_unlocked else blind_mode
     search_contacts = {}
     if q and not effective_blind and vault_mode():
-        for item in all_rows:
-            if can_reveal_pii(item, current_user):
-                search_contacts[item.id] = await contact_for_candidate(db, item.candidate)
+        revealable_cands = [
+            item.candidate
+            for item in all_rows
+            if item.candidate is not None and can_reveal_pii(item, current_user)
+        ]
+        by_cand = await batch_contacts_for_candidates(db, revealable_cands)
+        search_contacts = {
+            item.id: by_cand[item.candidate_id]
+            for item in all_rows
+            if item.candidate_id in by_cand and can_reveal_pii(item, current_user)
+        }
     filtered = _filter_and_sort_screenings(
         all_rows,
         verdict=verdict,
@@ -1606,6 +1678,7 @@ async def bulk_propose_screenings(
 
     if processed > 0:
         await db.commit()
+        invalidate_screening_cache(job.id)
     return BulkHITLResponse(
         job_id=str(job.id),
         processed_count=processed,
@@ -1686,6 +1759,7 @@ async def bulk_final_decision_screenings(
 
     if processed > 0:
         await db.commit()
+        invalidate_screening_cache(job.id)
     return BulkHITLResponse(
         job_id=str(job.id),
         processed_count=processed,
@@ -1732,6 +1806,7 @@ async def run_auto_shortlist(
         proposed += 1
 
     await db.commit()
+    invalidate_screening_cache(job.id)
     return AutoShortlistResponse(
         job_id=str(job.id),
         shortlisted_count=proposed,
@@ -1750,7 +1825,7 @@ async def get_screening_detail(
     include_pii: Annotated[bool, Query(alias="includePii")] = False,
 ) -> ScreeningDetail:
     """UC-05 (US-16): Chi tiết Side-by-Side XAI, bảng điểm, dẫn chứng CV, cờ bất thường & lịch sử HITL."""
-    job = await _get_campaign(db, target_id, current_user)
+    job = await _get_campaign(db, target_id, current_user, defer_raw_text=True)
     record = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, record.id)
 
@@ -1763,10 +1838,10 @@ async def get_screening_hitl_history(
     target_id: uuid.UUID,
     screening_id: uuid.UUID,
     current_user: CampaignUser,
-    db: DB,
+    db: ReadDB,
 ) -> list[HITLReviewOut]:
     """Lấy lịch sử các thao tác Maker-Checker HITL của một hồ sơ sàng lọc."""
-    job = await _get_campaign(db, target_id, current_user)
+    job = await _get_campaign(db, target_id, current_user, defer_raw_text=True)
     record = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, record.id)
     return [_to_review_out(item) for item in history]
@@ -2167,6 +2242,7 @@ async def propose_screening_review(
         user_agent=ua,
     )
     await db.commit()
+    invalidate_screening_cache(job.id)
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
     return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
@@ -2201,6 +2277,7 @@ async def submit_draft_override(
         user_agent=ua,
     )
     await db.commit()
+    invalidate_screening_cache(job.id)
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
     return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
@@ -2228,6 +2305,7 @@ async def cancel_draft_override(
         user_agent=ua,
     )
     await db.commit()
+    invalidate_screening_cache(job.id)
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
     return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
@@ -2259,6 +2337,7 @@ async def decide_draft_override(
         user_agent=ua,
     )
     await db.commit()
+    invalidate_screening_cache(job.id)
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
     return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
@@ -2290,6 +2369,7 @@ async def submit_final_decision(
         user_agent=ua,
     )
     await db.commit()
+    invalidate_screening_cache(job.id)
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
     return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")
@@ -2343,6 +2423,7 @@ async def toggle_shortlist(
         )
 
     await db.commit()
+    invalidate_screening_cache(job.id)
     refreshed = await _get_screening(db, job.id, screening_id)
     history = await fetch_hitl_history(db, refreshed.id)
     return await _detail_with_access(db, refreshed, current_user, history, "legacy_mutation_response")

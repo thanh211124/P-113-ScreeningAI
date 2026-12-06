@@ -5,7 +5,8 @@ import type { ReactNode } from 'react'
 export const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      staleTime: 30_000,
+      staleTime: 90_000,
+      gcTime: 15 * 60_000,
       refetchOnWindowFocus: false,
       retry: 1,
     },

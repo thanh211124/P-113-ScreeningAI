@@ -1,4 +1,3 @@
-import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import {
   ArrowRight,
@@ -16,12 +15,12 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react'
-import { getCampaigns } from '@/api/campaigns'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { ROUTES } from '@/constants/routes'
 import { useAuth } from '@/hooks/use-auth'
+import { useCampaigns } from '@/hooks/use-campaigns'
 
 const WORKFLOW_STEPS = [
   {
@@ -103,10 +102,7 @@ export default function DashboardPage() {
   const isHRManager = normalizedRole === 'hr_manager'
   const isRecruiter = normalizedRole === 'recruiter'
 
-  const campaignsQuery = useQuery({
-    queryKey: ['campaigns', 'overview-summary'],
-    queryFn: () => getCampaigns({ page: 1, size: 50 }),
-  })
+  const campaignsQuery = useCampaigns({ page: 1, size: 100 })
 
   const items = campaignsQuery.data?.items ?? []
   const totalCampaigns = campaignsQuery.data?.total ?? items.length

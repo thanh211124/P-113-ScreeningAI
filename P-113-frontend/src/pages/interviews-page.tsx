@@ -1,6 +1,8 @@
 import { Link, useBlocker, useSearchParams } from 'react-router'
 import { useCallback, useEffect, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { BriefcaseBusiness, Lock, MessageSquareText } from 'lucide-react'
+import { getInterviewPlan, getManagerPreference } from '@/api/interviews'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -12,10 +14,11 @@ import { isAdmin, isHRManager } from '@/constants/roles'
 import { ROUTES } from '@/constants/routes'
 import { useAuth } from '@/hooks/use-auth'
 import { useCampaigns } from '@/hooks/use-campaigns'
-import { useInterviewCandidates } from '@/hooks/use-interviews'
+import { interviewKeys, useInterviewCandidates } from '@/hooks/use-interviews'
 
 export default function InterviewsPage() {
   const { user } = useAuth()
+  const queryClient = useQueryClient()
   const canAccessInterviews = isHRManager(user?.role) || isAdmin(user?.role)
   const [params, setParams] = useSearchParams()
   const [isDirty, setDirty] = useState(false)
@@ -76,7 +79,7 @@ export default function InterviewsPage() {
     </header>
     {campaigns.isLoading ? <Skeleton className="h-10 w-full" /> : campaigns.isError ? <ErrorState message={getErrorMessage(campaigns.error, 'Không tải được đợt tuyển dụng.')} onRetry={() => void campaigns.refetch()} /> : !campaignId ? <EmptyState icon={<BriefcaseBusiness className="size-6" />} title="Chưa có đợt tuyển dụng" description="Tạo đợt tuyển dụng và hoàn tất HR duyệt trước khi chuẩn bị phỏng vấn." /> : <>
       {candidates.isLoading ? <Skeleton className="h-72 w-full" /> : candidates.isError ? <ErrorState message={getErrorMessage(candidates.error, 'Không tải được danh sách vòng phỏng vấn.')} onRetry={() => void candidates.refetch()} /> : !selected ? <EmptyState icon={<MessageSquareText className="size-6" />} title="Chưa có hồ sơ qua Final Gate" description="Chỉ hồ sơ đã được HR Manager chốt Shortlist mới xuất hiện tại đây." /> : <div className="grid gap-5 lg:grid-cols-[230px_minmax(0,1fr)]">
-        <aside className="space-y-2"><h2 className="mb-3 text-sm font-medium">Ứng viên đã duyệt ({candidates.data?.total})</h2><label className="sr-only" htmlFor="candidate-search">Tìm ứng viên trong trang này</label><input id="candidate-search" className="h-10 w-full rounded-md border bg-background px-3 text-sm" placeholder="Tìm mã ứng viên…" value={search} onChange={(event) => setSearch(event.target.value)} />{candidates.data?.items.filter((candidate) => candidate.maskedCode.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map((candidate) => <Button key={candidate.screeningId} className="h-auto w-full justify-start py-3" variant={candidate.screeningId === selected.screeningId ? 'secondary' : 'outline'} onClick={() => { if (candidate.screeningId !== selected.screeningId) navigate({ campaignId, screeningId: candidate.screeningId, page: String(page) }) }}><div className="text-left"><p>{candidate.maskedCode}</p><p className="mt-1 text-xs text-muted-foreground">Hạng {candidate.rank ?? '—'} · {candidate.activeVersion > 0 ? 'Đã có kế hoạch' : 'Chưa có kế hoạch'}</p></div></Button>)}</aside>
+        <aside className="space-y-2"><h2 className="mb-3 text-sm font-medium">Ứng viên đã duyệt ({candidates.data?.total})</h2><label className="sr-only" htmlFor="candidate-search">Tìm ứng viên trong trang này</label><input id="candidate-search" className="h-10 w-full rounded-md border bg-background px-3 text-sm" placeholder="Tìm mã ứng viên…" value={search} onChange={(event) => setSearch(event.target.value)} />{candidates.data?.items.filter((candidate) => candidate.maskedCode.toLocaleLowerCase().includes(search.toLocaleLowerCase())).map((candidate) => <Button key={candidate.screeningId} className="h-auto w-full justify-start py-3" variant={candidate.screeningId === selected.screeningId ? 'secondary' : 'outline'} onMouseEnter={() => { void queryClient.prefetchQuery({ queryKey: interviewKeys.plan(campaignId, candidate.screeningId), queryFn: () => getInterviewPlan(campaignId, candidate.screeningId) }); void queryClient.prefetchQuery({ queryKey: interviewKeys.preference(campaignId, candidate.screeningId), queryFn: () => getManagerPreference(campaignId, candidate.screeningId) }) }} onClick={() => { if (candidate.screeningId !== selected.screeningId) navigate({ campaignId, screeningId: candidate.screeningId, page: String(page) }) }}><div className="text-left"><p>{candidate.maskedCode}</p><p className="mt-1 text-xs text-muted-foreground">Hạng {candidate.rank ?? '—'} · {candidate.activeVersion > 0 ? 'Đã có kế hoạch' : 'Chưa có kế hoạch'}</p></div></Button>)}</aside>
         <InterviewWorkspace key={`${campaignId}:${selected.screeningId}`} campaignId={campaignId} screeningId={selected.screeningId} maskedCode={selected.maskedCode} isDirty={isDirty} onDirtyChange={onDirtyChange} />
       </div>}
       {(candidates.data?.total ?? 0) > 100 && <div className="flex items-center gap-3"><Button variant="outline" disabled={page <= 1} onClick={() => navigate({ campaignId, page: String(page - 1) })}>Trang trước</Button><span className="text-sm">Trang {page}</span><Button variant="outline" disabled={page * 100 >= (candidates.data?.total ?? 0)} onClick={() => navigate({ campaignId, page: String(page + 1) })}>Trang sau</Button></div>}

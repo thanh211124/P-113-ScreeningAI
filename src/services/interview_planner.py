@@ -13,9 +13,20 @@ from src.config import get_settings
 from src.interview_config import get_interview_settings
 from src.schemas.interview import PlanContent
 from src.services.interview_context import normalize
+from src.services.llm import borrow_openai_client
 
 logger = logging.getLogger(__name__)
 MAX_GENERATED_QUESTION_WORDS = 35
+_ORIGIN_ASYNC_OPENAI = AsyncOpenAI
+_PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "interview_planner.md"
+_CACHED_INTERVIEW_PROMPT: str | None = None
+
+
+def _get_interview_prompt() -> str:
+    global _CACHED_INTERVIEW_PROMPT
+    if _CACHED_INTERVIEW_PROMPT is None:
+        _CACHED_INTERVIEW_PROMPT = _PROMPT_PATH.read_text(encoding="utf-8")
+    return _CACHED_INTERVIEW_PROMPT
 
 
 def _question_length_issues(content: PlanContent) -> list[str]:
@@ -114,26 +125,32 @@ async def generate_interview_plan(context: dict) -> PlanContent:
     if not api_key or api_key.startswith("your-"):
         raise RuntimeError("INTERVIEW_LLM_NOT_CONFIGURED")
 
-    prompt = (Path(__file__).resolve().parents[2] / "prompts" / "interview_planner.md").read_text(encoding="utf-8")
-    system_content = prompt + "\nSchema JSON:\n" + json.dumps(PlanContent.model_json_schema())
-    user_content = json.dumps(context, ensure_ascii=False)
-
-    kwargs = {"api_key": api_key, "timeout": interview_settings.llm_timeout_seconds, "max_retries": 0}
-    if base_url:
-        kwargs["base_url"] = base_url
+    prompt = _get_interview_prompt()
+    system_content = prompt + "\nSchema JSON:\n" + json.dumps(
+        PlanContent.model_json_schema(), ensure_ascii=False, separators=(",", ":")
+    )
+    user_content = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
 
     base_messages = [
         {"role": "system", "content": system_content},
         {"role": "user", "content": user_content},
     ]
 
-    async with AsyncOpenAI(**kwargs) as client:
+    async with borrow_openai_client(
+        AsyncOpenAI,
+        _ORIGIN_ASYNC_OPENAI,
+        api_key=api_key,
+        base_url=base_url or None,
+        timeout=interview_settings.llm_timeout_seconds,
+        max_retries=0,
+    ) as client:
 
         async def _create_valid_plan(messages: list[dict[str, str]]) -> tuple[PlanContent, str]:
             for attempt in range(2):
                 result = await client.chat.completions.create(
                     model=model,
                     temperature=0,
+                    max_tokens=3500,
                     messages=messages,
                     response_format={"type": "json_object"},
                 )

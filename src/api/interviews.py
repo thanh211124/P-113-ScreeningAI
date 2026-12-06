@@ -9,9 +9,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import defer, joinedload
 
-from src.db.session import get_db
+from src.db.session import get_db, get_read_db
 from src.interview_config import get_interview_settings
 from src.models.base import utc_now
 from src.models.interview_workflow import (
@@ -39,7 +39,7 @@ from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_v
 from src.services.interview_context import context_hash, validate_grounding
 from src.services.interview_errors import InterviewError
 from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
-from src.services.interview_jobs import on_final_decision
+from src.services.interview_jobs import on_final_decision, wake_interview_worker
 from src.services.interview_repository import (
     activate_revision,
     add_revision,
@@ -53,6 +53,7 @@ from src.services.pii_vault import access_contact, audit_event
 
 router = APIRouter(tags=["Interview Round 2"])
 DB = Annotated[AsyncSession, Depends(get_db)]
+ReadDB = Annotated[AsyncSession, Depends(get_read_db)]
 CurrentUser = Annotated[User, Depends(get_current_user)]
 BASE = "/campaigns/{campaign_id}/screenings/{screening_id}"
 
@@ -64,7 +65,7 @@ def require_enabled():
 
 async def scoped(db, campaign_id, screening_id, user, mutation=False):
     require_enabled()
-    screening, campaign = await load_screening(db, screening_id, lock=True)
+    screening, campaign = await load_screening(db, screening_id, lock=mutation)
     check_access(screening, campaign, user, campaign_id, mutation=mutation)
     return screening, campaign
 
@@ -97,19 +98,40 @@ async def envelope(db, screening, campaign):
 
 
 @router.get("/campaigns/{campaign_id}/interviews")
-async def list_interviews(campaign_id: uuid.UUID, user: CurrentUser, db: DB,
+async def list_interviews(campaign_id: uuid.UUID, user: CurrentUser, db: ReadDB,
                           page: Annotated[int, Query(ge=1)] = 1, size: Annotated[int, Query(ge=1, le=100)] = 20):
     require_enabled()
     if user_role_str(user) not in ("hr_manager", "admin"):
         raise InterviewError(403, "CHECKER_ROLE_REQUIRED", "Chỉ HR Manager hoặc Admin mới có quyền truy cập vòng phỏng vấn.")
-    campaign = await db.get(JobDescription, campaign_id)
+    campaign = await db.scalar(
+        select(JobDescription)
+        .options(defer(JobDescription.raw_text))
+        .where(JobDescription.id == campaign_id)
+    )
     if campaign is None:
         raise InterviewError(404, "CAMPAIGN_NOT_FOUND", "Không tìm thấy đợt tuyển dụng.")
-    rows = (await db.scalars(select(Screening).where(Screening.job_id == campaign_id).options(joinedload(Screening.candidate)).order_by(Screening.rank_position.nullslast(), Screening.id))).all()
+    rows = (
+        await db.scalars(
+            select(Screening)
+            .where(Screening.job_id == campaign_id)
+            .options(
+                joinedload(Screening.candidate),
+                defer(Screening.ai_rationale),
+                defer(Screening.score_breakdown),
+            )
+            .order_by(Screening.rank_position.nullslast(), Screening.id)
+        )
+    ).all()
     rows = [s for s in rows if derive_hitl_status(s) == HITLStatus.FINAL_SHORTLISTED]
+    page_rows = rows[(page - 1) * size:page * size]
+    state_map: dict[uuid.UUID, InterviewPlanState] = {}
+    if page_rows:
+        s_ids = [s.id for s in page_rows]
+        states = (await db.scalars(select(InterviewPlanState).where(InterviewPlanState.screening_id.in_(s_ids)))).all()
+        state_map = {st.screening_id: st for st in states}
     items = []
-    for s in rows[(page - 1) * size:page * size]:
-        state = await db.get(InterviewPlanState, s.id)
+    for s in page_rows:
+        state = state_map.get(s.id)
         items.append({"screeningId": str(s.id), "maskedCode": s.candidate.masked_code, "rank": s.rank_position,
                       "activeVersion": state.edit_version if state else 0})
     return {"items": items, "total": len(rows), "page": page, "size": size}
@@ -128,13 +150,13 @@ async def reveal_pii(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload: R
 
 
 @router.get(BASE + "/interview/plan")
-async def get_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: DB):
+async def get_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: ReadDB):
     screening, campaign = await scoped(db, campaign_id, screening_id, user)
     return await envelope(db, screening, campaign)
 
 
 @router.get(BASE + "/interview/preferences")
-async def get_manager_preference(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: DB):
+async def get_manager_preference(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: ReadDB):
     screening, campaign = await scoped(db, campaign_id, screening_id, user)
     return {**preference_out(await get_preference(db, screening.reviewed_by_id, campaign.department), campaign.department),
             "canEdit": screening.reviewed_by_id == user.id}
@@ -193,6 +215,7 @@ async def request_generation(campaign_id: uuid.UUID, screening_id: uuid.UUID, pa
                                           approval_version=get_hitl_version(screening), mode="regenerate", state="pending",
                                           requested_version=state.edit_version, request_fingerprint=fingerprint, created_by_id=user.id))
     await db.commit()
+    wake_interview_worker()
     response.status_code = 202
     return await envelope(db, screening, campaign)
 
@@ -262,7 +285,7 @@ async def save_compensation(campaign_id: uuid.UUID, screening_id: uuid.UUID, pay
 
 
 @router.get(BASE + "/interview/compensation/calculations")
-async def saved_compensations(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: DB):
+async def saved_compensations(campaign_id: uuid.UUID, screening_id: uuid.UUID, user: CurrentUser, db: ReadDB):
     screening, _ = await scoped(db, campaign_id, screening_id, user)
     rows = (await db.scalars(select(InterviewCompensationSnapshot).where(
         InterviewCompensationSnapshot.screening_id == screening.id,
