@@ -74,6 +74,8 @@ class ScreeningGraphState(TypedDict, total=False):
     det_matched_p: list[str]
     preloaded_rag_matches: list[StandardJDMatch] | None
     max_repairs: int
+    batch_context: str | None
+    batch_context_mode: str
 
     # Stage 1 outputs
     knockout_passed: bool
@@ -224,6 +226,53 @@ def build_screening_graph(
             + "; ".join(knockout_reasons)
             + "."
         )
+        batch_context = (state.get("batch_context") or "").strip() or None
+        batch_context_mode = state.get("batch_context_mode") or "prefer"
+        sc_score_breakdown: dict[str, Any] = {
+            "evaluation_engine": "stage1_short_circuit",
+            "orchestrator": "langgraph_screening_agent_v1",
+            "skill_score": 0.0,
+            "experience_score": 0.0,
+            "education_score": 0.0,
+            "domain_score": 0.0,
+            "overall_score": 0.0,
+            "deterministic_score": 0.0,
+            "semantic_score": 0.0,
+            "scoring_mode": state["mode"].value,
+            "weights_used": state["weights"],
+            "matched_mandatory_skills": state["det_matched_m"],
+            "missing_mandatory_skills": state["det_missing_m"],
+            "matched_preferred_skills": state["det_matched_p"],
+            "evidence_quotes": [],
+            "rag_references": [],
+            "agent_trace": trace,
+        }
+        sc_flags: dict[str, Any] = {
+            "knockout_passed": False,
+            "knockout_reasons": knockout_reasons,
+            "date_overlap_detected": cv_data.date_overlap_detected,
+            "date_overlap_months": cv_data.date_overlap_months,
+            "employment_gap_detected": cv_data.employment_gap_detected,
+            "max_employment_gap_years": cv_data.max_employment_gap_years,
+            "salary_expectation_exceeded": bool(state.get("salary_exceeded", False)),
+            "missing_mandatory_skills": state["det_missing_m"],
+            "anomalies": list(cv_data.anomalies),
+            "prompt_injection_suspected": bool(state.get("injection_signals")),
+            "injection_signals": list(state.get("injection_signals") or []),
+        }
+        if batch_context:
+            sc_score_breakdown["batch_context"] = batch_context
+            sc_score_breakdown["batch_context_mode"] = batch_context_mode
+            sc_score_breakdown["batch_context_status"] = "skipped"
+            sc_score_breakdown["batch_context_match"] = None
+            sc_score_breakdown["batch_context_note"] = (
+                "Bỏ qua kiểm tra điều kiện batch do hồ sơ đã không đạt Vòng 1 (Hard Knockout Gate)."
+            )
+            sc_flags["batch_context_applied"] = True
+            sc_flags["batch_context_mode"] = batch_context_mode
+            sc_flags["batch_context_status"] = "skipped"
+            sc_flags["batch_context_passed"] = True
+
         result = EvaluationResult(
             knockout_passed=False,
             knockout_reasons=knockout_reasons,
@@ -239,38 +288,8 @@ def build_screening_graph(
             is_rejected=True,
             confidence_score=1.0,
             ai_rationale=rationale,
-            score_breakdown={
-                "evaluation_engine": "stage1_short_circuit",
-                "orchestrator": "langgraph_screening_agent_v1",
-                "skill_score": 0.0,
-                "experience_score": 0.0,
-                "education_score": 0.0,
-                "domain_score": 0.0,
-                "overall_score": 0.0,
-                "deterministic_score": 0.0,
-                "semantic_score": 0.0,
-                "scoring_mode": state["mode"].value,
-                "weights_used": state["weights"],
-                "matched_mandatory_skills": state["det_matched_m"],
-                "missing_mandatory_skills": state["det_missing_m"],
-                "matched_preferred_skills": state["det_matched_p"],
-                "evidence_quotes": [],
-                "rag_references": [],
-                "agent_trace": trace,
-            },
-            flags={
-                "knockout_passed": False,
-                "knockout_reasons": knockout_reasons,
-                "date_overlap_detected": cv_data.date_overlap_detected,
-                "date_overlap_months": cv_data.date_overlap_months,
-                "employment_gap_detected": cv_data.employment_gap_detected,
-                "max_employment_gap_years": cv_data.max_employment_gap_years,
-                "salary_expectation_exceeded": bool(state.get("salary_exceeded", False)),
-                "missing_mandatory_skills": state["det_missing_m"],
-                "anomalies": list(cv_data.anomalies),
-                "prompt_injection_suspected": bool(state.get("injection_signals")),
-                "injection_signals": list(state.get("injection_signals") or []),
-            },
+            score_breakdown=sc_score_breakdown,
+            flags=sc_flags,
             token_usage=dict(zero_tokens),
         )
         return {"agent_trace": trace, "result": result}
@@ -365,6 +384,8 @@ def build_screening_graph(
                     mandatory_skills,
                     preferred_skills,
                     rag_context=rag_context,
+                    batch_context=state.get("batch_context"),
+                    batch_context_mode=state.get("batch_context_mode") or "prefer",
                 )
             detail = (
                 f"LLM chấm 4 chiều (Skill={llm_out.skill_score:.1f}, Exp={llm_out.experience_score:.1f}, "
@@ -583,6 +604,50 @@ def build_screening_graph(
             started_at=t0,
         )
 
+        batch_context = (state.get("batch_context") or "").strip() or None
+        batch_context_mode = state.get("batch_context_mode") or "prefer"
+        anomalies = list(cv_data.anomalies)
+        batch_context_status: str | None = None
+        batch_context_match: bool | None = None
+        batch_context_note: str | None = None
+        batch_context_passed = True
+
+        if batch_context:
+            if evaluation_engine != "hybrid_llm":
+                batch_context_status = "unverified"
+                batch_context_match = None
+                batch_context_passed = True
+                batch_context_note = (
+                    "Không thể tự động kiểm tra điều kiện lọc của batch do LLM tạm gián đoạn — đề nghị HR xem thủ công."
+                )
+                anomalies.append(batch_context_note)
+            elif getattr(llm_out, "batch_context_match", None) is True:
+                batch_context_status = "matched"
+                batch_context_match = True
+                batch_context_passed = True
+                batch_context_note = (
+                    str(getattr(llm_out, "batch_context_note", "") or "").strip()
+                    or "Hồ sơ đáp ứng điều kiện lọc bổ sung của đợt tải lên."
+                )
+            elif getattr(llm_out, "batch_context_match", None) is False:
+                batch_context_status = "unmatched"
+                batch_context_match = False
+                batch_context_note = (
+                    str(getattr(llm_out, "batch_context_note", "") or "").strip()
+                    or "Hồ sơ chưa đáp ứng điều kiện lọc bổ sung của đợt tải lên."
+                )
+                if batch_context_mode == "strict":
+                    batch_context_passed = False
+                    anomalies.append(f"Chưa đạt điều kiện lọc bắt buộc của batch: {batch_context_note}")
+            else:
+                batch_context_status = "unverified"
+                batch_context_match = None
+                batch_context_passed = True
+                batch_context_note = (
+                    str(getattr(llm_out, "batch_context_note", "") or "").strip()
+                    or "CV chưa nêu rõ thông tin để xác nhận điều kiện lọc của batch — đề nghị HR kiểm tra."
+                )
+
         score_breakdown: dict[str, Any] = {
             "evaluation_engine": evaluation_engine,
             "orchestrator": "langgraph_screening_agent_v1",
@@ -607,6 +672,12 @@ def build_screening_graph(
             "rag_references": rag_references,
             "agent_trace": trace,
         }
+        if batch_context:
+            score_breakdown["batch_context"] = batch_context
+            score_breakdown["batch_context_mode"] = batch_context_mode
+            score_breakdown["batch_context_status"] = batch_context_status
+            score_breakdown["batch_context_match"] = batch_context_match
+            score_breakdown["batch_context_note"] = batch_context_note
 
         flags: dict[str, Any] = {
             "knockout_passed": True,
@@ -617,10 +688,15 @@ def build_screening_graph(
             "max_employment_gap_years": cv_data.max_employment_gap_years,
             "salary_expectation_exceeded": False,
             "missing_mandatory_skills": list(llm_out.missing_mandatory_skills),
-            "anomalies": list(cv_data.anomalies),
+            "anomalies": anomalies,
             "prompt_injection_suspected": bool(injection_signals),
             "injection_signals": injection_signals,
         }
+        if batch_context:
+            flags["batch_context_applied"] = True
+            flags["batch_context_mode"] = batch_context_mode
+            flags["batch_context_status"] = batch_context_status
+            flags["batch_context_passed"] = batch_context_passed
 
         result = EvaluationResult(
             knockout_passed=True,
@@ -681,6 +757,8 @@ async def run_screening_graph(
     evidence_repairer: EvidenceRepairFn | None = None,
     rag_retriever: RAGRetrieverFn | None = None,
     preloaded_rag_matches: list[StandardJDMatch] | None = None,
+    batch_context: str | None = None,
+    batch_context_mode: str = "prefer",
 ):
     """Entrypoint thực thi LangGraph Screening Agent và trả về `EvaluationResult`."""
     from src.services.screening_service import (
@@ -730,6 +808,8 @@ async def run_screening_graph(
             "det_matched_p": det_matched_p,
             "preloaded_rag_matches": preloaded_rag_matches,
             "max_repairs": default_max_repairs,
+            "batch_context": batch_context,
+            "batch_context_mode": batch_context_mode,
             "repair_attempts": 0,
             "agent_trace": [],
         }

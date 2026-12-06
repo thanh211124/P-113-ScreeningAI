@@ -3,7 +3,6 @@ import {
   AlertTriangle,
   Award,
   CheckCircle2,
-  Cpu,
   Download,
   ExternalLink,
   FileText,
@@ -30,14 +29,12 @@ import ErrorState from '@/components/error-state'
 import CertificateCheckPanel from '@/features/screenings/components/certificate-check-panel'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
 import {
-  AgentRagAuditCard,
   analyzeEvidenceQuote,
   buildEvidenceExplanation,
   parseStructuredRationale,
 } from '@/features/screenings/components/xai-analysis-pane'
 import {
   CERT_CHECK_STATUS_META,
-  ENGINE_LABELS,
   STAGE_LABELS,
   formatBarColor,
   formatScoreColor,
@@ -158,15 +155,8 @@ export default function ScreeningDetailDialog({
                     </Badge>
                   )}
                 </div>
-                <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
-                  <span className="truncate">{detail.originalFilename}</span>
-                  <span>·</span>
-                  <span>{STAGE_LABELS[detail.stage]}</span>
-                  <span>·</span>
-                  <span className="inline-flex items-center gap-1">
-                    <Cpu className="size-3" />
-                    {ENGINE_LABELS[detail.scoreBreakdown.evaluationEngine] ?? detail.scoreBreakdown.evaluationEngine}
-                  </span>
+                <DialogDescription className="text-xs">
+                  {STAGE_LABELS[detail.stage]}
                 </DialogDescription>
               </div>
               <div className="text-right">
@@ -255,11 +245,8 @@ export default function ScreeningDetailDialog({
                 <div className="space-y-3 rounded-lg border p-4">
                   <div className="flex items-center justify-between">
                     <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-                      <Award className="size-4 text-primary" /> Bảng điểm 4 trụ cột
+                      <Award className="size-4 text-primary" /> Bảng điểm đánh giá theo JD
                     </h3>
-                    <span className="text-[11px] text-muted-foreground">
-                      Code: {detail.deterministicScore.toFixed(1)} · AI Semantic: {detail.semanticScore.toFixed(1)}
-                    </span>
                   </div>
                   <div className="space-y-3">
                     <ScoreBar
@@ -441,9 +428,6 @@ export default function ScreeningDetailDialog({
                     </div>
                   </div>
                 )}
-
-                {/* RAG Standard JD References & LangGraph Agent Trace */}
-                <AgentRagAuditCard scoreBreakdown={detail.scoreBreakdown} />
 
                 {/* Candidate PII (Unlocked when shortlisted) */}
                 {detail.candidatePii && (

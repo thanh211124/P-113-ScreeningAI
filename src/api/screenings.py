@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal, TypeAlias
 
-from fastapi import APIRouter, Body, Depends, FastAPI, File, Query, Request, UploadFile, status
+from fastapi import APIRouter, Body, Depends, FastAPI, File, Form, Query, Request, UploadFile, status
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -81,6 +81,7 @@ from src.schemas.screening import (
     WorkIntervalOut,
     safe_dict,
 )
+from src.services.batch_context_service import BatchContextValidationError, validate_batch_context
 from src.services.certificate_verifier import collect_certificate_links
 from src.services.cv_parser import (
     MAX_BATCH_ZIP_FILES,
@@ -473,6 +474,9 @@ def _to_summary(
         email_draft_id=email_summary[1] if email_summary else None,
         interview_start_utc=email_summary[2] if email_summary else None,
         interview_tz=email_summary[3] if email_summary else None,
+        batch_context_status=bd.get("batch_context_status") or flags.get("batch_context_status"),
+        batch_context_mode=bd.get("batch_context_mode") or flags.get("batch_context_mode"),
+        batch_context_note=str(bd["batch_context_note"]) if bd.get("batch_context_note") else None,
         created_at=s.created_at,
         updated_at=s.updated_at,
     )
@@ -559,6 +563,11 @@ def _to_detail(
         agent_trace=raw_agent_trace,
         score_overridden=is_score_overridden(s),
         original_ai_scores=_to_pillar_scores(bd.get("original_ai_scores")),
+        batch_context=str(bd["batch_context"]) if bd.get("batch_context") else None,
+        batch_context_mode=bd.get("batch_context_mode"),
+        batch_context_status=bd.get("batch_context_status"),
+        batch_context_match=bd.get("batch_context_match") if isinstance(bd.get("batch_context_match"), bool) else None,
+        batch_context_note=str(bd["batch_context_note"]) if bd.get("batch_context_note") else None,
     )
 
     flags_out = ScreeningFlagsOut(
@@ -573,6 +582,10 @@ def _to_detail(
         anomalies=[str(x) for x in (fl.get("anomalies") or [])],
         certificate_issue=bool(fl.get("certificate_issue", False)),
         certificate_requirements=_to_certificate_requirements(fl.get("certificate_requirements")),
+        batch_context_applied=bool(fl.get("batch_context_applied", False)),
+        batch_context_mode=fl.get("batch_context_mode"),
+        batch_context_status=fl.get("batch_context_status"),
+        batch_context_passed=bool(fl.get("batch_context_passed", True)),
     )
 
     pii_out: CandidatePIIOut | None = None
@@ -755,6 +768,8 @@ def _serialize_extraction_batch(
         failed_count=failed_count,
         auto_shortlisted_count=batch.auto_shortlisted_count,
         progress_percent=progress_pct,
+        batch_context=batch.batch_context,
+        batch_context_mode="strict" if batch.batch_context_mode == "strict" else "prefer",
         items=[_serialize_extraction_item(it) for it in items],
         created_at=batch.created_at,
         updated_at=batch.updated_at,
@@ -770,10 +785,17 @@ async def upload_resumes_batch(
     files: Annotated[list[UploadFile], File(description="Mảng file CV (PDF/DOCX/TXT) hoặc file nén .zip")],
     auto_shortlist: Annotated[bool, Query(alias="autoShortlist")] = True,
     min_shortlist_score: Annotated[float, Query(alias="minShortlistScore", ge=0.0, le=100.0)] = STRONG_MATCH_THRESHOLD,
+    batch_context: Annotated[str | None, Form(alias="batchContext")] = None,
+    batch_context_mode: Annotated[str, Form(alias="batchContextMode")] = "prefer",
 ) -> BatchUploadResponse:
     """Tiếp nhận batch CV, tải file thô lên Object Storage và đưa vào hàng đợi Background Worker (trả 202 ngay lập tức)."""
     job = await _get_campaign(db, target_id, current_user)
     _ensure_editable(job)
+
+    try:
+        validated_context, validated_mode = validate_batch_context(batch_context, batch_context_mode)
+    except BatchContextValidationError as exc:
+        raise CampaignError(422, exc.code, exc.message) from exc
 
     if not files:
         raise CampaignError(422, "CV_FILES_REQUIRED", "Vui lòng chọn ít nhất 1 file CV (PDF/DOCX/TXT) hoặc file .zip.")
@@ -946,6 +968,8 @@ async def upload_resumes_batch(
         status=initial_batch_status,
         auto_shortlist=auto_shortlist,
         min_shortlist_score=min_shortlist_score,
+        batch_context=validated_context,
+        batch_context_mode=validated_mode,
         total_files=total_files,
         processed_count=0,
         duplicate_count=duplicate_count,
@@ -1037,6 +1061,8 @@ async def upload_resumes_batch(
         failed_count=failed_count,
         auto_shortlisted_count=0,
         progress_percent=progress_pct,
+        batch_context=batch.batch_context,
+        batch_context_mode=validated_mode,
         results=[_serialize_extraction_item(it) for it in created_items],
     )
 
@@ -1153,6 +1179,7 @@ def _filter_and_sort_screenings(
     has_anomalies: bool | None = None,
     flag_type: FlagFilterField | None = None,
     has_pending_override_filter: bool | None = None,
+    batch_context_status: Literal["matched", "unmatched", "unverified"] | None = None,
     q: str | None = None,
     blind_mode: bool = True,
     search_contacts: dict | None = None,
@@ -1199,6 +1226,12 @@ def _filter_and_sort_screenings(
                 continue
         if has_pending_override_filter is not None and has_pending_override(s) != has_pending_override_filter:
             continue
+        if batch_context_status is not None:
+            bd_item = safe_dict(s.score_breakdown)
+            fl_item = safe_dict(s.flags)
+            item_bc_status = bd_item.get("batch_context_status") or fl_item.get("batch_context_status")
+            if item_bc_status != batch_context_status:
+                continue
         if needle:
             code = (s.candidate.masked_code if s.candidate else "").lower()
             # Khi Blind Mode bật, chỉ tìm trên maskedCode để không thể dò họ tên thật qua tên file gốc
@@ -1396,6 +1429,10 @@ async def list_screenings(
     has_anomalies: Annotated[bool | None, Query(alias="hasAnomalies")] = None,
     flag_type: Annotated[FlagFilterField | None, Query(alias="flagType")] = None,
     has_pending_override_param: Annotated[bool | None, Query(alias="hasPendingOverride")] = None,
+    batch_context_status: Annotated[
+        Literal["matched", "unmatched", "unverified"] | None,
+        Query(alias="batchContextStatus"),
+    ] = None,
     blind_mode: Annotated[bool, Query(alias="blindMode")] = True,
     q: Annotated[str | None, Query(max_length=100)] = None,
     sort_by: Annotated[SortByField, Query(alias="sortBy")] = "rank",
@@ -1419,6 +1456,7 @@ async def list_screenings(
         has_anomalies,
         flag_type or "",
         has_pending_override_param,
+        batch_context_status or "",
         effective_blind,
         (q or "").strip().lower(),
         sort_by,
@@ -1466,6 +1504,7 @@ async def list_screenings(
         has_anomalies=has_anomalies,
         flag_type=flag_type,
         has_pending_override_filter=has_pending_override_param,
+        batch_context_status=batch_context_status,
         q=q,
         blind_mode=effective_blind,
         search_contacts=search_contacts,
@@ -1530,6 +1569,10 @@ async def export_screenings(
     has_anomalies: Annotated[bool | None, Query(alias="hasAnomalies")] = None,
     flag_type: Annotated[FlagFilterField | None, Query(alias="flagType")] = None,
     has_pending_override_param: Annotated[bool | None, Query(alias="hasPendingOverride")] = None,
+    batch_context_status: Annotated[
+        Literal["matched", "unmatched", "unverified"] | None,
+        Query(alias="batchContextStatus"),
+    ] = None,
     q: Annotated[str | None, Query(max_length=100)] = None,
     sort_by: Annotated[SortByField, Query(alias="sortBy")] = "rank",
     sort_order: Annotated[Literal["asc", "desc"], Query(alias="sortOrder")] = "asc",
@@ -1564,6 +1607,7 @@ async def export_screenings(
         has_anomalies=has_anomalies,
         flag_type=flag_type,
         has_pending_override_filter=has_pending_override_param,
+        batch_context_status=batch_context_status,
         q=q,
         blind_mode=effective_blind,
         search_contacts=search_contacts,
@@ -1790,6 +1834,8 @@ async def run_auto_shortlist(
         if derive_hitl_status(record) not in (HITLStatus.PENDING_REVIEW, HITLStatus.RETURNED_TO_PENDING):
             continue
         if not record.knockout_passed or record.is_rejected:
+            continue
+        if not bool((record.flags or {}).get("batch_context_passed", True)):
             continue
         if float(record.overall_score) < req.min_score:
             continue

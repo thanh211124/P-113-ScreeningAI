@@ -3,6 +3,7 @@ import { api } from '@/api/client'
 import type {
   AutoShortlistInput,
   AutoShortlistResponse,
+  BatchContextMode,
   BatchUploadResponse,
   BulkFinalDecisionInput,
   BulkHITLResponse,
@@ -27,6 +28,8 @@ const MULTIPART = { headers: { 'Content-Type': 'multipart/form-data' } }
 export interface BatchUploadOptions {
   autoShortlist?: boolean
   minShortlistScore?: number
+  batchContext?: string
+  batchContextMode?: BatchContextMode
   onUploadProgress?: (percent: number) => void
 }
 
@@ -39,6 +42,11 @@ export async function uploadResumesBatch(
   const form = new FormData()
   for (const file of files) {
     form.append('files', file)
+  }
+  const trimmedContext = options.batchContext?.trim()
+  if (trimmedContext) {
+    form.append('batchContext', trimmedContext)
+    form.append('batchContextMode', options.batchContextMode ?? 'prefer')
   }
   const params: Record<string, unknown> = {}
   if (options.autoShortlist !== undefined) params.autoShortlist = options.autoShortlist

@@ -143,8 +143,6 @@ export default function CvDocumentPane({
   campaignId,
   detail,
   open,
-  blindMode = true,
-  canCheck = false,
   canViewOriginal = false,
   activeTab,
   onTabChange,
@@ -253,19 +251,19 @@ export default function CvDocumentPane({
               <Badge
                 variant="outline"
                 className="h-7 gap-1.5 border-amber-200 bg-amber-50/80 px-2.5 text-[11px] font-medium text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
-                title="Contact details unlock upon Shortlist Approval."
+                title="Thông tin liên hệ được ẩn danh cho tới khi duyệt Shortlist."
               >
                 <Lock className="size-3 shrink-0" />
-                <span>Masked Mode (PII Redacted)</span>
+                <span>Ẩn danh</span>
               </Badge>
             ) : (
               <Badge
                 variant="outline"
                 className="h-7 gap-1.5 border-emerald-200 bg-emerald-50/80 px-2.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
-                title="Shortlist approved — full original CV with PII unlocked."
+                title="Đã duyệt Shortlist — hiển thị đầy đủ CV gốc."
               >
                 <ShieldCheck className="size-3 shrink-0" />
-                <span>Verified (Full PII Unmasked)</span>
+                <span>Đã mở PII</span>
               </Badge>
             )}
 
@@ -324,29 +322,6 @@ export default function CvDocumentPane({
           value="original"
           className="mt-0 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden p-3 data-[state=inactive]:hidden"
         >
-          {blindMode && !detail.candidatePii && (
-            <div className="flex shrink-0 items-center justify-between gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-[11px] text-muted-foreground">
-              <span className="flex items-center gap-1.5">
-                {canCheck ? (
-                  <ShieldCheck className="size-3.5 shrink-0 text-primary" />
-                ) : (
-                  <Lock className="size-3.5 shrink-0 text-amber-600" />
-                )}
-                Đối chiếu CV gốc XAI (Tên file đã mã hoá ẩn danh & ghi nhận Audit Log) — bấm trích dẫn bên phải để
-                highlight.
-              </span>
-              <Button
-                type="button"
-                variant="link"
-                size="sm"
-                className="h-auto p-0 text-[11px]"
-                onClick={() => onTabChange('anonymized')}
-              >
-                Chuyển sang ẩn danh & Highlight
-              </Button>
-            </div>
-          )}
-
           <CertificateCheckPanel campaignId={campaignId} detail={detail} />
           {detail.attachments.length > 0 && (
             <div className="flex shrink-0 flex-wrap items-center gap-1.5 rounded-md border bg-muted/30 p-2">

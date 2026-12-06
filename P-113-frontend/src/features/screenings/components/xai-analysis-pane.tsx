@@ -1,11 +1,9 @@
 import {
   AlertTriangle,
   Award,
-  BookOpen,
   Calendar,
   CheckCircle2,
   Copy,
-  GitBranch,
   Lightbulb,
   Lock,
   MapPin,
@@ -13,6 +11,7 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Target,
   UserCheck,
@@ -24,7 +23,12 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
 import { isAdmin, isHRManager } from '@/constants/roles'
-import { formatBarColor, formatScoreColor } from '@/features/screenings/screening-labels'
+import {
+  BATCH_CONTEXT_MODE_LABELS,
+  formatBarColor,
+  formatScoreColor,
+  getBatchContextBadgeMeta,
+} from '@/features/screenings/screening-labels'
 import { useAuth } from '@/hooks/use-auth'
 import { formatDateTime } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -379,113 +383,7 @@ function ScoreBar({
   )
 }
 
-const AGENT_NODE_LABELS: Record<string, string> = {
-  hard_knockout_gate: '1. Hard Knockout Gate',
-  short_circuit_reject: 'Ngắt sớm (0 token)',
-  retrieve_jd_benchmark: '2. Truy xuất RAG JD chuẩn',
-  semantic_score: '3. Chấm ngữ nghĩa LLM',
-  verify_evidence: '4. Kiểm duyệt trích dẫn CV',
-  self_repair_evidence: '4b. Tự sửa trích dẫn (Self-Repair)',
-  compute_weighted_verdict: '5. Tính điểm trọng số (Python)',
-}
-
-function AgentRagAuditCard({ scoreBreakdown }: { scoreBreakdown: ScreeningDetail['scoreBreakdown'] }) {
-  const ragRefs = scoreBreakdown.ragReferences ?? []
-  const agentTrace = scoreBreakdown.agentTrace ?? []
-  const xaiWarnings = scoreBreakdown.xaiWarnings ?? []
-  if (ragRefs.length === 0 && agentTrace.length === 0 && xaiWarnings.length === 0) return null
-
-  return (
-    <div className="space-y-3 rounded-lg border bg-muted/15 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-          <GitBranch className="size-4 text-primary" />
-          Kiểm toán LangGraph Agent &amp; RAG JD chuẩn
-        </h3>
-        {scoreBreakdown.orchestrator && (
-          <Badge variant="outline" className="font-mono text-[10px]">
-            {scoreBreakdown.orchestrator}
-          </Badge>
-        )}
-      </div>
-
-      {xaiWarnings.length > 0 && (
-        <div className="space-y-1 rounded-md border border-amber-200/90 bg-amber-50/60 p-2.5 text-xs text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
-          <div className="flex items-center gap-1.5 font-semibold text-amber-800 dark:text-amber-300">
-            <AlertTriangle className="size-3.5 shrink-0" />
-            Cảnh báo kiểm duyệt dẫn chứng (XAI Grounding)
-          </div>
-          <ul className="list-disc space-y-0.5 pl-4 text-[11px] leading-relaxed">
-            {xaiWarnings.map((w, idx) => (
-              <li key={idx}>{w}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {ragRefs.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <BookOpen className="size-3.5" />
-            Nguồn tham chiếu Thư viện JD chuẩn (RAG)
-          </div>
-          <div className="space-y-1.5">
-            {ragRefs.map((ref) => (
-              <div
-                key={ref.slug}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-background/80 px-2.5 py-2 text-xs"
-              >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="font-medium text-foreground">{ref.title}</div>
-                  <div className="text-[11px] text-muted-foreground">
-                    {ref.domain} · Cấp bậc: <span className="uppercase">{ref.level}</span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Badge variant="secondary" className="font-mono text-[10px]">
-                    {Math.round(ref.similarity * 100)}% khớp
-                  </Badge>
-                  <Badge variant="outline" className="font-mono text-[10px] text-muted-foreground">
-                    {ref.retrievalMode}
-                  </Badge>
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {agentTrace.length > 0 && (
-        <div className="space-y-1.5">
-          <div className="text-xs font-medium text-muted-foreground">Lộ trình điều phối LangGraph</div>
-          <ol className="space-y-1 text-xs">
-            {agentTrace.map((step, idx) => (
-              <li
-                key={`${step.node}-${idx}`}
-                className="flex items-start justify-between gap-2 rounded border bg-background/70 px-2.5 py-1.5"
-              >
-                <div className="min-w-0">
-                  <span className="font-medium text-foreground">{AGENT_NODE_LABELS[step.node] ?? step.node}</span>
-                  {step.detail && <p className="text-[11px] leading-snug text-muted-foreground">{step.detail}</p>}
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
-                  <Badge variant="outline" className="font-mono text-[10px]">
-                    {step.status}
-                  </Badge>
-                  <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-                    {step.durationMs.toFixed(0)}ms
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
-    </div>
-  )
-}
-
-export { AgentRagAuditCard, analyzeEvidenceQuote, buildEvidenceExplanation, parseStructuredRationale }
+export { analyzeEvidenceQuote, buildEvidenceExplanation, parseStructuredRationale }
 
 export default function XaiAnalysisPane({
   detail,
@@ -498,10 +396,6 @@ export default function XaiAnalysisPane({
 
   const origScores = detail.scoreBreakdown.originalAiScores
   const w = detail.scoreBreakdown.weightsUsed
-  const wSkill = Math.round((w.skill_weight ?? 0.4) * 100)
-  const wExp = Math.round((w.experience_weight ?? 0.3) * 100)
-  const wEdu = Math.round((w.education_weight ?? 0.15) * 100)
-  const wDom = Math.round((w.domain_weight ?? 0.15) * 100)
 
   function handleCopyQuote(quote: string) {
     void navigator.clipboard.writeText(quote).then(() => {
@@ -585,17 +479,16 @@ export default function XaiAnalysisPane({
         <Alert className="border-emerald-200 bg-emerald-50/60 dark:border-emerald-900 dark:bg-emerald-950/30">
           <ShieldCheck className="size-4 text-emerald-600" />
           <AlertTitle className="text-sm text-emerald-800 dark:text-emerald-300">
-            Vòng 1 (Hard Knockout Gates): Đạt
+            Vòng 1 (Điều kiện bắt buộc): Đạt
           </AlertTitle>
           <AlertDescription className="text-xs text-emerald-700 dark:text-emerald-400">
-            Ứng viên đáp ứng các điều kiện lọc cứng (kinh nghiệm, ngân sách, kỹ năng cốt lõi, timeline) và đã qua Vòng 2
-            đánh giá ngữ nghĩa.
+            Đáp ứng đầy đủ tiêu chí tối thiểu về kinh nghiệm, ngân sách và kỹ năng cốt lõi của JD.
           </AlertDescription>
         </Alert>
       ) : (
         <Alert variant="destructive">
           <ShieldAlert className="size-4" />
-          <AlertTitle className="text-sm">Vòng 1 (Hard Knockout Gates): Không đạt (Loại cứng)</AlertTitle>
+          <AlertTitle className="text-sm">Vòng 1 (Điều kiện bắt buộc): Không đạt</AlertTitle>
           <AlertDescription className="mt-1 space-y-1 text-xs">
             <ul className="list-disc space-y-1 pl-4">
               {detail.knockoutReasons.map((reason, idx) => (
@@ -605,6 +498,71 @@ export default function XaiAnalysisPane({
           </AlertDescription>
         </Alert>
       )}
+
+      {/* Batch Context Evaluation Card — chỉ hiển thị khi lô CV có gắn điều kiện bổ sung */}
+      {detail.scoreBreakdown.batchContext && detail.scoreBreakdown.batchContextStatus && (() => {
+        const bcMode = detail.scoreBreakdown.batchContextMode ?? 'prefer'
+        const bcStatus = detail.scoreBreakdown.batchContextStatus
+        const bcBadge = getBatchContextBadgeMeta(bcStatus, bcMode)
+        const cardBorder =
+          bcStatus === 'matched'
+            ? 'border-emerald-200 bg-emerald-50/40 dark:border-emerald-900/70 dark:bg-emerald-950/20'
+            : bcStatus === 'unverified' || bcStatus === 'skipped'
+              ? 'border-slate-200 bg-slate-50/50 dark:border-slate-800 dark:bg-slate-900/40'
+              : bcMode === 'strict'
+                ? 'border-rose-200 bg-rose-50/50 dark:border-rose-900/70 dark:bg-rose-950/25'
+                : 'border-amber-200 bg-amber-50/50 dark:border-amber-900/70 dark:bg-amber-950/20'
+
+        return (
+          <div className={cn('space-y-2.5 rounded-lg border p-3.5 text-xs', cardBorder)}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                <SlidersHorizontal className="size-3.5 text-primary" />
+                <span>Điều kiện lọc bổ sung của lô CV (Batch Context)</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="outline" className="bg-background/80 text-[10px] font-medium">
+                  {BATCH_CONTEXT_MODE_LABELS[bcMode]}
+                </Badge>
+                <Badge variant="outline" className={cn('text-[10px] font-semibold', bcBadge.className)}>
+                  {bcStatus === 'matched' ? (
+                    <CheckCircle2 className="mr-1 size-3" />
+                  ) : bcStatus === 'unmatched' ? (
+                    <AlertTriangle className="mr-1 size-3" />
+                  ) : null}
+                  {bcBadge.label}
+                </Badge>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-border/70 bg-background/80 px-2.5 py-2">
+              <div className="text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
+                Tiêu chí HR áp dụng cho lô này
+              </div>
+              <p className="mt-0.5 whitespace-pre-line leading-relaxed text-foreground">
+                {detail.scoreBreakdown.batchContext}
+              </p>
+            </div>
+
+            {detail.scoreBreakdown.batchContextNote && (
+              <p className="leading-relaxed text-muted-foreground">
+                <strong className="font-medium text-foreground">Đánh giá AI:</strong>{' '}
+                {detail.scoreBreakdown.batchContextNote}
+              </p>
+            )}
+
+            <p className="text-[11px] text-muted-foreground">
+              {bcMode === 'strict' && bcStatus === 'unmatched'
+                ? 'Hồ sơ bị chặn lọc tự động (Auto-Shortlist) nhưng không tự động loại — HR vẫn có toàn quyền duyệt thủ công (HITL).'
+                : bcStatus === 'skipped'
+                  ? 'Hồ sơ đã không đạt Vòng 1 (Hard Knockout Gate) nên bỏ qua bước kiểm tra Batch Context (0 token LLM).'
+                  : bcStatus === 'unverified'
+                    ? 'Hệ thống dùng chế độ dự phòng nên chưa xác minh được tiêu chí batch; hồ sơ không bị chặn lọc tự động.'
+                    : 'Điểm tổng 4 trụ cột vẫn được tính thuần theo JD để giữ bảng xếp hạng công bằng giữa các lô CV.'}
+            </p>
+          </div>
+        )
+      })()}
 
       {/* Timeline & Anomaly Warning Flags */}
       {(detail.flags.anomalies.length > 0 ||
@@ -639,61 +597,49 @@ export default function XaiAnalysisPane({
       <div className="space-y-3 rounded-lg border p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Award className="size-4 text-primary" /> Bảng điểm 3 trụ cột chính & Lĩnh vực
+            <Award className="size-4 text-primary" /> Bảng điểm đánh giá theo JD
           </h3>
-          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-            {detail.isScoreOverridden && (
-              <Badge
-                variant="outline"
-                className="border-violet-200 bg-violet-50 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
-              >
-                <Sparkles className="mr-1 size-3" /> Đã hiệu chỉnh (HR duyệt)
-              </Badge>
-            )}
-            <span>
-              Code: {detail.deterministicScore.toFixed(1)} · Semantic: {detail.semanticScore.toFixed(1)}
-            </span>
-          </div>
+          {detail.isScoreOverridden && (
+            <Badge
+              variant="outline"
+              className="border-violet-200 bg-violet-50 text-[10px] text-violet-700 dark:border-violet-900 dark:bg-violet-950/50 dark:text-violet-300"
+            >
+              <Sparkles className="mr-1 size-3" /> Đã hiệu chỉnh (HR duyệt)
+            </Badge>
+          )}
         </div>
 
         <div className="space-y-3">
           <ScoreBar
-            label="Trụ cột 1 · Kỹ năng chuyên môn (Skills)"
+            label="Kỹ năng chuyên môn"
             score={detail.skillScore}
             weight={w.skill_weight}
             originalAiScore={origScores?.skillScore}
           />
           <ScoreBar
-            label="Trụ cột 2 · Kinh nghiệm làm việc (Experience)"
+            label="Kinh nghiệm làm việc"
             score={detail.experienceScore}
             weight={w.experience_weight}
             originalAiScore={origScores?.experienceScore}
           />
           <ScoreBar
-            label="Trụ cột 3 · Học vấn & Chứng chỉ (Education)"
+            label="Học vấn & Chứng chỉ"
             score={detail.educationScore}
             weight={w.education_weight}
             originalAiScore={origScores?.educationScore}
           />
           <ScoreBar
-            label="Độ phù hợp lĩnh vực (Domain)"
+            label="Độ phù hợp lĩnh vực"
             score={detail.domainScore}
             weight={w.domain_weight}
             originalAiScore={origScores?.domainScore}
           />
         </div>
 
-        {/* Công thức minh bạch tính bằng Python (No LLM Arithmetic) */}
-        <div className="rounded-md bg-muted/40 px-2.5 py-1.5 font-mono text-[11px] text-muted-foreground">
-          Tổng = {wSkill}%×{detail.skillScore.toFixed(1)} + {wExp}%×{detail.experienceScore.toFixed(1)} + {wEdu}%×
-          {detail.educationScore.toFixed(1)} + {wDom}%×{detail.domainScore.toFixed(1)} ={' '}
-          <strong className="text-foreground">{detail.overallScore.toFixed(1)}</strong>
-        </div>
-
         <Separator />
         <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
           <div>
-            Kinh nghiệm tính toán: <strong className="text-foreground">{detail.parsedCv.totalExperienceYears} năm</strong>
+            Kinh nghiệm xác minh: <strong className="text-foreground">{detail.parsedCv.totalExperienceYears} năm</strong>
           </div>
           <div>
             Học vấn: <strong className="text-foreground">{detail.parsedCv.highestEducation || 'Chưa rõ'}</strong>
@@ -703,7 +649,7 @@ export default function XaiAnalysisPane({
         {detail.parsedCv.workTimeline.length > 0 && (
           <div className="space-y-1.5 pt-1">
             <div className="flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-              <Calendar className="size-3" /> Mốc công tác trích xuất (Deterministic)
+              <Calendar className="size-3" /> Mốc công tác trích xuất
             </div>
             <div className="flex flex-wrap gap-1.5">
               {detail.parsedCv.workTimeline.map((item, idx) => (
@@ -723,10 +669,10 @@ export default function XaiAnalysisPane({
       <div className="space-y-3 rounded-lg border p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Quote className="size-4 text-primary" /> Bằng chứng trích dẫn từ CV (Evidence Grounding)
+            <Quote className="size-4 text-primary" /> Trích dẫn bằng chứng từ CV
           </h3>
           {detail.scoreBreakdown.evidenceQuotes.length > 0 && (
-            <span className="text-[11px] text-muted-foreground">Bấm trích dẫn để nhảy tới &amp; highlight trên CV</span>
+            <span className="text-[11px] text-muted-foreground">Bấm trích dẫn để highlight trên CV</span>
           )}
         </div>
 
@@ -838,7 +784,7 @@ export default function XaiAnalysisPane({
       <div className="space-y-3 rounded-lg border p-4">
         <div className="flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-1.5 text-sm font-semibold">
-            <Lightbulb className="size-4 text-amber-500" /> Giải thích của AI (AI Rationale)
+            <Lightbulb className="size-4 text-amber-500" /> Nhận định của AI
           </h3>
           <span className="text-[11px] text-muted-foreground">
             Độ tin cậy: {Math.round(detail.confidenceScore * 100)}%
@@ -980,9 +926,6 @@ export default function XaiAnalysisPane({
           )}
         </div>
       </div>
-
-      {/* RAG Standard JD References & LangGraph Agent Trace */}
-      <AgentRagAuditCard scoreBreakdown={detail.scoreBreakdown} />
 
       {/* Candidate PII (Unlocked ONLY for HR Manager / Admin when FINAL_SHORTLISTED and Ẩn danh is turned off) */}
       {canCheck && detail.hitlStatus === 'final_shortlisted' && !blindMode && detail.candidatePii ? (

@@ -360,6 +360,9 @@ export interface AgentTraceStep {
   durationMs: number
 }
 
+export type BatchContextMode = 'prefer' | 'strict'
+export type BatchContextStatus = 'matched' | 'unmatched' | 'unverified' | 'skipped'
+
 export interface ScoreBreakdown {
   evaluationEngine: string
   orchestrator?: string | null
@@ -384,6 +387,11 @@ export interface ScoreBreakdown {
   agentTrace?: AgentTraceStep[]
   scoreOverridden?: boolean
   originalAiScores?: PillarScores | null
+  batchContext?: string | null
+  batchContextMode?: BatchContextMode | null
+  batchContextStatus?: BatchContextStatus | null
+  batchContextMatch?: boolean | null
+  batchContextNote?: string | null
 }
 
 export interface ScreeningFlags {
@@ -398,6 +406,10 @@ export interface ScreeningFlags {
   anomalies: string[]
   certificateIssue?: boolean
   certificateRequirements?: CertificateRequirements | null
+  batchContextApplied?: boolean
+  batchContextMode?: BatchContextMode | null
+  batchContextStatus?: BatchContextStatus | null
+  batchContextPassed?: boolean
 }
 
 export type CertificateRequirementStatus = 'met' | 'needs_review' | 'score_below' | 'mentioned_in_cv' | 'missing'
@@ -542,6 +554,9 @@ export interface ScreeningSummary {
   emailDraftId?: string | null
   interviewStartUtc?: string | null
   interviewTz?: string | null
+  batchContextStatus?: BatchContextStatus | null
+  batchContextMode?: BatchContextMode | null
+  batchContextNote?: string | null
   createdAt: string
   updatedAt: string
 }
@@ -645,6 +660,7 @@ export interface ScreeningListParams {
   hasAnomalies?: boolean
   flagType?: ScreeningFlagFilter
   hasPendingOverride?: boolean
+  batchContextStatus?: Exclude<BatchContextStatus, 'skipped'>
   blindMode?: boolean
   sortBy?: ScreeningSortBy
   sortOrder?: 'asc' | 'desc'
@@ -739,6 +755,8 @@ export interface BatchUploadResponse {
   failedCount: number
   autoShortlistedCount: number
   progressPercent: number
+  batchContext?: string | null
+  batchContextMode?: BatchContextMode
   results: BatchUploadItemResult[]
 }
 
@@ -755,6 +773,8 @@ export interface ExtractionBatchStatusResponse {
   failedCount: number
   autoShortlistedCount: number
   progressPercent: number
+  batchContext?: string | null
+  batchContextMode?: BatchContextMode
   items: BatchUploadItemResult[]
   createdAt: string
   updatedAt: string
