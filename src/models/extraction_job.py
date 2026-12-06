@@ -35,6 +35,9 @@ class CVExtractionBatch(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(32), default="queued", nullable=False, index=True)
     auto_shortlist: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     min_shortlist_score: Mapped[float] = mapped_column(Float, default=80.0, nullable=False)
+    batch_context: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "prefer" (ưu tiên chấm & gắn nhãn XAI) | "strict" (lọc bắt buộc: chặn auto-shortlist nếu không đạt)
+    batch_context_mode: Mapped[str] = mapped_column(String(16), default="prefer", nullable=False)
 
     total_files: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     processed_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

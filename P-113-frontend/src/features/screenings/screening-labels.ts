@@ -1,5 +1,7 @@
 import type {
   AIVerdict,
+  BatchContextMode,
+  BatchContextStatus,
   CertificateCheckStatus,
   CertificateRequirementStatus,
   HITLStatus,
@@ -181,6 +183,57 @@ export const ENGINE_LABELS: Record<string, string> = {
   hybrid_llm: 'Hybrid AI (Stage 1 + LLM)',
   stage1_short_circuit: 'Stage 1 Gate (0 Token)',
   deterministic_fallback: 'Rule-based Fallback',
+}
+
+export const BATCH_CONTEXT_MODE_LABELS: Record<BatchContextMode, string> = {
+  prefer: 'Ưu tiên (Soft Filter)',
+  strict: 'Lọc bắt buộc (Strict Filter)',
+}
+
+export const BATCH_CONTEXT_FILTER_LABELS: Record<BatchContextStatus, string> = {
+  matched: 'Đạt điều kiện batch',
+  unmatched: 'Chưa đạt điều kiện batch',
+  unverified: 'Chưa xác minh (Fallback)',
+  skipped: 'Bỏ qua (Loại Vòng 1)',
+}
+
+export function getBatchContextBadgeMeta(
+  status: BatchContextStatus,
+  mode?: BatchContextMode | null,
+): { label: string; shortLabel: string; className: string } {
+  if (status === 'matched') {
+    return {
+      label: 'Đạt điều kiện batch',
+      shortLabel: 'Đạt batch',
+      className:
+        'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/60 dark:text-emerald-300',
+    }
+  }
+  if (status === 'unverified' || status === 'skipped') {
+    return {
+      label:
+        status === 'skipped'
+          ? 'Bỏ qua điều kiện batch (Loại Vòng 1)'
+          : 'Chưa xác minh điều kiện batch (AI fallback)',
+      shortLabel: status === 'skipped' ? 'Batch: bỏ qua' : 'Batch: chưa xác minh',
+      className:
+        'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300',
+    }
+  }
+  if (mode === 'strict') {
+    return {
+      label: 'Không đạt điều kiện batch (Strict — chặn lọc tự động)',
+      shortLabel: 'Không đạt batch',
+      className:
+        'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-300',
+    }
+  }
+  return {
+    label: 'Chưa đạt điều kiện ưu tiên của batch',
+    shortLabel: 'Chưa đạt batch',
+    className:
+      'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/50 dark:text-amber-300',
+  }
 }
 
 export function formatScoreColor(score: number): string {

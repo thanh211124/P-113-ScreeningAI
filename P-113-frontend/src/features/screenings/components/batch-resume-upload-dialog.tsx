@@ -4,7 +4,9 @@ import {
   Award,
   FileArchive,
   FileText,
+  Filter,
   Plus,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
@@ -26,9 +28,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
 import { useExtractionQueue } from '@/contexts/extraction-queue-context'
 import { formatBytes } from '@/features/screenings/screening-labels'
 import { cn } from '@/lib/utils'
+import type { BatchContextMode } from '@/types/api'
 
 const ACCEPTED_EXTENSIONS = ['.pdf', '.docx', '.txt', '.md', '.zip', '.png', '.jpg', '.jpeg', '.webp']
 const ACCEPT_ATTR =
@@ -74,6 +78,8 @@ export default function BatchResumeUploadDialog({
   const [isDragging, setIsDragging] = useState(false)
   const [autoShortlist, setAutoShortlist] = useState(false)
   const [minScore, setMinScore] = useState('80')
+  const [batchContext, setBatchContext] = useState('')
+  const [batchContextMode, setBatchContextMode] = useState<BatchContextMode>('prefer')
   const inputRef = useRef<HTMLInputElement>(null)
 
   const { enqueueExtraction } = useExtractionQueue()
@@ -122,6 +128,8 @@ export default function BatchResumeUploadDialog({
   function resetState() {
     setFiles([])
     setStep('select')
+    setBatchContext('')
+    setBatchContextMode('prefer')
   }
 
   function handleOpenChange(next: boolean) {
@@ -133,6 +141,15 @@ export default function BatchResumeUploadDialog({
     if (files.length === 0) return
     const parsedScore = Math.max(0, Math.min(100, Number(minScore) || 80))
     const batchFiles = [...files]
+    // Loại bỏ ký tự điều khiển / zero-width trước khi gửi; backend vẫn kiểm duyệt 2 lớp đầy đủ
+    const cleanedContext = batchContext
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+      .trim()
+    if (cleanedContext.length > 1000) {
+      toast.error('Điều kiện lọc bổ sung tối đa 1000 ký tự.')
+      return
+    }
+    const selectedMode = batchContextMode
 
     // Đóng modal ngay lập tức & chuyển tiến trình sang Google Drive-style floating widget ở góc dưới phải
     setOpen(false)
@@ -143,6 +160,8 @@ export default function BatchResumeUploadDialog({
       files: batchFiles,
       autoShortlist,
       minShortlistScore: parsedScore,
+      batchContext: cleanedContext || undefined,
+      batchContextMode: cleanedContext ? selectedMode : 'prefer',
     })
   }
 
@@ -205,7 +224,7 @@ export default function BatchResumeUploadDialog({
           })}
         </div>
 
-        <div className="space-y-4">
+        <div className="min-h-0 flex-1 space-y-4 overflow-y-auto pr-1">
           {/* STEP 1: SELECT FILES */}
           {step === 'select' && (
             <div
@@ -376,6 +395,77 @@ export default function BatchResumeUploadDialog({
                       className="h-8 w-20 text-center"
                     />
                   </div>
+                )}
+              </div>
+
+              {/* Optional Batch Context Filter */}
+              <div className="space-y-3 rounded-lg border bg-muted/15 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Label htmlFor="batch-context-input" className="flex items-center gap-1.5 text-sm font-medium">
+                    <Filter className="size-3.5 text-[#9a55ff]" />
+                    Ngữ cảnh / Điều kiện lọc bổ sung cho đợt CV này (tùy chọn)
+                  </Label>
+                  <span className="text-[11px] text-muted-foreground">
+                    {batchContext.length}/1000
+                  </span>
+                </div>
+
+                <Textarea
+                  id="batch-context-input"
+                  rows={2}
+                  maxLength={1000}
+                  value={batchContext}
+                  onChange={(e) => setBatchContext(e.target.value)}
+                  placeholder="VD: Ưu tiên ứng viên từng triển khai hệ thống Fintech/Payment, có kinh nghiệm Docker/K8s hoặc sẵn sàng onsite tại Hà Nội..."
+                  className="resize-none bg-background text-sm"
+                />
+
+                {batchContext.trim().length > 0 ? (
+                  <div className="space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        onClick={() => setBatchContextMode('prefer')}
+                        className={cn(
+                          'flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors',
+                          batchContextMode === 'prefer'
+                            ? 'border-[#9a55ff] bg-purple-50/70 dark:bg-purple-500/15'
+                            : 'border-border bg-background hover:bg-muted/40',
+                        )}
+                      >
+                        <span className="text-xs font-semibold">Ưu tiên (Soft Filter)</span>
+                        <span className="mt-0.5 text-[11px] text-muted-foreground">
+                          Chấm điểm chuẩn theo JD, gắn nhãn Đạt/Chưa đạt + giải thích XAI để lọc nhanh.
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setBatchContextMode('strict')}
+                        className={cn(
+                          'flex flex-col items-start rounded-lg border p-2.5 text-left transition-colors',
+                          batchContextMode === 'strict'
+                            ? 'border-amber-500 bg-amber-50/80 dark:bg-amber-500/15'
+                            : 'border-border bg-background hover:bg-muted/40',
+                        )}
+                      >
+                        <span className="flex items-center gap-1 text-xs font-semibold">
+                          <ShieldAlert className="size-3.5 text-amber-600" />
+                          Lọc bắt buộc (Strict Filter)
+                        </span>
+                        <span className="mt-0.5 text-[11px] text-muted-foreground">
+                          Chặn tự động đề xuất Shortlist &amp; gắn cảnh báo nếu CV không đạt (vẫn giữ hồ sơ để HR duyệt tay).
+                        </span>
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      Chỉ áp dụng cho các CV mới trong đợt này, không làm thay đổi JD gốc. Hệ thống tự chặn tiêu chí thiên vị (tuổi, giới tính, vùng miền, trường top...).
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    Để trống nếu muốn chấm điểm hoàn toàn theo tiêu chí JD gốc như mặc định.
+                  </p>
                 )}
               </div>
             </div>
