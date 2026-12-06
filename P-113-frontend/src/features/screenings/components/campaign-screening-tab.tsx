@@ -25,12 +25,17 @@ import ErrorState from '@/components/error-state'
 import BatchResumeUploadDialog from '@/features/screenings/components/batch-resume-upload-dialog'
 import ScreeningDetailDialog from '@/features/screenings/components/screening-detail-dialog'
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
-import { formatBarColor, formatScoreColor } from '@/features/screenings/screening-labels'
+import {
+  BATCH_CONTEXT_MODE_LABELS,
+  formatBarColor,
+  formatScoreColor,
+  getBatchContextBadgeMeta,
+} from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
 import { useDebounce } from '@/hooks/use-debounce'
 import { useAutoShortlist, useScreenings, useToggleShortlist } from '@/hooks/use-screenings'
 import { cn } from '@/lib/utils'
-import type { AIVerdict, CampaignDetail, ScreeningSummary } from '@/types/api'
+import type { AIVerdict, CampaignDetail, ScreeningListParams, ScreeningSummary } from '@/types/api'
 
 const PAGE_SIZE = 15
 
@@ -43,6 +48,7 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
   const [verdictFilter, setVerdictFilter] = useState<string>('all')
   const [shortlistFilter, setShortlistFilter] = useState<string>('all')
   const [gateFilter, setGateFilter] = useState<string>('all')
+  const [batchContextFilter, setBatchContextFilter] = useState<string>('all')
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [togglingId, setTogglingId] = useState<string | null>(null)
@@ -55,6 +61,10 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
     verdict: verdictFilter === 'all' ? undefined : (verdictFilter as AIVerdict),
     isShortlisted: shortlistFilter === 'all' ? undefined : shortlistFilter === 'true',
     knockoutPassed: gateFilter === 'all' ? undefined : gateFilter === 'true',
+    batchContextStatus:
+      batchContextFilter === 'all'
+        ? undefined
+        : (batchContextFilter as NonNullable<ScreeningListParams['batchContextStatus']>),
     page,
     size: PAGE_SIZE,
   }
@@ -234,6 +244,24 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                 <SelectItem value="false">Loại Vòng 1 (Fail)</SelectItem>
               </SelectContent>
             </Select>
+
+            <Select
+              value={batchContextFilter}
+              onValueChange={(v) => {
+                setBatchContextFilter(v)
+                setPage(1)
+              }}
+            >
+              <SelectTrigger className="h-9 w-[175px] text-xs">
+                <SelectValue placeholder="Điều kiện batch" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Tất cả Batch Context</SelectItem>
+                <SelectItem value="matched">Đạt điều kiện batch</SelectItem>
+                <SelectItem value="unmatched">Chưa đạt điều kiện batch</SelectItem>
+                <SelectItem value="unverified">Chưa xác minh</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           {/* Table / Loading / Empty / Error */}
@@ -253,12 +281,20 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
               <EmptyState
                 icon={<Users className="size-6" />}
                 title={
-                  debouncedSearch || verdictFilter !== 'all' || shortlistFilter !== 'all' || gateFilter !== 'all'
+                  debouncedSearch ||
+                  verdictFilter !== 'all' ||
+                  shortlistFilter !== 'all' ||
+                  gateFilter !== 'all' ||
+                  batchContextFilter !== 'all'
                     ? 'Không có ứng viên khớp bộ lọc'
                     : 'Chưa có hồ sơ CV nào được tải lên'
                 }
                 description={
-                  debouncedSearch || verdictFilter !== 'all' || shortlistFilter !== 'all' || gateFilter !== 'all'
+                  debouncedSearch ||
+                  verdictFilter !== 'all' ||
+                  shortlistFilter !== 'all' ||
+                  gateFilter !== 'all' ||
+                  batchContextFilter !== 'all'
                     ? 'Thử bỏ bớt điều kiện lọc để xem toàn bộ ứng viên trong đợt.'
                     : 'Tải lên nhiều file PDF/DOCX hoặc 1 file .zip để hệ thống AI tự động ẩn danh, chấm điểm và xếp hạng.'
                 }
@@ -267,7 +303,8 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                 !debouncedSearch &&
                 verdictFilter === 'all' &&
                 shortlistFilter === 'all' &&
-                gateFilter === 'all' && (
+                gateFilter === 'all' &&
+                batchContextFilter === 'all' && (
                   <div className="flex justify-center">
                     <BatchResumeUploadDialog campaignId={campaign.id} triggerLabel="Tải lên lô CV đầu tiên" />
                   </div>
@@ -360,7 +397,25 @@ export default function CampaignScreeningTab({ campaign }: CampaignScreeningTabP
                           </div>
                         </TableCell>
                         <TableCell>
-                          <VerdictBadge verdict={row.verdict} compact />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <VerdictBadge verdict={row.verdict} compact />
+                            {row.batchContextStatus && (() => {
+                              const meta = getBatchContextBadgeMeta(row.batchContextStatus, row.batchContextMode)
+                              const modeText = row.batchContextMode
+                                ? BATCH_CONTEXT_MODE_LABELS[row.batchContextMode]
+                                : ''
+                              const tip = [meta.label, modeText, row.batchContextNote].filter(Boolean).join(' · ')
+                              return (
+                                <Badge
+                                  variant="outline"
+                                  title={tip}
+                                  className={cn('px-1.5 py-0 text-[10px] font-medium', meta.className)}
+                                >
+                                  {meta.shortLabel}
+                                </Badge>
+                              )
+                            })()}
+                          </div>
                         </TableCell>
                         <TableCell className="text-center" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center justify-center">

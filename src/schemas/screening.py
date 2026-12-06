@@ -98,6 +98,11 @@ class ScoreBreakdownOut(CamelModel):
     agent_trace: list[AgentTraceStepOut] = Field(default_factory=list)
     score_overridden: bool = False
     original_ai_scores: PillarScoresOut | None = None
+    batch_context: str | None = None
+    batch_context_mode: Literal["prefer", "strict"] | None = None
+    batch_context_status: Literal["matched", "unmatched", "unverified", "skipped"] | None = None
+    batch_context_match: bool | None = None
+    batch_context_note: str | None = None
 
 
 class CertificateRequirementItemOut(CamelModel):
@@ -131,6 +136,10 @@ class ScreeningFlagsOut(CamelModel):
     anomalies: list[str] = Field(default_factory=list)
     certificate_issue: bool = False
     certificate_requirements: CertificateRequirementsOut | None = None
+    batch_context_applied: bool = False
+    batch_context_mode: Literal["prefer", "strict"] | None = None
+    batch_context_status: Literal["matched", "unmatched", "unverified", "skipped"] | None = None
+    batch_context_passed: bool = True
 
 
 class CandidatePIIOut(CamelModel):
@@ -317,6 +326,9 @@ class ScreeningSummary(CamelModel):
     email_draft_id: str | None = None
     interview_start_utc: datetime | None = None
     interview_tz: str | None = None
+    batch_context_status: Literal["matched", "unmatched", "unverified", "skipped"] | None = None
+    batch_context_mode: Literal["prefer", "strict"] | None = None
+    batch_context_note: str | None = None
 
     created_at: datetime
     updated_at: datetime
@@ -444,6 +456,8 @@ class BatchUploadResponse(CamelModel):
     failed_count: int
     auto_shortlisted_count: int
     progress_percent: int = 0
+    batch_context: str | None = None
+    batch_context_mode: Literal["prefer", "strict"] = "prefer"
     results: list[BatchUploadItemResult]
 
 
@@ -462,6 +476,8 @@ class ExtractionBatchStatusResponse(CamelModel):
     failed_count: int
     auto_shortlisted_count: int
     progress_percent: int
+    batch_context: str | None = None
+    batch_context_mode: Literal["prefer", "strict"] = "prefer"
     items: list[BatchUploadItemResult]
     created_at: datetime
     updated_at: datetime

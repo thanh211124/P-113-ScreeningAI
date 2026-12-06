@@ -10,8 +10,11 @@ Kiến trúc Durable DB Queue:
 from __future__ import annotations
 
 import asyncio
+import getpass
+import hashlib
 import logging
 import re
+import socket
 import time
 import uuid
 from datetime import timedelta
@@ -43,14 +46,25 @@ logger = logging.getLogger(__name__)
 MAX_EXTRACTION_ATTEMPTS = 2
 LEASE_SECONDS = 180
 
-# Cô lập hàng đợi theo môi trường (`queued_prod` trên EC2 vs `queued_dev` trên máy local):
-# Ngăn tuyệt đối máy laptop của đồng đội (chạy `APP_ENV=development` với key lỗi / thiếu Tesseract)
-# hoặc server Render cũ (`queued`) tranh mất CV của EC2 production khi dùng chung Neon DB.
+# Cô lập hàng đợi theo môi trường (`queued_prod` trên EC2 vs `queued_dev_<machine>` trên từng máy local):
+# Ngăn tuyệt đối máy laptop của đồng đội (chạy `APP_ENV=development` với code cũ / model khác / thiếu Tesseract)
+# hoặc server Render cũ (`queued`) tranh mất CV của nhau khi dùng chung Neon DB.
+def _default_dev_machine_scope() -> str:
+    identity = f"{socket.gethostname()}:{getpass.getuser()}".lower().encode("utf-8", errors="ignore")
+    digest = hashlib.sha256(identity).hexdigest()[:8]
+    return f"dev_{digest}"
+
+
 def resolve_queue_statuses() -> tuple[str, str]:
     settings = get_settings()
     raw_scope = (settings.worker_queue_scope or "").strip().lower()
     if not raw_scope:
-        raw_scope = "prod" if settings.app_env == "production" else ("test" if settings.app_env == "test" else "dev")
+        if settings.app_env == "production":
+            raw_scope = "prod"
+        elif settings.app_env == "test":
+            raw_scope = "test"
+        else:
+            raw_scope = _default_dev_machine_scope()
     clean_scope = re.sub(r"[^a-z0-9_]", "", raw_scope)[:16] or "dev"
     return f"queued_{clean_scope}", f"processing_{clean_scope}"
 
@@ -119,6 +133,7 @@ async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None
                     for scr in screenings:
                         if (
                             scr.knockout_passed
+                            and bool((scr.flags or {}).get("batch_context_passed", True))
                             and not scr.is_rejected
                             and float(scr.overall_score) >= float(batch.min_shortlist_score)
                         ):
@@ -245,6 +260,8 @@ async def process_one_extraction_item(
             mime_type = item.mime_type
             attachments_meta: list[dict[str, Any]] = list(item.attachments_meta or [])
             uploaded_by_id = batch.uploaded_by_id
+            batch_context = batch.batch_context
+            batch_context_mode = batch.batch_context_mode or "prefer"
             # Hạn chứng chỉ tính theo NGÀY UPLOAD (không theo lúc xem) để kết quả không tự đổi theo thời gian
             uploaded_at = item.created_at
             job_updated_tag = job.updated_at.isoformat() if getattr(job, "updated_at", None) else ""
@@ -381,7 +398,13 @@ async def process_one_extraction_item(
                 return None
 
         evaluation, uploaded_redacted_key = await asyncio.gather(
-            evaluate_candidate(parsed_cv, job, preloaded_rag_matches=rag_matches),
+            evaluate_candidate(
+                parsed_cv,
+                job,
+                preloaded_rag_matches=rag_matches,
+                batch_context=batch_context,
+                batch_context_mode=batch_context_mode,
+            ),
             _upload_redacted_safe(),
         )
 

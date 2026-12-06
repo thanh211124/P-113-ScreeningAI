@@ -2,7 +2,6 @@ import { useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
-  Cpu,
   History,
   Maximize2,
   Minimize2,
@@ -30,9 +29,9 @@ import ProposeReviewDialog from '@/features/screenings/components/propose-review
 import VerdictBadge from '@/features/screenings/components/verdict-badge'
 import XaiAnalysisPane from '@/features/screenings/components/xai-analysis-pane'
 import {
-  ENGINE_LABELS,
+  BATCH_CONTEXT_MODE_LABELS,
   formatScoreColor,
-  maskFilenameForBlindMode,
+  getBatchContextBadgeMeta,
 } from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
 import { isAdmin, isHRManager } from '@/constants/roles'
@@ -140,11 +139,6 @@ export default function ScreeningDetailDialog({
   const isFinalized =
     detail?.hitlStatus === 'final_shortlisted' || detail?.hitlStatus === 'final_rejected'
   const canMakerPropose = !disabled && !isFinalized
-  const displayFilename = detail
-    ? blindMode && !detail.candidatePii
-      ? maskFilenameForBlindMode(detail.maskedCode, detail.originalFilename)
-      : detail.originalFilename
-    : ''
 
   return (
     <>
@@ -180,6 +174,22 @@ export default function ScreeningDetailDialog({
                     </DialogTitle>
                     <VerdictBadge verdict={detail.verdict} compact />
                     <HitlStatusBadge status={detail.hitlStatus} compact />
+                    {detail.batchContextStatus && (() => {
+                      const meta = getBatchContextBadgeMeta(detail.batchContextStatus, detail.batchContextMode)
+                      const modeText = detail.batchContextMode
+                        ? BATCH_CONTEXT_MODE_LABELS[detail.batchContextMode]
+                        : ''
+                      const tip = [meta.label, modeText, detail.batchContextNote].filter(Boolean).join(' · ')
+                      return (
+                        <Badge
+                          variant="outline"
+                          title={tip}
+                          className={cn('text-[11px] font-medium', meta.className)}
+                        >
+                          {meta.shortLabel}
+                        </Badge>
+                      )
+                    })()}
                     {detail.hasPendingOverride && (
                       <Badge
                         variant="outline"
@@ -189,14 +199,8 @@ export default function ScreeningDetailDialog({
                       </Badge>
                     )}
                   </div>
-                  <DialogDescription className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="truncate font-mono">{displayFilename}</span>
-                    <span>·</span>
-                    <span className="inline-flex items-center gap-1">
-                      <Cpu className="size-3" />
-                      {ENGINE_LABELS[detail.scoreBreakdown.evaluationEngine] ??
-                        detail.scoreBreakdown.evaluationEngine}
-                    </span>
+                  <DialogDescription className="sr-only">
+                    Chi tiết đánh giá ứng viên {detail.maskedCode}
                   </DialogDescription>
                 </div>
 
@@ -253,7 +257,10 @@ export default function ScreeningDetailDialog({
                 </div>
               </div>
             ) : (
-              <DialogTitle>Đối chiếu CV gốc & Giải thích AI (Side-by-Side XAI)</DialogTitle>
+              <>
+                <DialogTitle>Chi tiết đánh giá ứng viên</DialogTitle>
+                <DialogDescription className="sr-only">Đang tải thông tin chi tiết đánh giá ứng viên</DialogDescription>
+              </>
             )}
           </DialogHeader>
 

@@ -70,8 +70,11 @@ const EmailDraftModal = lazy(() => import('@/features/interviews/email-draft-mod
 const ProposeReviewDialog = lazy(() => import('@/features/screenings/components/propose-review-dialog'))
 const ShortlistDetailDialog = lazy(() => import('@/features/screenings/components/shortlist-detail-dialog'))
 import {
+  BATCH_CONTEXT_FILTER_LABELS,
+  BATCH_CONTEXT_MODE_LABELS,
   WARNING_FLAG_META,
   formatScoreColor,
+  getBatchContextBadgeMeta,
   maskFilenameForBlindMode,
 } from '@/features/screenings/screening-labels'
 import { getErrorMessage } from '@/api/api-error'
@@ -94,6 +97,7 @@ import { cn } from '@/lib/utils'
 import type { FinalDecisionFormInput, ProposeReviewFormInput } from '@/lib/validation'
 import type {
   AIVerdict,
+  BatchContextStatus,
   CampaignSummary,
   FinalGateDecision,
   ProposeAction,
@@ -167,6 +171,7 @@ export default function CampaignScreeningTab({
   const [search, setSearch] = useState('')
   const [verdictFilter, setVerdictFilter] = useState<string>('all')
   const [flagFilter, setFlagFilter] = useState<string>('all')
+  const [batchContextFilter, setBatchContextFilter] = useState<string>('all')
   const [minScoreInput, setMinScoreInput] = useState<string>('')
   const [maxScoreInput, setMaxScoreInput] = useState<string>('')
   const [sortBy, setSortBy] = useState<ScreeningSortBy>('rank')
@@ -216,6 +221,10 @@ export default function CampaignScreeningTab({
     q: debouncedSearch.trim() || undefined,
     verdict: verdictFilter === 'all' ? undefined : (verdictFilter as AIVerdict),
     flagType: flagFilter === 'all' ? undefined : (flagFilter as ScreeningFlagFilter),
+    batchContextStatus:
+      batchContextFilter === 'all'
+        ? undefined
+        : (batchContextFilter as NonNullable<ScreeningListParams['batchContextStatus']>),
     minScore: validMin,
     maxScore: validMax,
     blindMode: effectiveBlind,
@@ -247,6 +256,7 @@ export default function CampaignScreeningTab({
   const advancedFilterCount =
     (verdictFilter !== 'all' ? 1 : 0) +
     (flagFilter !== 'all' ? 1 : 0) +
+    (batchContextFilter !== 'all' ? 1 : 0) +
     (validMin !== undefined || validMax !== undefined ? 1 : 0) +
     (sortBy !== 'rank' || sortOrder !== 'asc' ? 1 : 0)
 
@@ -276,6 +286,10 @@ export default function CampaignScreeningTab({
       q: debouncedSearch.trim() || undefined,
       verdict: verdictFilter === 'all' ? undefined : (verdictFilter as AIVerdict),
       flagType: flagFilter === 'all' ? undefined : (flagFilter as ScreeningFlagFilter),
+      batchContextStatus:
+        batchContextFilter === 'all'
+          ? undefined
+          : (batchContextFilter as NonNullable<ScreeningListParams['batchContextStatus']>),
       minScore: validMin,
       maxScore: validMax,
       blindMode: true,
@@ -314,6 +328,7 @@ export default function CampaignScreeningTab({
   function resetAdvancedFilters() {
     setVerdictFilter('all')
     setFlagFilter('all')
+    setBatchContextFilter('all')
     setMinScoreInput('')
     setMaxScoreInput('')
     setSortBy('rank')
@@ -913,6 +928,28 @@ export default function CampaignScreeningTab({
                   </Select>
                 </div>
 
+                {/* Điều kiện lô CV (Batch Context) */}
+                <div className="space-y-1.5">
+                  <Label className="text-xs">Điều kiện lô CV (Batch Context)</Label>
+                  <Select
+                    value={batchContextFilter}
+                    onValueChange={(v) => {
+                      setBatchContextFilter(v)
+                      setPage(1)
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">Tất cả</SelectItem>
+                      <SelectItem value="matched">Đạt điều kiện batch</SelectItem>
+                      <SelectItem value="unmatched">Chưa đạt điều kiện batch</SelectItem>
+                      <SelectItem value="unverified">Chưa xác minh (Fallback)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+
                 <Separator />
 
                 {/* Sắp xếp */}
@@ -1077,6 +1114,21 @@ export default function CampaignScreeningTab({
                     setPage(1)
                   }}
                   aria-label="Xoá lọc AI"
+                >
+                  <X className="size-3" />
+                </button>
+              </Badge>
+            )}
+            {batchContextFilter !== 'all' && (
+              <Badge variant="secondary" className="gap-1 font-normal">
+                Batch: {BATCH_CONTEXT_FILTER_LABELS[batchContextFilter as BatchContextStatus] ?? batchContextFilter}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBatchContextFilter('all')
+                    setPage(1)
+                  }}
+                  aria-label="Xoá lọc điều kiện batch"
                 >
                   <X className="size-3" />
                 </button>
@@ -1389,6 +1441,22 @@ export default function CampaignScreeningTab({
                                 Đã sửa
                               </Badge>
                             )}
+                            {row.batchContextStatus && (() => {
+                              const meta = getBatchContextBadgeMeta(row.batchContextStatus, row.batchContextMode)
+                              const modeText = row.batchContextMode
+                                ? BATCH_CONTEXT_MODE_LABELS[row.batchContextMode]
+                                : ''
+                              const tip = [meta.label, modeText, row.batchContextNote].filter(Boolean).join(' · ')
+                              return (
+                                <Badge
+                                  variant="outline"
+                                  title={tip}
+                                  className={cn('h-5 px-1.5 text-[11px] font-medium', meta.className)}
+                                >
+                                  {meta.shortLabel}
+                                </Badge>
+                              )
+                            })()}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[13px] text-muted-foreground">
@@ -1673,6 +1741,22 @@ export default function CampaignScreeningTab({
                             <div className="space-y-1.5">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <VerdictBadge verdict={row.verdict} compact />
+                                {row.batchContextStatus && (() => {
+                                  const meta = getBatchContextBadgeMeta(row.batchContextStatus, row.batchContextMode)
+                                  const modeText = row.batchContextMode
+                                    ? BATCH_CONTEXT_MODE_LABELS[row.batchContextMode]
+                                    : ''
+                                  const tip = [meta.label, modeText, row.batchContextNote].filter(Boolean).join(' · ')
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      title={tip}
+                                      className={cn('px-1.5 py-0 text-[10px] font-medium', meta.className)}
+                                    >
+                                      {meta.shortLabel}
+                                    </Badge>
+                                  )
+                                })()}
                                 {warningFlags.map((flagCode) => {
                                   const meta = WARNING_FLAG_META[flagCode]
                                   return (
@@ -1707,6 +1791,22 @@ export default function CampaignScreeningTab({
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <HitlStatusBadge status={row.hitlStatus} compact />
+                                {row.batchContextStatus && (() => {
+                                  const meta = getBatchContextBadgeMeta(row.batchContextStatus, row.batchContextMode)
+                                  const modeText = row.batchContextMode
+                                    ? BATCH_CONTEXT_MODE_LABELS[row.batchContextMode]
+                                    : ''
+                                  const tip = [meta.label, modeText, row.batchContextNote].filter(Boolean).join(' · ')
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      title={tip}
+                                      className={cn('px-1.5 py-0 text-[10px] font-medium', meta.className)}
+                                    >
+                                      {meta.shortLabel}
+                                    </Badge>
+                                  )
+                                })()}
                                 {row.hasPendingOverride && (
                                   <Badge
                                     variant="outline"
@@ -1732,6 +1832,22 @@ export default function CampaignScreeningTab({
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <VerdictBadge verdict={row.verdict} compact />
+                                {row.batchContextStatus && (() => {
+                                  const meta = getBatchContextBadgeMeta(row.batchContextStatus, row.batchContextMode)
+                                  const modeText = row.batchContextMode
+                                    ? BATCH_CONTEXT_MODE_LABELS[row.batchContextMode]
+                                    : ''
+                                  const tip = [meta.label, modeText, row.batchContextNote].filter(Boolean).join(' · ')
+                                  return (
+                                    <Badge
+                                      variant="outline"
+                                      title={tip}
+                                      className={cn('px-1.5 py-0 text-[10px] font-medium', meta.className)}
+                                    >
+                                      {meta.shortLabel}
+                                    </Badge>
+                                  )
+                                })()}
                                 {!row.knockoutPassed && (
                                   <Badge variant="destructive" className="h-5 px-1.5 text-[10px]">
                                     Loại Vòng 1

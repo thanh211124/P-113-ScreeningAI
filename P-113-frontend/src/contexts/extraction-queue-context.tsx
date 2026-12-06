@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import { getErrorMessage } from '@/api/api-error'
 import { getExtractionBatchStatus, uploadResumesBatch } from '@/api/screenings'
 import { QUERY_KEYS } from '@/constants/query-keys'
-import type { BatchUploadItemResult, ExtractionBatchState } from '@/types/api'
+import type { BatchContextMode, BatchUploadItemResult, ExtractionBatchState } from '@/types/api'
 
 export interface TrackedExtractionBatch {
   localId: string
@@ -31,6 +31,8 @@ export interface EnqueueExtractionInput {
   files: File[]
   autoShortlist: boolean
   minShortlistScore: number
+  batchContext?: string
+  batchContextMode?: BatchContextMode
 }
 
 interface ExtractionQueueContextValue {
@@ -72,7 +74,7 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
   )
 
   const enqueueExtraction = useCallback(
-    ({ campaignId, files, autoShortlist, minShortlistScore }: EnqueueExtractionInput) => {
+    ({ campaignId, files, autoShortlist, minShortlistScore, batchContext, batchContextMode }: EnqueueExtractionInput) => {
       if (files.length === 0) return
 
       const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
@@ -107,6 +109,8 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
       void uploadResumesBatch(campaignId, files, {
         autoShortlist,
         minShortlistScore,
+        batchContext,
+        batchContextMode,
         onUploadProgress: (pct) => {
           setBatches((prev) =>
             prev.map((b) =>
