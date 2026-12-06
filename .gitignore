@@ -14,8 +14,11 @@ env/
 
 # Environment variables
 .env
+.env.docker
+.env.docker.example
 .env.local
 .env.production
+.env.production.example
 
 # IDE
 .vscode/
@@ -28,14 +31,16 @@ env/
 .DS_Store
 Thumbs.db
 
-# Data (never commit large data)
-data/
+# Data (never commit large data, except curated Standard JD RAG library)
+data/*
+!data/standard_jds/
 *.db
 *.sqlite3
 
-# Logs
+# Logs & deploy state
 logs/
 *.log
+.last_deployed_sha
 
 # Test coverage
 htmlcov/
@@ -43,13 +48,34 @@ htmlcov/
 coverage.xml
 
 # Docker
+docker-compose*.yml
 docker-compose.override.yml
+Dockerfile*
+.dockerignore
+DOCKER.md
+
+# Documentation & Specifications
+docs/
+!docs/
+docs/*
+!docs/specs/
+docs/specs/*
+!docs/specs/us19-21/
+ARCHITECTURE.md
+DEPLOY_AWS.md
+
+# Helper scripts
+_pyrun.cmd
+_pyrun.sh
+scripts/_pyrun.cmd
+scripts/_pyrun.sh
 
 # Node (frontend)
 node_modules/
 .next/
 out/
 .nuxt/
+Caddyfile*
 
 # Build
 *.pyc

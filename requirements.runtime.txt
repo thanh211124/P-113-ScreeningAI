@@ -1,0 +1,25 @@
+# Packages imported by the current FastAPI application and its Alembic migration.
+# Add OCR, S3, and worker dependencies when those features are implemented.
+fastapi>=0.141.0
+uvicorn>=0.34.0
+pydantic>=2.13.0
+pydantic-settings>=2.7.0
+email-validator>=2.0.0
+langgraph>=1.2.0
+langchain-openai>=1.6.0
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30.0
+pgvector>=0.3.6
+alembic>=1.14.0
+pyjwt>=2.10.0
+bcrypt>=4.2.0
+google-auth>=2.36.0
+python-multipart>=0.0.18
+boto3>=1.35.0
+pymupdf>=1.25.0
+pillow>=11.0.0
+pytesseract>=0.3.13
+cryptography>=44.0.0
+reportlab>=4.2.0
+pyyaml>=6.0
+tzdata>=2024.1

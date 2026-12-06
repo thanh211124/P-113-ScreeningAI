@@ -13,13 +13,43 @@ router 2 tầng). `get_llm(task_type)` là điểm duy nhất quyết định mo
 Đổi model = đổi 1 dòng .env, không sửa code.
 """
 
-from typing import Literal
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any, Literal
 
 from langchain_openai import ChatOpenAI
 
 from src.config import get_settings
 
 TaskType = Literal["classify", "generate", "judge"]
+
+_SHARED_OPENAI_CLIENTS: dict[tuple[str, str, float, int], Any] = {}
+
+
+@asynccontextmanager
+async def borrow_openai_client(
+    client_cls: type[Any],
+    origin_cls: type[Any],
+    *,
+    api_key: str,
+    base_url: str | None = None,
+    timeout: float = 30.0,
+    max_retries: int = 0,
+) -> AsyncIterator[Any]:
+    """Reuse pooled AsyncOpenAI client in prod/dev; use `async with` for monkeypatched test fakes."""
+    kwargs: dict[str, Any] = {"api_key": api_key, "timeout": timeout, "max_retries": max_retries}
+    if base_url:
+        kwargs["base_url"] = base_url
+    if client_cls is origin_cls:
+        key = (api_key, base_url or "", float(timeout), int(max_retries))
+        client = _SHARED_OPENAI_CLIENTS.get(key)
+        if client is None:
+            client = client_cls(**kwargs)
+            _SHARED_OPENAI_CLIENTS[key] = client
+        yield client
+        return
+    async with client_cls(**kwargs) as client:
+        yield client
 
 _TASK_TO_SETTING = {
     "classify": "model_classify",
@@ -28,7 +58,15 @@ _TASK_TO_SETTING = {
 }
 
 
-def get_llm(task_type: TaskType = "generate") -> ChatOpenAI:
+_PLACEHOLDER_KEYS = {"", "sk-your-key-here", "your-openai-key", "test-key"}
+
+
+def has_llm_credentials() -> bool:
+    """True nếu đã cấu hình API key thật (không phải giá trị mẫu trong .env.example / CI)."""
+    return get_settings().openai_api_key.strip() not in _PLACEHOLDER_KEYS
+
+
+def get_llm(task_type: TaskType = "generate", *, max_tokens: int | None = None) -> ChatOpenAI:
     """Trả về LLM phù hợp với loại task (cascade router).
 
     Args:
@@ -51,8 +89,13 @@ def get_llm(task_type: TaskType = "generate") -> ChatOpenAI:
     # Judge cần temperature thấp để chấm điểm ổn định, không sáng tạo.
     temperature = 0.0 if task_type in ("classify", "judge") else settings.llm_temperature
 
-    return ChatOpenAI(
-        model=model_name,
-        api_key=settings.openai_api_key,
-        temperature=temperature,
-    )
+    kwargs: dict = {
+        "model": model_name,
+        "api_key": settings.openai_api_key,
+        "temperature": temperature,
+        # OpenRouter / endpoint tương thích OpenAI — để trống thì dùng api.openai.com.
+        "base_url": settings.openai_base_url or None,
+    }
+    if max_tokens is not None:
+        kwargs["max_tokens"] = max_tokens
+    return ChatOpenAI(**kwargs)

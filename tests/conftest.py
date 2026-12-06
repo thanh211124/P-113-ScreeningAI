@@ -5,7 +5,12 @@ không cần monkeypatch ChatOpenAI — mock đúng tầng (tại seam), phần 
 được test thật 100%.
 """
 
+import os
 from unittest.mock import AsyncMock
+
+# Test không bao giờ gọi LLM thật khi parse JD (kể cả khi .env có OPENAI_API_KEY).
+# Test tầng AI dùng extractor giả: tests/test_services/test_jd_ai_parser.py
+os.environ["JD_PARSER_MODE"] = "rule_based"
 
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient

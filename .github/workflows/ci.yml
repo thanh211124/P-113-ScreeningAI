@@ -2,13 +2,18 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, dev, develop]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 jobs:
-  lint-and-test:
-    runs-on: ubuntu-latest
+  backend-ci:
+    name: Backend Lint & Tests
+    runs-on: [self-hosted, team-113]
+    env:
+      APP_ENV: test
+      OPENAI_API_KEY: test-key
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@127.0.0.1:5433/p113
 
     steps:
       - uses: actions/checkout@v4
@@ -25,8 +30,59 @@ jobs:
       - name: Lint with ruff
         run: ruff check src/ tests/
 
-      - name: Run tests
+      - name: Start ephemeral PostgreSQL (pgvector) for integration tests
+        run: |
+          docker rm -f p113-ci-pg 2>/dev/null || true
+          docker run -d \
+            --name p113-ci-pg \
+            -e POSTGRES_USER=postgres \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_DB=p113 \
+            -p 127.0.0.1:5433:5432 \
+            pgvector/pgvector:pg16
+          for i in $(seq 1 30); do
+            if docker exec p113-ci-pg pg_isready -U postgres -d p113 >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+
+      - name: Run migrations & seed test database
+        run: |
+          alembic upgrade head
+          docker exec -i p113-ci-pg psql -U postgres -d p113 < migrations/V2__seed_initial_data.sql
+
+      - name: Run full test suite
         run: pytest tests/ -v --tb=short
+
+      - name: Stop ephemeral PostgreSQL
+        if: always()
+        run: docker rm -f p113-ci-pg 2>/dev/null || true
+
+  frontend-ci:
+    name: Frontend Typecheck & Build
+    runs-on: [self-hosted, team-113]
+    defaults:
+      run:
+        working-directory: P-113-frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: P-113-frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: Production build check
+        run: npm run build
         env:
-          APP_ENV: test
-          OPENAI_API_KEY: test-key
+          VITE_API_URL: /api

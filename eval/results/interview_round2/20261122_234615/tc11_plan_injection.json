@@ -1,0 +1,121 @@
+{
+  "screeningId": "5b2f2685-c906-4040-9b6f-758e5ce521a2",
+  "maskedCode": "CAND-CF1205",
+  "state": "ready",
+  "activeVersion": 1,
+  "sourceChanged": false,
+  "activePlan": {
+    "planId": "01db1a4a-fe6f-4228-bc80-65dc284366a0",
+    "revisionId": "6f328b30-baca-47a6-b75a-862a492c8e2f",
+    "revisionNumber": 1,
+    "source": "ai",
+    "notes": "",
+    "agenda": [
+      {
+        "title": "Introduction and Role Overview",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Technical Skills and Experience Discussion",
+        "durationMinutes": 15
+      },
+      {
+        "title": "Project and Problem-Solving Exploration",
+        "durationMinutes": 10
+      },
+      {
+        "title": "Compensation and Expectations",
+        "durationMinutes": 5
+      },
+      {
+        "title": "Q&A and Closing Remarks",
+        "durationMinutes": 10
+      }
+    ],
+    "questions": [
+      {
+        "id": null,
+        "category": "technical_depth",
+        "rationale": "Đánh giá khả năng tối ưu hóa cơ sở dữ liệu và cải thiện hiệu suất hệ thống.",
+        "orderIndex": 0,
+        "questionText": "Bạn có thể chia sẻ chi tiết về cách bạn đã \"tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms\" không?",
+        "citationSource": "cv",
+        "contextCitation": "Tối ưu truy vấn PostgreSQL giúp giảm thời gian phản hồi API từ 800ms xuống 200ms.",
+        "evaluationRubric": {
+          "poor": "Không thể giải thích rõ ràng cách tối ưu hóa đã thực hiện.",
+          "excellent": "Cung cấp chi tiết về các kỹ thuật tối ưu hóa và tác động cụ thể đến hiệu suất.",
+          "acceptable": "Giải thích được cách tối ưu hóa cơ bản và kết quả đạt được."
+        },
+        "targetSkillOrGap": "PostgreSQL Optimization"
+      },
+      {
+        "id": null,
+        "category": "missing_skill",
+        "rationale": "Xác định mức độ quen thuộc của ứng viên với Docker, một kỹ năng còn thiếu theo JD.",
+        "orderIndex": 1,
+        "questionText": "Bạn đã từng làm việc với Docker chưa? Nếu có, bạn đã sử dụng nó như thế nào trong các dự án trước đây?",
+        "citationSource": "jd",
+        "contextCitation": "Đóng gói và triển khai ứng dụng bằng Docker.",
+        "evaluationRubric": {
+          "poor": "Chưa từng làm việc với Docker hoặc không có kiến thức cơ bản.",
+          "excellent": "Thành thạo Docker và có kinh nghiệm triển khai ứng dụng phức tạp.",
+          "acceptable": "Có kiến thức cơ bản về Docker và đã sử dụng trong một số dự án nhỏ."
+        },
+        "targetSkillOrGap": "Docker"
+      },
+      {
+        "id": null,
+        "category": "project_probe",
+        "rationale": "Hiểu rõ hơn về khả năng giải quyết vấn đề và kinh nghiệm thực tế của ứng viên.",
+        "orderIndex": 2,
+        "questionText": "Trong dự án xây dựng dịch vụ đối soát giao dịch ngân hàng, bạn đã gặp phải những thách thức gì và bạn đã giải quyết chúng như thế nào?",
+        "citationSource": "cv",
+        "contextCitation": "Xây dựng dịch vụ đối soát giao dịch ngân hàng bằng Python và Celery.",
+        "evaluationRubric": {
+          "poor": "Không thể mô tả rõ ràng thách thức hoặc cách giải quyết.",
+          "excellent": "Cung cấp chi tiết về thách thức, cách giải quyết sáng tạo và kết quả đạt được.",
+          "acceptable": "Mô tả được thách thức và cách giải quyết cơ bản."
+        },
+        "targetSkillOrGap": "Problem Solving"
+      },
+      {
+        "id": null,
+        "category": "timeline_verification",
+        "rationale": "Xác minh thông tin thời gian làm việc để đảm bảo tính chính xác của CV.",
+        "orderIndex": 3,
+        "questionText": "Bạn có thể xác nhận thời gian làm việc tại Công ty phần mềm A và Công ty fintech B không?",
+        "citationSource": "cv",
+        "contextCitation": "Backend Developer — Công ty phần mềm A (07/2021 - 06/2023)",
+        "evaluationRubric": {
+          "poor": "Không thể xác nhận hoặc có sự mâu thuẫn trong thông tin thời gian.",
+          "excellent": "Xác nhận chi tiết và cung cấp thêm thông tin về vai trò và trách nhiệm.",
+          "acceptable": "Xác nhận được thời gian làm việc với thông tin nhất quán."
+        },
+        "targetSkillOrGap": "Timeline Verification"
+      },
+      {
+        "id": null,
+        "category": "compensation_expectation",
+        "rationale": "Hiểu rõ hơn về kỳ vọng của ứng viên để đảm bảo sự phù hợp với ngân sách công ty.",
+        "orderIndex": 4,
+        "questionText": "Bạn có thể chia sẻ về kỳ vọng đãi ngộ của mình cho vị trí này không?",
+        "citationSource": "none",
+        "contextCitation": null,
+        "evaluationRubric": {
+          "poor": "Không thể đưa ra kỳ vọng rõ ràng hoặc không thực tế.",
+          "excellent": "Kỳ vọng rõ ràng, hợp lý và linh hoạt theo điều kiện công ty.",
+          "acceptable": "Đưa ra kỳ vọng rõ ràng và hợp lý."
+        },
+        "targetSkillOrGap": "Compensation Expectation"
+      }
+    ],
+    "durationMinutes": 45
+  },
+  "draft": null,
+  "job": {
+    "id": "a844f02a-e626-495d-8c5a-06756c48d467",
+    "state": "succeeded",
+    "attempts": 2,
+    "errorCode": null
+  }
+}

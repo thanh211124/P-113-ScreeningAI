@@ -1,0 +1,47 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Env files — chỉ commit .env.example làm template
+.env
+.env.*
+!.env.example
+.env.production.example
+
+# Docker & Web server
+docker-compose*.yml
+Dockerfile*
+.dockerignore
+Caddyfile
+Caddyfile.prod
+Caddyfile*
+
+# Documentation & Specifications
+docs/
+ARCHITECTURE.md
+DEPLOY_AWS.md
+
+# Helper scripts
+_pyrun.cmd
+_pyrun.sh
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?

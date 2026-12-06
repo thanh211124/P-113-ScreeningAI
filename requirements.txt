@@ -1,8 +1,9 @@
 # Core
 fastapi>=0.141.0
 uvicorn[standard]>=0.34.0
-pydantic>=2.13.0
+pydantic[email]>=2.13.0  # [email]: EmailStr trong src/api/auth.py cần email-validator
 pydantic-settings>=2.7.0
+email-validator>=2.0.0
 python-dotenv>=1.0.0
 
 # AI / LangChain (pin floor theo phiên bản đã verify 2026-09 — xem cost-management.md về chọn model)
@@ -13,10 +14,25 @@ langchain-openai>=1.6.0        # GPT series
 langchain-anthropic>=1.7.0     # Claude series
 # langchain-google-genai>=4.4.0 # Gemini series (uncomment nếu dùng)
 
-# Database (uncomment as needed)
-# sqlalchemy>=2.0.0
-# alembic>=1.14.0
-# psycopg2-binary>=2.9.0
+# Database (PostgreSQL + async SQLAlchemy + Alembic + pgvector)
+sqlalchemy[asyncio]>=2.0.36
+asyncpg>=0.30.0
+pgvector>=0.3.6
+alembic>=1.14.0
+
+# Auth (JWT + Password hashing + Google OAuth)
+pyjwt>=2.10.0
+bcrypt>=4.2.0
+google-auth>=2.36.0
+python-multipart>=0.0.18
+
+# Storage (MinIO / S3) & PDF/Image OCR Parsing
+boto3>=1.35.0
+pymupdf>=1.25.0
+pillow>=11.0.0
+pytesseract>=0.3.13
+cryptography>=44.0.0
+reportlab>=4.2.0
 
 # Vector Store (uncomment as needed)
 # chromadb>=0.5.0
@@ -29,3 +45,4 @@ httpx>=0.28.0
 
 # Eval
 pyyaml>=6.0
+tzdata>=2024.1

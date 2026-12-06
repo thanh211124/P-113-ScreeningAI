@@ -5,11 +5,13 @@
 
 ## 0. Quick Rehydrate (≤ 60s)
 
-- **Project**: [TÊN PRODUCT CỦA TEAM] — [1 câu mô tả].
-- **Stack**: Python 3.11 / FastAPI / LangGraph / LangChain / [frontend?].
-- **Dev**: `uvicorn src.main:app --reload` (backend), `[lệnh frontend]`.
-- **Test**: `make test`. **Eval**: `python eval/run_eval.py`.
-- **Env**: copy `.env.example` → `.env`, thêm `OPENAI_API_KEY` (optional — mock-first).
+- **Project**: BO-01 — AI Agent Sàng lọc & Chấm điểm CV theo JD (Screening Agent).
+- **Domain**: Hỗ trợ vận hành – Back Office doanh nghiệp.
+- **Stack**: Python 3.12 / FastAPI / LangGraph / LangChain / SQLAlchemy 2.0 Async / PostgreSQL (Neon) / Alembic.
+- **Database**: PostgreSQL hosted trên Neon (`DATABASE_URL` trong `.env`), quản lý bởi SQLAlchemy async engine + Alembic migrations.
+- **Dev**: `uvicorn src.main:app --reload` (backend).
+- **DB Init & Seed**: `python -m src.db.init_db`.
+- **Migrations**: `alembic upgrade head`.
 
 ## 0.1 Current Invariants (để không drift)
 
