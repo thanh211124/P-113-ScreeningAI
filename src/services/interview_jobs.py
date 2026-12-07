@@ -7,7 +7,7 @@ import logging
 import uuid
 from datetime import timedelta
 
-from openai import APIStatusError
+from openai import APIStatusError, APITimeoutError
 from pydantic import ValidationError
 from sqlalchemy import and_, exists, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -60,18 +60,35 @@ async def run_interview_worker_loop(
                     last_reconcile_at = now_mono
 
                 # Kiểm tra nhanh không mở transaction nếu chưa có job pending/running
-                has_work = False
+                now = utc_now()
+                has_due_work = False
+                next_available_at = None
                 async with read_factory() as rdb:
-                    has_work = (
+                    has_due_work = (
                         await rdb.scalar(
                             select(InterviewGenerationJob.id)
-                            .where(InterviewGenerationJob.state.in_(["pending", "running"]))
+                            .where(
+                                or_(
+                                    and_(InterviewGenerationJob.state == "pending", InterviewGenerationJob.available_at <= now),
+                                    and_(InterviewGenerationJob.state == "running", InterviewGenerationJob.lease_until < now),
+                                )
+                            )
                             .limit(1)
                         )
                     ) is not None
+                    if not has_due_work:
+                        next_available_at = await rdb.scalar(
+                            select(InterviewGenerationJob.available_at)
+                            .where(
+                                InterviewGenerationJob.state == "pending",
+                                InterviewGenerationJob.available_at > now,
+                            )
+                            .order_by(InterviewGenerationJob.available_at.asc())
+                            .limit(1)
+                        )
 
                 processed = False
-                if has_work:
+                if has_due_work:
                     processed = await process_one(session_factory)
                     # Drain up to 3 concurrent generation jobs when backlog exists
                     if processed:
@@ -84,13 +101,17 @@ async def run_interview_worker_loop(
                 if processed:
                     idle_wait = base_interval
                 else:
+                    sleep_timeout = idle_wait
+                    if next_available_at is not None:
+                        until_next = max(1.0, (next_available_at - utc_now()).total_seconds())
+                        sleep_timeout = min(idle_wait, until_next)
                     waiters: list[asyncio.Task[object]] = [asyncio.create_task(wake_event.wait())]
                     if stop_event is not None:
                         waiters.append(asyncio.create_task(stop_event.wait()))
                     try:
                         done_waiters, _ = await asyncio.wait(
                             waiters,
-                            timeout=idle_wait,
+                            timeout=sleep_timeout,
                             return_when=asyncio.FIRST_COMPLETED,
                         )
                     finally:
@@ -98,7 +119,7 @@ async def run_interview_worker_loop(
                             if not w.done():
                                 w.cancel()
                         await asyncio.gather(*waiters, return_exceptions=True)
-                    if wake_event.is_set():
+                    if wake_event.is_set() or next_available_at is not None:
                         idle_wait = base_interval
                     elif not done_waiters:
                         idle_wait = min(30.0, idle_wait * 2.0)
@@ -116,7 +137,7 @@ async def run_interview_worker_loop(
 def generation_error_code(exc: Exception) -> str:
     if isinstance(exc, InterviewError):
         return exc.code
-    if isinstance(exc, TimeoutError):
+    if isinstance(exc, (TimeoutError, APITimeoutError)):
         return "INTERVIEW_LLM_TIMEOUT"
     if isinstance(exc, ValidationError):
         return "INTERVIEW_PLAN_SCHEMA_INVALID"
@@ -131,7 +152,25 @@ def generation_error_code(exc: Exception) -> str:
     return "INTERVIEW_PLAN_GENERATION_FAILED"
 
 
-async def on_final_decision(db, screening, actor_id):
+_EXPLICIT_DIFFICULTIES = frozenset({"easy", "medium", "hard"})
+
+
+def encode_job_mode(base_mode: str, difficulty: str) -> str:
+    clean_base = base_mode.split(":", 1)[0]
+    if difficulty in _EXPLICIT_DIFFICULTIES:
+        return f"{clean_base}:{difficulty}"
+    return clean_base
+
+
+def parse_job_difficulty(mode: str | None) -> str:
+    if isinstance(mode, str) and ":" in mode:
+        _, _, diff = mode.partition(":")
+        if diff in _EXPLICIT_DIFFICULTIES:
+            return diff
+    return "progressive"
+
+
+async def on_final_decision(db, screening, actor_id, *, difficulty: str = "progressive"):
     from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_version
 
     if not get_interview_settings().enabled:
@@ -145,7 +184,8 @@ async def on_final_decision(db, screening, actor_id):
     version = get_hitl_version(screening)
     await db.execute(insert(InterviewGenerationJob).values(
         id=uuid.uuid4(), screening_id=screening.id, approval_version=version,
-        generation_key=f"initial:{screening.id}:{version}:{PROMPT_VERSION}", mode="initial", state="pending", attempts=0,
+        generation_key=f"initial:{screening.id}:{version}:{PROMPT_VERSION}",
+        mode=encode_job_mode("initial", difficulty), state="pending", attempts=0,
         requested_version=0, available_at=utc_now(), created_by_id=actor_id,
     ).on_conflict_do_nothing(index_elements=["generation_key"]))
     wake_interview_worker()
@@ -214,7 +254,7 @@ async def claim_job(session_factory, screening_id: uuid.UUID | None = None):
         job.state, job.lease_token = "running", token
         job.lease_until = now + timedelta(seconds=settings.lease_seconds)
         job.attempts += 1
-        result = (job.id, token, job.screening_id, job.approval_version)
+        result = (job.id, token, job.screening_id, job.approval_version, parse_job_difficulty(job.mode))
         await db.commit()
         return result
 
@@ -233,7 +273,7 @@ async def process_one(session_factory, generator=generate_interview_plan,
     claim = await claim_job(session_factory, screening_id=screening_id)
     if claim is None:
         return False
-    job_id, token, screening_id, approval_version = claim
+    job_id, token, screening_id, approval_version, difficulty = claim
     try:
         async with session_factory() as db:
             screening, campaign = await load_screening(db, screening_id)
@@ -242,7 +282,8 @@ async def process_one(session_factory, generator=generate_interview_plan,
                 raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Lần duyệt đã thay đổi.")
             context = await build_context(db, screening, campaign)
             fingerprint = context_hash(context)
-        content = await asyncio.wait_for(generator(context), timeout=get_interview_settings().llm_timeout_seconds)
+        gen_context = {**context, "difficulty": difficulty} if difficulty != "progressive" else context
+        content = await asyncio.wait_for(generator(gen_context), timeout=get_interview_settings().llm_timeout_seconds)
         validate_grounding(content, context)
         async with session_factory() as db:
             screening, campaign = await load_screening(db, screening_id, lock=True)
@@ -273,7 +314,7 @@ async def process_one(session_factory, generator=generate_interview_plan,
                                      "INTERVIEW_LLM_ACCESS_DENIED", "INTERVIEW_LLM_MODEL_NOT_FOUND")
                 job.state = "cancelled" if cancelled else ("failed" if permanent or job.attempts >= get_interview_settings().max_attempts else "pending")
                 job.error_code = code
-                job.available_at = utc_now() + timedelta(seconds=30 if job.attempts == 1 else 120)
+                job.available_at = utc_now() + timedelta(seconds=5 if job.attempts == 1 else 15)
                 job.lease_token, job.lease_until = None, None
                 await db.commit()
     return True

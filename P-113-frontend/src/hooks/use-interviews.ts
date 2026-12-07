@@ -1,7 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { activateInterviewDraft, generateInterviewPlan, getInterviewCandidates, getInterviewPlan, getManagerPreference, updateInterviewPlan, updateManagerPreference } from '@/api/interviews'
-import type { ManagerPreference } from '@/types/interviews'
-import type { InterviewContent } from '@/types/interviews'
+import type { InterviewContent, ManagerPreference, PlanDifficultyMode } from '@/types/interviews'
 
 export const interviewKeys = {
   candidates: (campaignId: string) => ['interviews', campaignId, 'candidates'] as const,
@@ -48,16 +47,39 @@ export function useInterviewPlan(campaignId: string, screeningId: string) {
     refetchIntervalInBackground: false,
     refetchInterval: (query) => {
       const state = query.state.data?.state
-      return state === 'pending' || state === 'running' ? 4000 : false
+      const jobState = query.state.data?.job?.state
+      const isActive = state === 'pending' || state === 'running' || jobState === 'pending' || jobState === 'running'
+      return isActive ? 4000 : false
     },
   })
 }
 
 export function useInterviewActions(campaignId: string, screeningId: string) {
   const client = useQueryClient()
-  const refresh = () => client.invalidateQueries({ queryKey: interviewKeys.plan(campaignId, screeningId) })
-  const generate = useMutation({ mutationFn: (input: { mode: 'initial' | 'retry' | 'regenerate'; version: number }) => generateInterviewPlan(campaignId, screeningId, input.mode, input.version), onSuccess: refresh })
-  const save = useMutation({ mutationFn: (input: { content: InterviewContent; version: number }) => updateInterviewPlan(campaignId, screeningId, input.content, input.version), onSuccess: refresh })
-  const activate = useMutation({ mutationFn: (input: { revisionId: string; version: number }) => activateInterviewDraft(campaignId, screeningId, input.revisionId, input.version), onSuccess: refresh })
+  const refresh = () => Promise.all([
+    client.invalidateQueries({ queryKey: interviewKeys.plan(campaignId, screeningId) }),
+    client.invalidateQueries({ queryKey: interviewKeys.candidates(campaignId) }),
+  ])
+  const generate = useMutation({
+    mutationFn: (input: { mode: 'initial' | 'retry' | 'regenerate'; version: number; difficulty?: PlanDifficultyMode }) => generateInterviewPlan(campaignId, screeningId, input.mode, input.version, input.difficulty ?? 'progressive'),
+    onSuccess: (updated) => {
+      client.setQueryData(interviewKeys.plan(campaignId, screeningId), updated)
+      return refresh()
+    },
+  })
+  const save = useMutation({
+    mutationFn: (input: { content: InterviewContent; version: number }) => updateInterviewPlan(campaignId, screeningId, input.content, input.version),
+    onSuccess: (updated) => {
+      client.setQueryData(interviewKeys.plan(campaignId, screeningId), updated)
+      return refresh()
+    },
+  })
+  const activate = useMutation({
+    mutationFn: (input: { revisionId: string; version: number }) => activateInterviewDraft(campaignId, screeningId, input.revisionId, input.version),
+    onSuccess: (updated) => {
+      client.setQueryData(interviewKeys.plan(campaignId, screeningId), updated)
+      return refresh()
+    },
+  })
   return { generate, save, activate }
 }

@@ -31,10 +31,14 @@ def export_markdown(candidate_label: str, job_title: str, payload: dict, version
         lines.extend(["", "## Thông tin liên hệ"])
         for key, label in [("full_name", "Họ tên"), ("email", "Email"), ("phone", "Số điện thoại")]:
             lines.append(f"- {label}: {_safe(contact.get(key))}")
+    difficulty_labels = {"easy": "Dễ", "medium": "Vừa", "hard": "Khó"}
     lines.extend(["", "## Câu hỏi"])
     for i, q in enumerate(sorted(payload["questions"], key=lambda x: x["orderIndex"]), start=1):
+        diff_label = difficulty_labels.get(str(q.get("difficulty") or ""))
         lines.extend(["", f"### {i}. {_safe(q['questionText'])}", f"**Lý do:** {_safe(q['rationale'])}",
                       f"**Trọng tâm:** {_safe(q['targetSkillOrGap'])}"])
+        if diff_label:
+            lines.append(f"**Mức độ:** {diff_label}")
         if q.get("contextCitation"):
             lines.append(f"**Căn cứ ({q['citationSource']}):** {_safe(q['contextCitation'])}")
         rubric = q["evaluationRubric"]
