@@ -36,10 +36,16 @@ from src.schemas.interview import (
 from src.security.dependencies import get_current_user
 from src.services.compensation_calculator import calculate_compensation, policy_for
 from src.services.hitl_service import HITLStatus, derive_hitl_status, get_hitl_version, user_role_str
-from src.services.interview_context import context_hash, validate_grounding
+from src.services.interview_context import (
+    build_grounding_sources,
+    build_screening_summary,
+    context_hash,
+    matches_input_hash,
+    validate_grounding,
+)
 from src.services.interview_errors import InterviewError
 from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
-from src.services.interview_jobs import on_final_decision, wake_interview_worker
+from src.services.interview_jobs import encode_job_mode, on_final_decision, wake_interview_worker
 from src.services.interview_repository import (
     activate_revision,
     add_revision,
@@ -88,13 +94,16 @@ async def envelope(db, screening, campaign):
     status = ("ready_with_draft" if draft else "ready") if active else (job.state if job else "not_generated")
     if status == "succeeded":
         status = "ready_with_draft"
+    context = await build_context(db, screening, campaign)
     return {"screeningId": str(screening.id), "maskedCode": screening.candidate.masked_code, "state": status,
             "activeVersion": state.edit_version if state else 0,
             "sourceChanged": bool(active and (active.approval_version != get_hitl_version(screening) or
-                                              active.input_hash != context_hash(await build_context(db, screening, campaign)))),
+                                              not matches_input_hash(active.input_hash, context))),
             "activePlan": {"planId": str(state.active_plan_id), **revision_out(active)} if active else None,
             "draft": revision_out(draft),
-            "job": {"id": str(job.id), "state": job.state, "attempts": job.attempts, "errorCode": job.error_code} if job else None}
+            "job": {"id": str(job.id), "state": job.state, "attempts": job.attempts, "errorCode": job.error_code} if job else None,
+            "groundingSources": build_grounding_sources(context),
+            "screeningSummary": build_screening_summary(screening, campaign, context)}
 
 
 @router.get("/campaigns/{campaign_id}/interviews")
@@ -125,15 +134,62 @@ async def list_interviews(campaign_id: uuid.UUID, user: CurrentUser, db: ReadDB,
     rows = [s for s in rows if derive_hitl_status(s) == HITLStatus.FINAL_SHORTLISTED]
     page_rows = rows[(page - 1) * size:page * size]
     state_map: dict[uuid.UUID, InterviewPlanState] = {}
+    job_map: dict[uuid.UUID, InterviewGenerationJob] = {}
+    rev_num_map: dict[uuid.UUID, int] = {}
     if page_rows:
         s_ids = [s.id for s in page_rows]
+        version_map = {s.id: get_hitl_version(s) for s in page_rows}
         states = (await db.scalars(select(InterviewPlanState).where(InterviewPlanState.screening_id.in_(s_ids)))).all()
         state_map = {st.screening_id: st for st in states}
+        jobs = (
+            await db.scalars(
+                select(InterviewGenerationJob)
+                .where(InterviewGenerationJob.screening_id.in_(s_ids))
+                .order_by(InterviewGenerationJob.created_at.desc(), InterviewGenerationJob.id.desc())
+            )
+        ).all()
+        for jb in jobs:
+            if jb.screening_id not in job_map and jb.approval_version == version_map.get(jb.screening_id):
+                job_map[jb.screening_id] = jb
+        rev_ids = {
+            rid
+            for rid in (
+                *(st.active_revision_id for st in states),
+                *(jb.result_revision_id for jb in job_map.values()),
+            )
+            if rid is not None
+        }
+        if rev_ids:
+            rev_rows = (
+                await db.execute(
+                    select(InterviewPlanRevision.id, InterviewPlanRevision.revision_number)
+                    .where(InterviewPlanRevision.id.in_(rev_ids))
+                )
+            ).all()
+            rev_num_map = {rid: rnum for rid, rnum in rev_rows}
     items = []
     for s in page_rows:
         state = state_map.get(s.id)
-        items.append({"screeningId": str(s.id), "maskedCode": s.candidate.masked_code, "rank": s.rank_position,
-                      "activeVersion": state.edit_version if state else 0})
+        job = job_map.get(s.id)
+        has_active = bool(state and state.active_revision_id)
+        active_rev_num = rev_num_map.get(state.active_revision_id, 0) if state and state.active_revision_id else 0
+        draft_rev_num = rev_num_map.get(job.result_revision_id, 0) if job and job.result_revision_id else 0
+        if job and job.state in ("pending", "running"):
+            plan_status = job.state
+        elif has_active:
+            plan_status = "ready_with_draft" if draft_rev_num > active_rev_num else "ready"
+        elif job:
+            plan_status = "ready_with_draft" if job.state == "succeeded" else job.state
+        else:
+            plan_status = "not_generated"
+        items.append({
+            "screeningId": str(s.id),
+            "maskedCode": s.candidate.masked_code,
+            "rank": s.rank_position,
+            "overallScore": round(float(s.overall_score), 1) if s.overall_score is not None else None,
+            "activeVersion": state.edit_version if state else 0,
+            "planStatus": plan_status,
+        })
     return {"items": items, "total": len(rows), "page": page, "size": size}
 
 
@@ -194,7 +250,7 @@ async def request_generation(campaign_id: uuid.UUID, screening_id: uuid.UUID, pa
     if payload.mode == "initial":
         if state.active_revision_id:
             return await envelope(db, screening, campaign)
-        await on_final_decision(db, screening, user.id)
+        await on_final_decision(db, screening, user.id, difficulty=payload.difficulty)
     elif payload.mode == "retry":
         job = (await db.scalars(select(InterviewGenerationJob).where(
             InterviewGenerationJob.screening_id == screening.id,
@@ -203,6 +259,7 @@ async def request_generation(campaign_id: uuid.UUID, screening_id: uuid.UUID, pa
         if job is None or job.state not in ("failed", "pending", "running"):
             raise InterviewError(409, "INTERVIEW_RETRY_UNAVAILABLE", "Không có tác vụ lỗi để thử lại.")
         if job.state == "failed":
+            job.mode = encode_job_mode(job.mode, payload.difficulty)
             job.state, job.attempts, job.error_code, job.available_at = "pending", 0, None, utc_now()
     else:
         key = f"manual:{user.id}:{screening.id}:{payload.request_key}"
@@ -212,7 +269,8 @@ async def request_generation(campaign_id: uuid.UUID, screening_id: uuid.UUID, pa
             raise InterviewError(409, "IDEMPOTENCY_KEY_CONFLICT", "Khóa request đã dùng với nội dung khác.")
         if prior is None:
             db.add(InterviewGenerationJob(id=uuid.uuid4(), screening_id=screening.id, generation_key=key,
-                                          approval_version=get_hitl_version(screening), mode="regenerate", state="pending",
+                                          approval_version=get_hitl_version(screening),
+                                          mode=encode_job_mode("regenerate", payload.difficulty), state="pending",
                                           requested_version=state.edit_version, request_fingerprint=fingerprint, created_by_id=user.id))
     await db.commit()
     wake_interview_worker()
@@ -229,7 +287,7 @@ async def edit_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload: Pl
         raise InterviewError(409, "INTERVIEW_PLAN_NOT_READY", "Chưa có kế hoạch để chỉnh sửa.")
     content = PlanContent.model_validate(payload.model_dump(exclude={"expected_version"}))
     context = await build_context(db, screening, campaign)
-    validate_grounding(content, context)
+    validate_grounding(content, context, allow_ungrounded_manual=True)
     revision = await add_revision(db, state, screening, content, source="manual", input_hash=context_hash(context), user_id=user.id)
     await activate_revision(db, state, screening, revision, user.id)
     await db.commit()
@@ -245,7 +303,7 @@ async def activate_plan(campaign_id: uuid.UUID, screening_id: uuid.UUID, payload
     if revision is None or revision.screening_id != screening.id:
         raise InterviewError(404, "INTERVIEW_RESOURCE_NOT_FOUND", "Không tìm thấy bản nháp.")
     context = await build_context(db, screening, campaign)
-    if revision.input_hash != context_hash(context):
+    if not matches_input_hash(revision.input_hash, context):
         raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Nguồn hồ sơ đã thay đổi.")
     validate_grounding(PlanContent.model_validate(revision.payload), context)
     await activate_revision(db, state, screening, revision, user.id)
@@ -299,7 +357,7 @@ async def export_interview(campaign_id: uuid.UUID, screening_id: uuid.UUID, payl
     state = await plan_state(db, screening.id)
     check_version(state, payload.expected_version)
     revision = await db.get(InterviewPlanRevision, state.active_revision_id) if state.active_revision_id else None
-    if revision is None or revision.approval_version != get_hitl_version(screening) or revision.input_hash != context_hash(await build_context(db, screening, campaign)):
+    if revision is None or revision.approval_version != get_hitl_version(screening) or not matches_input_hash(revision.input_hash, await build_context(db, screening, campaign)):
         raise InterviewError(409, "INTERVIEW_DRAFT_STALE", "Chưa có kế hoạch hợp lệ cho lần duyệt này.")
     contact = None
     candidate_label = screening.candidate.masked_code

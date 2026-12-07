@@ -9,10 +9,10 @@ from openai import APIStatusError
 from src.interview_config import get_interview_settings
 from src.schemas.interview import CompensationInput, ExportRequest, PlanContent
 from src.services.compensation_calculator import calculate_compensation, policy_for, progressive_tax
-from src.services.interview_context import build_interview_context, validate_grounding
+from src.services.interview_context import build_grounding_sources, build_interview_context, validate_grounding
 from src.services.interview_errors import InterviewError
 from src.services.interview_export import export_markdown, question_pdf_disposition, render_pdf
-from src.services.interview_jobs import generation_error_code
+from src.services.interview_jobs import encode_job_mode, generation_error_code, parse_job_difficulty
 from src.services.pii_vault import decrypt_payload, encrypt_payload
 
 
@@ -105,12 +105,69 @@ def test_grounding_catches_fake_evidence_and_identifiers():
     content = make_plan(context)
     validate_grounding(content, context)
     content.questions[0].context_citation = "Năng lực không có trong CV"
-    with pytest.raises(InterviewError):
+    with pytest.raises(InterviewError, match="Câu 1:.*CV"):
+        validate_grounding(content, context)
+    content = make_plan(context)
+    content.questions[0].citation_source = "none"
+    content.questions[0].context_citation = "Trích dẫn bất kỳ"
+    with pytest.raises(InterviewError, match="Câu 1:.*Không cần"):
+        validate_grounding(content, context)
+    content = make_plan(context)
+    content.questions[0].context_citation = "Yêu cầu Python và SQL"
+    content.questions[0].citation_source = "cv"
+    with pytest.raises(InterviewError, match="đổi nguồn sang JD"):
         validate_grounding(content, context)
     content = make_plan(context)
     content.notes = "Email: fixture@example.test"
     with pytest.raises(InterviewError):
         validate_grounding(content, context)
+
+
+def test_manual_edit_allows_open_ended_question_while_still_blocking_fake_citations():
+    context = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python", "missingSkills": ["SQL"], "warnings": []}
+    content = make_plan(context)
+    extra = content.questions[0].model_copy(update={
+        "category": "open_ended",
+        "question_text": "Bạn mong đợi môi trường làm việc và cách phối hợp trong nhóm như thế nào?",
+        "rationale": "Đánh giá mức độ phù hợp văn hóa đội ngũ.",
+        "target_skill_or_gap": "Văn hóa làm việc",
+        "context_citation": None,
+        "citation_source": "none",
+        "order_index": 5,
+    })
+    content.questions.append(extra)
+    # Strict AI mode rejects ungrounded open-ended questions
+    with pytest.raises(InterviewError, match="Câu 6:"):
+        validate_grounding(content, context)
+    # Manual HR mode allows open-ended question without citation
+    validate_grounding(content, context, allow_ungrounded_manual=True)
+    # Manual HR mode still blocks missing citation when CV/JD source is selected
+    content.questions[5].citation_source = "cv"
+    with pytest.raises(InterviewError, match="Câu 6:.*CV"):
+        validate_grounding(content, context, allow_ungrounded_manual=True)
+    # Manual HR mode still blocks fabricated citation
+    content.questions[5].context_citation = "5 năm Kubernetes tại Google"
+    with pytest.raises(InterviewError, match="Câu 6:.*CV"):
+        validate_grounding(content, context, allow_ungrounded_manual=True)
+
+
+def test_build_grounding_sources_returns_verbatim_quotes_that_pass_validation():
+    context = {
+        "cv": "- Phát triển hệ thống xử lý dữ liệu bằng Python và FastAPI\n- Tối ưu truy vấn PostgreSQL cho báo cáo",
+        "jd": "Job Title: Backend Engineer\nMandatory Skills: Python, SQL\n- Thiết kế REST API hiệu năng cao",
+        "verifiedQuotes": ["Phát triển hệ thống xử lý dữ liệu bằng Python và FastAPI"],
+        "missingSkills": ["SQL"],
+        "warnings": [],
+    }
+    sources = build_grounding_sources(context)
+    assert sources["cvQuotes"][0] == "Phát triển hệ thống xử lý dữ liệu bằng Python và FastAPI"
+    assert any("Thiết kế REST API hiệu năng cao" in q for q in sources["jdQuotes"])
+    content = make_plan(context)
+    content.questions[0].context_citation = sources["cvQuotes"][0]
+    content.questions[0].citation_source = "cv"
+    content.questions[1].context_citation = sources["jdQuotes"][0]
+    content.questions[1].citation_source = "jd"
+    validate_grounding(content, context, allow_ungrounded_manual=True)
 
 
 def test_interview_context_redacts_candidate_name_from_legacy_anonymized_cv():
@@ -340,3 +397,70 @@ async def test_interview_planner_repairs_schema_before_grounding(monkeypatch):
     assert len(calls) == 2
     assert "đúng schema" in calls[1]["messages"][-1]["content"]
     assert len(plan.questions) == 5
+
+
+def test_difficulty_mode_parsing_and_plan_sanitizer():
+    import json
+
+    from src.schemas.interview import GenerateRequest
+    from src.services.interview_planner import _llm_plan_json_schema, _sanitize_raw_plan_json
+
+    assert encode_job_mode("regenerate", "progressive") == "regenerate"
+    assert encode_job_mode("regenerate:easy", "hard") == "regenerate:hard"
+    assert encode_job_mode("initial", "medium") == "initial:medium"
+    assert parse_job_difficulty("regenerate") == "progressive"
+    assert parse_job_difficulty("regenerate:easy") == "easy"
+    assert parse_job_difficulty("initial:hard") == "hard"
+    assert parse_job_difficulty("regenerate:unknown") == "progressive"
+    req = GenerateRequest.model_validate({
+        "mode": "regenerate",
+        "difficulty": "hard",
+        "expectedVersion": 2,
+        "requestKey": "11111111-1111-1111-1111-111111111111",
+    })
+    assert req.difficulty == "hard"
+    no_warn_enum = _llm_plan_json_schema(include_warning_categories=False)["$defs"]["InterviewQuestionIn"]["properties"]["category"]["enum"]
+    assert "open_ended" not in no_warn_enum
+    assert "timeline_verification" not in no_warn_enum
+    assert "document_clarification" not in no_warn_enum
+    with_warn_enum = _llm_plan_json_schema(include_warning_categories=True)["$defs"]["InterviewQuestionIn"]["properties"]["category"]["enum"]
+    assert "timeline_verification" in with_warn_enum and "open_ended" not in with_warn_enum
+    sanitized = json.loads(_sanitize_raw_plan_json(json.dumps({
+        "notes": None,
+        "questions": [
+            {"category": "technical_depth", "difficulty": "HARD"},
+            {"category": "project_probe", "difficulty": "invalid_value"},
+            {"category": "compensation_expectation", "targetSkillOrGap": "", "difficulty": "easy"},
+        ],
+    })))
+    assert sanitized["notes"] == ""
+    assert sanitized["questions"][0]["difficulty"] == "hard"
+    assert sanitized["questions"][1]["difficulty"] is None
+    assert sanitized["questions"][2]["difficulty"] is None
+    assert sanitized["questions"][2]["targetSkillOrGap"] == "Kỳ vọng đãi ngộ"
+
+
+def test_context_hash_ignores_preferences_and_keeps_legacy_compatibility():
+    import hashlib
+    import json
+
+    from src.services.interview_context import context_hash, matches_input_hash
+
+    base_ctx = {"jd": "Yêu cầu Python và SQL", "cv": "Dự án xử lý dữ liệu bằng Python", "missingSkills": ["SQL"]}
+    with_pref = {
+        **base_ctx,
+        "managerPreferences": {"department": "Engineering", "priorityTopics": ["SQL indexing"]},
+        "difficulty": "hard",
+    }
+    assert context_hash(base_ctx) == context_hash(with_pref)
+    assert matches_input_hash(context_hash(base_ctx), with_pref)
+    # Bản ghi cũ lỡ băm cả managerPreferences vẫn được chấp nhận khi preference chưa đổi
+    legacy_hash = hashlib.sha256(
+        json.dumps(
+            {k: v for k, v in with_pref.items() if k != "difficulty"},
+            sort_keys=True,
+            ensure_ascii=False,
+        ).encode()
+    ).hexdigest()
+    assert matches_input_hash(legacy_hash, with_pref)
+    assert not matches_input_hash("invalid-hash", with_pref)

@@ -1,6 +1,6 @@
 import { api } from '@/api/client'
 import { createRequestKey } from '@/lib/request-key'
-import type { CompensationRequest, CompensationResult, InterviewCandidate, InterviewContact, InterviewContent, InterviewEnvelope, ManagerPreference } from '@/types/interviews'
+import type { CompensationRequest, CompensationResult, InterviewCandidate, InterviewContact, InterviewContent, InterviewEnvelope, ManagerPreference, PlanDifficultyMode } from '@/types/interviews'
 
 const base = (campaignId: string, screeningId: string) => `/campaigns/${campaignId}/screenings/${screeningId}`
 
@@ -20,8 +20,8 @@ export async function updateManagerPreference(campaignId: string, screeningId: s
   return (await api.put<ManagerPreference>(`${base(campaignId, screeningId)}/interview/preferences`, preference)).data
 }
 
-export async function generateInterviewPlan(campaignId: string, screeningId: string, mode: 'initial' | 'retry' | 'regenerate', expectedVersion: number) {
-  return (await api.post<InterviewEnvelope>(`${base(campaignId, screeningId)}/interview/generations`, { mode, expectedVersion, requestKey: createRequestKey() })).data
+export async function generateInterviewPlan(campaignId: string, screeningId: string, mode: 'initial' | 'retry' | 'regenerate', expectedVersion: number, difficulty: PlanDifficultyMode = 'progressive') {
+  return (await api.post<InterviewEnvelope>(`${base(campaignId, screeningId)}/interview/generations`, { mode, difficulty, expectedVersion, requestKey: createRequestKey() })).data
 }
 
 export async function updateInterviewPlan(campaignId: string, screeningId: string, content: InterviewContent, expectedVersion: number) {
