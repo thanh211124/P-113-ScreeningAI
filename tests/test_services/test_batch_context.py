@@ -526,3 +526,46 @@ def test_resolve_queue_statuses_isolates_dev_machines_within_column_limit(monkey
     assert sws.resolve_queue_statuses() == ("queued_prod", "processing_prod")
 
 
+def test_default_dev_machine_scope_avoids_collision_in_generic_containers(monkeypatch, tmp_path):
+    from src.services import screening_worker_service as sws
+
+    dir_a = tmp_path / "container_a"
+    dir_b = tmp_path / "container_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+
+    monkeypatch.setattr(sws.socket, "gethostname", lambda: "localhost")
+    monkeypatch.setattr(sws.getpass, "getuser", lambda: "root")
+    monkeypatch.setattr(sws, "_read_machine_id", lambda: "")
+    monkeypatch.setattr(sws.uuid, "getnode", lambda: 123456789)
+
+    # Same container (two calls / two processes sharing /tmp) -> deterministic identical scope
+    monkeypatch.setattr(sws.tempfile, "gettempdir", lambda: str(dir_a))
+    scope_a1 = sws._default_dev_machine_scope()
+    scope_a2 = sws._default_dev_machine_scope()
+    assert scope_a1 == scope_a2
+
+    # Different container with identical generic hostname/user/node -> distinct scope via per-container salt
+    monkeypatch.setattr(sws.tempfile, "gettempdir", lambda: str(dir_b))
+    scope_b = sws._default_dev_machine_scope()
+    assert scope_b != scope_a1
+
+
+def test_validate_batch_context_no_catastrophic_backtracking_on_crafted_input():
+    import time
+
+    crafted_inputs = [
+        ("ignore " * 140).strip(),
+        ("give set force always return " * 34).strip(),
+        ("bo qua khong can xet " * 45).strip(),
+        ("tat ca ung vien " * 60).strip(),
+    ]
+    t0 = time.perf_counter()
+    for payload in crafted_inputs:
+        assert len(payload) <= MAX_BATCH_CONTEXT_CHARS
+        validate_batch_context(payload, "prefer")
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 0.2, f"Expected linear-time validation (<200ms), got {elapsed:.3f}s"
+
+
+

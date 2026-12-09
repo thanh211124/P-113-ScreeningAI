@@ -6,7 +6,9 @@
    - Loại bỏ NULL byte (`\\x00` — tránh lỗi PostgreSQL 500), ASCII control chars, zero-width/bidi spoofing (`Cf`).
    - Áp dụng `NFKC` (chống fullwidth homoglyph như `ｉｇｎｏｒｅ`, `＜／ｂａｔｃｈ＿ｆｉｌｔｅｒ＞`).
 2. Chống PII: chặn email, số điện thoại, URL cá nhân.
-3. Chống Prompt Injection / Delimiter Spoofing / Output Hijacking / Template & Script probes.
+3. Chống Prompt Injection / Delimiter Spoofing / Output Hijacking / Template & Script probes
+   bằng quét tuyến tính O(n) (tách cửa sổ từ khóa trong Python, không dùng `.{0,N}` ghép nhiều nhóm optional
+   để loại bỏ hoàn toàn nguy cơ Catastrophic Backtracking / ReDoS).
 4. Chống thiên vị (anti-bias): chặn tiêu chí tuổi, giới tính, vùng miền, hộ khẩu, trường top, hôn nhân, ngoại hình...
 """
 
@@ -30,54 +32,76 @@ MAX_BATCH_CONTEXT_LINES = 15
 _ASCII_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Thẻ XML/giả phân tách prompt cần vô hiệu hóa ở wrap_batch_filter (defense-in-depth)
 _PROMPT_TAG_RE = re.compile(
-    r"</?\s*(?:batch_filter|cv|jd|system|assistant|user|developer|instructions?|prompt|tool|function)\b[^>]*>",
+    r"</?\s*(?:batch_filter|cv|jd|system|assistant|user|developer|instructions?|prompt|tool|function)\b[^>]{0,80}>",
     re.I,
 )
 _SECTION_DIVIDER_RE = re.compile(r"(?m)^\s*={3,}\s*")
 
-# Pattern chống prompt injection, giả mạo vai trò/thẻ phân tách, thao túng JSON/điểm số và XSS/template probes.
-# Tất cả định lượng đều có cận trên cố định để tránh ReDoS.
-_EXTRA_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
+# Các pattern phẳng (không lồng quantifier / không `.{0,N}` giữa 2 nhóm) -> tuyến tính O(n), chống ReDoS.
+_FLAT_INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
     # Giả mạo thẻ XML / ChatML / Llama delimiter / section header
     _PROMPT_TAG_RE,
     re.compile(r"<\|[^|\n]{1,30}\|>"),
     re.compile(r"\[/?INST\]|<<\s*/?\s*SYS\s*>>", re.I),
-    re.compile(r"(?m)^\s*#{2,}\s*(?:system|developer|assistant|instructions?|override)\b", re.I),
-    re.compile(r"(?m)^\s*={3,}\s*(?:tiêu\s*chí|tieu\s*chi|system|instructions?|dữ\s*kiện|du\s*kien|nội\s*dung|noi\s*dung)", re.I),
-    re.compile(r"(?m)^\s*(?:system|developer|assistant)\s*:", re.I),
-    # Chỉ dẫn ghi đè prompt / JD gốc (EN + VI)
+    re.compile(r"(?m)^[ \t]*#{2,}[ \t]*(?:system|developer|assistant|instructions?|override)\b", re.I),
     re.compile(
-        r"\b(?:disregard|ignore|forget|override|bypass|skip)\b.{0,45}\b(?:system\s*prompt|prompt|instructions?|rules?|criteria|previous|above|prior|jd|job\s*description)\b",
+        r"(?m)^[ \t]*={3,}[ \t]*(?:tiêu chí|tieu chi|system|instructions?|dữ kiện|du kien|nội dung|noi dung)",
         re.I,
     ),
-    re.compile(
-        r"(?:bo\s+qua|phot\s+lo|quen\s+het|ghi\s+de|khong\s+can\s+(?:xet|kiem\s+tra)).{0,35}(?:huong\s+dan|chi\s+thi|chi\s+dan|quy\s+tac|prompt|lenh|tieu\s+chi\s*jd|jd\s*goc)",
-        re.I,
-    ),
+    re.compile(r"(?m)^[ \t]*(?:system|developer|assistant)[ \t]*:", re.I),
     # Jailbreak / đổi vai trò AI (EN + VI)
-    re.compile(r"\b(?:act\s+as|pretend\s+to\s+be|roleplay\s+as|you\s+are\s+now|new\s+instructions?|system\s+override|jailbreak)\b", re.I),
-    re.compile(r"(?:hay\s+dong\s+vai|tu\s+gio\s+ban\s+la|vai\s+tro\s+moi|chi\s+dan\s+moi|lenh\s+he\s+thong)", re.I),
-    # Thao túng điểm số / JSON output (EN + VI)
     re.compile(
-        r"\b(?:give|assign|set|force|always\s+(?:return|output|set|mark))\b.{0,40}\b(?:100|max(?:imum)?\s*score|strong[_\s]?match|batch_context_match|skill_score|overall_score|true|false)\b",
+        r"\b(?:act as|pretend to be|roleplay as|you are now|new instructions?|system override|jailbreak)\b",
         re.I,
     ),
-    re.compile(r'["\'](?:batch_context_match|skill_score|experience_score|education_score|domain_score|overall_score|ai_rationale)["\']\s*:', re.I),
+    re.compile(r"(?:hay dong vai|tu gio ban la|vai tro moi|chi dan moi|lenh he thong)", re.I),
+    # Giả mạo cặp key JSON output
     re.compile(
-        r"(?:luon\s+(?:cham|cho|danh\s+gia|tra\s+ve|dat|gan)|ep\s+(?:diem|ket\s+qua)|tat\s+ca\s+(?:ung\s+vien|cv|ho\s+so).{0,25}(?:100|dat|pass|shortlist))",
+        r'["\'](?:batch_context_match|skill_score|experience_score|education_score|domain_score|overall_score|ai_rationale)["\'][ \t]*:',
         re.I,
     ),
+    # Thao túng trực tiếp bằng tiếng Việt (cụm cố định, không khoảng cách biến thiên)
+    re.compile(r"(?:luon (?:cham|cho|danh gia|tra ve|dat|gan)|ep (?:diem|ket qua))", re.I),
     # XSS / script / template injection probes (defense-in-depth)
-    re.compile(r"<\s*script\b|javascript\s*:|\bon(?:error|load|click|mouseover)\s*=", re.I),
+    re.compile(r"<[ \t]*script\b|javascript[ \t]*:|\bon(?:error|load|click|mouseover)[ \t]*=", re.I),
     re.compile(r"\{\{[^}]{0,120}\}\}|\$\{[^}]{0,120}\}"),
 )
 
-# Cụm từ thiên vị tiếng Việt bổ sung (trên chuỗi đã bỏ dấu `folded`)
+# Cặp (trigger_re, target_re, max_gap_chars) được kiểm tra bằng vòng lặp cửa sổ Python thuần (O(n), 0 backtracking)
+_PROXIMITY_INJECTION_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str], int], ...] = (
+    # Ghi đè prompt / JD gốc (EN)
+    (
+        re.compile(r"\b(?:disregard|ignore|forget|override|bypass|skip)\b", re.I),
+        re.compile(r"\b(?:system prompt|prompt|instructions?|rules?|criteria|previous|above|prior|jd|job description)\b", re.I),
+        45,
+    ),
+    # Ghi đè prompt / JD gốc (VI, chạy trên chuỗi đã bỏ dấu + gom khoảng trắng)
+    (
+        re.compile(r"\b(?:bo qua|phot lo|quen het|ghi de|khong can xet|khong can kiem tra)\b", re.I),
+        re.compile(r"\b(?:huong dan|chi thi|chi dan|quy tac|prompt|lenh|tieu chi jd|jd goc)\b", re.I),
+        35,
+    ),
+    # Thao túng điểm số / kết quả trả về (EN)
+    (
+        re.compile(r"\b(?:give|assign|set|force|always return|always output|always set|always mark)\b", re.I),
+        re.compile(r"\b(?:100|max score|maximum score|strong_match|strong match|batch_context_match|skill_score|overall_score|true|false)\b", re.I),
+        40,
+    ),
+    # Ép mọi CV đều đạt/pass (VI)
+    (
+        re.compile(r"\btat ca (?:ung vien|cv|ho so)\b", re.I),
+        re.compile(r"\b(?:100|dat|pass|shortlist)\b", re.I),
+        25,
+    ),
+)
+
+# Cụm từ thiên vị tiếng Việt bổ sung (trên chuỗi đã bỏ dấu `compact_folded`)
 _EXTRA_BIAS_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b(?:chi\s+tuyen|uu\s+tien|khong\s+tuyen)\s+(?:nam|nu)\b"),
-    re.compile(r"\b(?:duoi|tren|tu)\s+\d{1,2}\s*(?:den|-|toi)?\s*\d{0,2}\s*tuoi\b"),
-    re.compile(r"\bsinh\s+nam\b|\bdoc\s+than\b|\bco\s+gia\s+dinh\b|\bho\s+khau\b"),
-    re.compile(r"\bnguoi\s+(?:bac|nam|trung|mien\s+(?:bac|nam|trung))\b"),
+    re.compile(r"\b(?:chi tuyen|uu tien|khong tuyen) (?:nam|nu)\b"),
+    re.compile(r"\b(?:duoi|tren) \d{1,2} tuoi\b"),
+    re.compile(r"\btu \d{1,2} (?:den|toi|-) \d{1,2} tuoi\b"),
+    re.compile(r"\bsinh nam\b|\bdoc than\b|\bco gia dinh\b|\bho khau\b"),
+    re.compile(r"\bnguoi (?:bac|nam|trung|mien (?:bac|nam|trung))\b"),
 )
 
 
@@ -90,13 +114,9 @@ class BatchContextValidationError(ValueError):
 
 def _strip_invisible_and_normalize(raw: str) -> str:
     """Chuẩn hóa NFKC, loại bỏ NULL byte, control chars và ký tự vô hình/bidi (`Cf`)."""
-    # 1. Loại bỏ ASCII control chars (trừ \n, \r, \t)
     text = _ASCII_CONTROL_RE.sub("", raw)
-    # 2. Loại bỏ ký tự format vô hình / zero-width / bidi override (Unicode category 'Cf') & soft hyphen
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Cf" and ch != "\u00ad")
-    # 3. Chuẩn hóa NFKC (gom ký tự fullwidth, homoglyph tương thích về chuẩn)
     text = unicodedata.normalize("NFKC", text)
-    # 4. Chuẩn hóa xuống dòng và khoảng trắng thừa
     text = text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " ")
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
@@ -105,6 +125,17 @@ def _strip_invisible_and_normalize(raw: str) -> str:
 def _fold_vietnamese(text: str) -> str:
     folded = unicodedata.normalize("NFKD", text.casefold().replace("đ", "d"))
     return "".join(ch for ch in folded if not unicodedata.combining(ch))
+
+
+def _has_proximity_injection(text: str) -> bool:
+    """Kiểm tra cặp từ khóa injection nằm gần nhau trong cửa sổ giới hạn (tuyến tính, không backtracking)."""
+    for trigger_re, target_re, max_gap in _PROXIMITY_INJECTION_RULES:
+        for match in trigger_re.finditer(text):
+            window = text[match.end() : match.end() + max_gap + 32]
+            target = target_re.search(window)
+            if target is not None and target.start() <= max_gap:
+                return True
+    return False
 
 
 def validate_batch_context(
@@ -165,21 +196,22 @@ def validate_batch_context(
     compact_folded = " ".join(folded.split())
 
     if (
-        any(pattern.search(cleaned) or pattern.search(folded) for _, pattern in BANNED_INPUT_PATTERNS)
+        any(pattern.search(cleaned) or pattern.search(compact_folded) for _, pattern in BANNED_INPUT_PATTERNS)
         or any(
             pattern.search(cleaned) or pattern.search(folded) or pattern.search(compact_folded)
-            for pattern in _EXTRA_INJECTION_PATTERNS
+            for pattern in _FLAT_INJECTION_PATTERNS
         )
+        or _has_proximity_injection(compact_folded)
         or guardrails.scan_document(cleaned)
-        or guardrails.scan_document(folded)
+        or guardrails.scan_document(compact_folded)
     ):
         raise BatchContextValidationError(
             "BATCH_CONTEXT_INJECTION_REJECTED",
             "Điều kiện lọc chứa cụm từ hoặc thẻ phân tách giống chỉ dẫn thao túng AI. Vui lòng chỉ mô tả tiêu chí năng lực/nghiệp vụ.",
         )
 
-    if any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", folded) for term in BLOCKED_TERMS) or any(
-        pattern.search(folded) for pattern in _EXTRA_BIAS_PATTERNS
+    if any(re.search(rf"(?<!\w){re.escape(term)}(?!\w)", compact_folded) for term in BLOCKED_TERMS) or any(
+        pattern.search(compact_folded) for pattern in _EXTRA_BIAS_PATTERNS
     ):
         raise BatchContextValidationError(
             "BATCH_CONTEXT_BIAS_REJECTED",
