@@ -48,6 +48,20 @@ function getFileExtension(name: string): string {
   return dot >= 0 ? name.slice(dot + 1).toUpperCase() : 'FILE'
 }
 
+const ZERO_WIDTH_BIDI_RE = /[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g
+
+function stripControlChars(text: string): string {
+  let out = ''
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code <= 0x08 || code === 0x0b || code === 0x0c || (code >= 0x0e && code <= 0x1f) || code === 0x7f) {
+      continue
+    }
+    out += text[i]
+  }
+  return out.replace(ZERO_WIDTH_BIDI_RE, '')
+}
+
 function getFileCategory(name: string): { label: string; kind: 'zip' | 'cert' | 'cv' } {
   const lower = name.toLowerCase()
   if (lower.endsWith('.zip')) return { label: 'Gói ZIP', kind: 'zip' }
@@ -142,9 +156,7 @@ export default function BatchResumeUploadDialog({
     const parsedScore = Math.max(0, Math.min(100, Number(minScore) || 80))
     const batchFiles = [...files]
     // Loại bỏ ký tự điều khiển / zero-width trước khi gửi; backend vẫn kiểm duyệt 2 lớp đầy đủ
-    const cleanedContext = batchContext
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
-      .trim()
+    const cleanedContext = stripControlChars(batchContext).trim()
     if (cleanedContext.length > 1000) {
       toast.error('Điều kiện lọc bổ sung tối đa 1000 ký tự.')
       return
