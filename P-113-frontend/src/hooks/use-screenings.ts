@@ -12,7 +12,6 @@ import {
   runAutoShortlist,
   submitDraftOverride,
   submitFinalDecision,
-  toggleShortlist,
   uploadResumesBatch,
   withdrawDraftOverride,
   type BatchUploadOptions,
@@ -27,7 +26,6 @@ import type {
   OverrideDecisionInput,
   ProposeReviewInput,
   ScreeningListParams,
-  ShortlistToggleInput,
 } from '@/types/api'
 
 export function useScreenings(campaignId: string, params: ScreeningListParams) {
@@ -79,18 +77,6 @@ export function useUploadResumesBatch(campaignId: string) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.campaign(campaignId) })
-    },
-  })
-}
-
-export function useToggleShortlist(campaignId: string) {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: ({ screeningId, input }: { screeningId: string; input?: ShortlistToggleInput }) =>
-      toggleShortlist(campaignId, screeningId, input),
-    onSuccess: (updated) => {
-      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screeningDetail(campaignId, updated.id) })
-      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId) })
     },
   })
 }
