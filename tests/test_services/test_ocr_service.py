@@ -6,7 +6,7 @@ import io
 import uuid
 from types import SimpleNamespace
 
-import fitz
+import pymupdf
 import pytest
 
 from src.models.campaign import JDSourceType
@@ -20,7 +20,7 @@ from src.services.ocr_service import (
 
 
 def _make_text_pdf() -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     page.insert_text(
         (40, 60),
@@ -34,19 +34,19 @@ def _make_text_pdf() -> bytes:
 
 def _make_scanned_pdf(num_pages: int = 1) -> bytes:
     """Tạo PDF dạng scan (chỉ chứa ảnh pixmap, 0 ký tự text layer)."""
-    doc = fitz.open()
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 200, 120), 0)
+    doc = pymupdf.open()
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 200, 120), 0)
     pix.clear_with(245)
     for _ in range(num_pages):
         page = doc.new_page(width=595, height=842)
-        page.insert_image(fitz.Rect(40, 40, 400, 260), pixmap=pix)
+        page.insert_image(pymupdf.Rect(40, 40, 400, 260), pixmap=pix)
     data = doc.tobytes()
     doc.close()
     return data
 
 
 def _make_sample_png() -> bytes:
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 120, 60), 0)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 120, 60), 0)
     pix.clear_with(255)
     return pix.tobytes("png")
 
@@ -220,7 +220,7 @@ async def test_ensure_redacted_pdf_key_uses_anonymized_text_renderer_for_scanned
     assert key == f"resumes/{job_id}/{candidate_id}/redacted.pdf"
     assert storage.downloads == 0
     assert storage.uploaded_pdf is not None
-    with fitz.open(stream=io.BytesIO(storage.uploaded_pdf), filetype="pdf") as doc:
+    with pymupdf.open(stream=io.BytesIO(storage.uploaded_pdf), filetype="pdf") as doc:
         text = doc[0].get_text("text")
         assert "CAND-OCR1" in text
         assert "Le Van Cuong" not in text
@@ -244,3 +244,51 @@ def test_concurrent_batch_scanned_pdfs_are_thread_safe():
 
     assert len(results) == 7
     assert all(r.used_ocr and r.ocr_pages == 2 and "FastAPI" in r.text for r in results)
+
+
+def test_extract_pdf_bundle_data_single_pass_extracts_text_and_links():
+    from src.services.jd_parser import extract_pdf_bundle_data
+
+    doc = pymupdf.open()
+    page = doc.new_page(width=595, height=842)
+    rect = pymupdf.Rect(40, 60, 260, 82)
+    page.insert_text((40, 75), "View AWS Certificate", fontsize=12)
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": rect, "uri": "https://www.credly.com/badges/abc-123"})
+    page.insert_text(
+        (40, 110),
+        "Senior Backend Engineer with 5 years of Python, FastAPI, PostgreSQL and Docker experience.",
+        fontsize=11,
+    )
+    pdf_bytes = doc.tobytes()
+    doc.close()
+
+    text, used_ocr, engine, links = extract_pdf_bundle_data(pdf_bytes, enable_ocr=True, max_links=20)
+    assert used_ocr is False
+    assert engine is None
+    assert "FastAPI" in text
+    assert any(uri == "https://www.credly.com/badges/abc-123" and "AWS Certificate" in anchor for uri, anchor in links)
+
+
+def test_extract_pdf_bundle_data_scanned_pdf_triggers_ocr(monkeypatch):
+    from src.config import get_settings
+    from src.services import ocr_service
+    from src.services.jd_parser import extract_pdf_bundle_data
+
+    monkeypatch.setattr(get_settings(), "ocr_enabled", True)
+    monkeypatch.setattr(
+        ocr_service,
+        "run_ocr_on_page_slots",
+        lambda slots, **kw: OCRResult(
+            text="NGUYEN VAN B\nSenior Python Backend Engineer - FastAPI, PostgreSQL, Docker, 4 years experience.",
+            used_ocr=True,
+            engine="tesseract",
+            ocr_pages=len(slots),
+            total_pages=kw["total_pages"],
+        ),
+    )
+
+    text, used_ocr, engine, links = extract_pdf_bundle_data(_make_scanned_pdf(1), enable_ocr=True, max_links=10)
+    assert used_ocr is True
+    assert engine == "tesseract"
+    assert "FastAPI" in text
+    assert links == []

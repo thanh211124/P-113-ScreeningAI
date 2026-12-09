@@ -22,6 +22,7 @@ import unicodedata
 import zipfile
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
+from functools import lru_cache
 from typing import Any
 from xml.etree import ElementTree
 
@@ -139,49 +140,119 @@ def extract_text(content: bytes, source_type: JDSourceType) -> str:
     return text
 
 
-def _extract_pdf_with_meta(content: bytes, *, enable_ocr: bool = True) -> tuple[str, bool, str | None]:
-    import fitz  # pymupdf — import muộn để module dùng được khi chỉ parse text
+def extract_pdf_bundle_data(
+    content: bytes,
+    *,
+    enable_ocr: bool = True,
+    max_links: int = 0,
+) -> tuple[str, bool, str | None, list[tuple[str, str]]]:
+    """Đọc PDF đúng 1 lượt `pymupdf.open`: trích native text, render sẵn trang scan & thu thập link nhúng."""
+    import pymupdf  # import muộn để module dùng được khi chỉ parse text
 
     from src.config import get_settings
-    from src.services.ocr_service import PYMUPDF_LOCK
+    from src.services.ocr_service import (
+        PYMUPDF_LOCK,
+        pixmap_to_jpeg_bytes,
+        run_ocr_on_page_slots,
+    )
 
-    min_page_chars = get_settings().ocr_min_page_chars
+    settings = get_settings()
+    min_page_chars = settings.ocr_min_page_chars
+    ocr_active = enable_ocr and settings.ocr_enabled and (settings.ocr_engine or "auto") != "off"
+    max_ocr_pages = settings.ocr_max_pages
+    dpi = settings.ocr_dpi
+
+    pages: list[str] = []
+    page_slots: list[tuple[str, bytes | None]] = []
+    embedded_links: list[tuple[str, str]] = []
+    warnings: list[str] = []
     has_scanned_page = False
+    queued_ocr_pages = 0
+    total_pages = 0
+
     try:
         with PYMUPDF_LOCK:
-            with fitz.open(stream=content, filetype="pdf") as doc:
+            with pymupdf.open(stream=content, filetype="pdf") as doc:
                 if doc.needs_pass:
                     raise JDParseError("ENCRYPTED_JD_FILE", "File PDF có mật khẩu, không đọc được.")
-                pages: list[str] = []
+                total_pages = doc.page_count
                 for page in doc:
                     p_text = page.get_text("text", sort=True) or ""
-                    if len(p_text.strip()) < min_page_chars:
-                        has_scanned_page = True
+                    stripped = p_text.strip()
                     pages.append(p_text)
+
+                    if len(stripped) < min_page_chars:
+                        has_scanned_page = True
+                        if ocr_active and queued_ocr_pages < max_ocr_pages:
+                            pix = page.get_pixmap(dpi=dpi, alpha=False)
+                            try:
+                                page_img = pixmap_to_jpeg_bytes(pix)
+                            finally:
+                                pix = None
+                            page_slots.append((stripped, page_img))
+                            queued_ocr_pages += 1
+                        else:
+                            if ocr_active and queued_ocr_pages == max_ocr_pages:
+                                warnings.append(
+                                    f"PDF scan vượt quá giới hạn {max_ocr_pages} trang OCR — các trang sau được bỏ qua."
+                                )
+                                queued_ocr_pages += 1
+                            page_slots.append((stripped, None))
+                    else:
+                        page_slots.append((stripped, None))
+
+                    if max_links > 0 and len(embedded_links) < max_links:
+                        try:
+                            for link in page.get_links():
+                                uri = str(link.get("uri") or "")
+                                if not uri.lower().startswith(("http://", "https://")):
+                                    continue
+                                anchor = ""
+                                rect = link.get("from")
+                                if rect is not None:
+                                    anchor = (page.get_textbox(rect) or "").strip()
+                                embedded_links.append((uri, re.sub(r"\s+", " ", anchor)[:200]))
+                                if len(embedded_links) >= max_links:
+                                    break
+                        except Exception:  # noqa: BLE001 — link nhúng chỉ là thông tin phụ
+                            pass
+
+            if has_scanned_page or max_links > 0:
+                try:
+                    pymupdf.TOOLS.store_shrink(100)
+                except Exception:  # noqa: BLE001
+                    pass
     except JDParseError:
         raise
     except Exception as exc:  # pymupdf ném nhiều loại lỗi khác nhau cho file hỏng
         raise JDParseError("CORRUPTED_JD_FILE", "File PDF bị hỏng hoặc không đọc được.") from exc
 
     text = "\n".join(pages)
-    ocr_warnings: list[str] = []
-    if (has_scanned_page or len(text.strip()) < MIN_JD_TEXT_LENGTH) and enable_ocr and get_settings().ocr_enabled:
-        from src.services.ocr_service import extract_pdf_text_with_ocr
-
-        ocr_res = extract_pdf_text_with_ocr(content)
-        ocr_warnings = list(ocr_res.warnings)
+    if (has_scanned_page or len(text.strip()) < MIN_JD_TEXT_LENGTH) and ocr_active:
+        ocr_res = run_ocr_on_page_slots(
+            page_slots,
+            total_pages=total_pages,
+            warnings=warnings,
+            min_page_chars=min_page_chars,
+        )
+        warnings = list(ocr_res.warnings)
         if len(ocr_res.text.strip()) > len(text.strip()):
             text = ocr_res.text
             if len(text.strip()) >= MIN_JD_TEXT_LENGTH:
-                return text, ocr_res.used_ocr, ocr_res.engine
+                return normalize_text(text), ocr_res.used_ocr, ocr_res.engine, embedded_links
 
     if len(text.strip()) < MIN_JD_TEXT_LENGTH:
-        extra = f" ({'; '.join(ocr_warnings)})" if ocr_warnings else ""
+        extra = f" ({'; '.join(warnings)})" if warnings else ""
         raise JDParseError(
             "JD_NO_TEXT_LAYER",
             f"PDF không có lớp văn bản (bản scan không đọc được chữ){extra}. Vui lòng tải bản scan rõ nét hơn hoặc PDF xuất từ Word.",
         )
-    return text, False, None
+    return normalize_text(text), False, None, embedded_links
+
+
+def _extract_pdf_with_meta(content: bytes, *, enable_ocr: bool = True) -> tuple[str, bool, str | None]:
+    text, used_ocr, engine, _ = extract_pdf_bundle_data(content, enable_ocr=enable_ocr, max_links=0)
+    return text, used_ocr, engine
 
 
 def _extract_pdf(content: bytes) -> str:
@@ -722,6 +793,7 @@ def _parse_employment(text: str) -> EmploymentType:
     return EmploymentType.FULL_TIME
 
 
+@lru_cache(maxsize=2048)
 def _skill_regex(term: str) -> re.Pattern[str]:
     # \b không dùng được cho "C++", "C#", ".NET" → tự định nghĩa biên từ.
     return re.compile(rf"(?<![\w+#.]){re.escape(term)}(?![\w+#])", re.I)

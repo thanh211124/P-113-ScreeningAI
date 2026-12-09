@@ -16,6 +16,7 @@ import unicodedata
 import uuid
 import zipfile
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
@@ -50,6 +51,7 @@ from src.services.jd_parser import (
     _to_number,
     build_skill_vocabulary,
     detect_source_type,
+    extract_pdf_bundle_data,
     extract_text_with_meta,
     normalize_text,
 )
@@ -352,6 +354,15 @@ def group_flat_files_into_bundles(
     """
     if not raw_files:
         return [], []
+
+    # Fast-path: nếu toàn bộ file có tên CV rõ ràng và không file nào có dấu hiệu chứng chỉ -> bỏ qua mở PyMuPDF ở HTTP request
+    all_explicit_cvs = all(
+        _PRIMARY_CV_NAME_RE.search(_fold_vi(PurePosixPath(name).stem))
+        and not _CERT_FILENAME_RE.search(_fold_vi(PurePosixPath(name).stem))
+        for name, _ in raw_files
+    )
+    if all_explicit_cvs:
+        return [CandidateFileBundle(primary_file=(name, data)) for name, data in raw_files], []
 
     cv_entries: list[dict[str, Any]] = []
     cert_entries: list[dict[str, Any]] = []
@@ -1483,9 +1494,17 @@ def parse_cv_bytes(
             f"File CV vượt quá giới hạn {MAX_SINGLE_CV_BYTES // (1024 * 1024)} MB.",
         )
 
+    embedded_links: list[tuple[str, str]] | None = None
     try:
         source_type = detect_source_type(filename, content, allow_images=True)
-        raw_text, ocr_used, ocr_engine = extract_text_with_meta(content, source_type, enable_ocr=True)
+        if source_type == JDSourceType.PDF:
+            raw_text, ocr_used, ocr_engine, embedded_links = extract_pdf_bundle_data(
+                content,
+                enable_ocr=True,
+                max_links=MAX_EMBEDDED_LINKS,
+            )
+        else:
+            raw_text, ocr_used, ocr_engine = extract_text_with_meta(content, source_type, enable_ocr=True)
     except JDParseError as exc:
         raise CVParseError(exc.code.replace("JD_", "CV_"), exc.message) from exc
 
@@ -1498,7 +1517,9 @@ def parse_cv_bytes(
     )
     parsed.ocr_used = ocr_used
     parsed.ocr_engine = ocr_engine
-    _merge_embedded_links(parsed, extract_embedded_links(content, source_type))
+    if embedded_links is None:
+        embedded_links = extract_embedded_links(content, source_type)
+    _merge_embedded_links(parsed, embedded_links)
     return parsed
 
 
@@ -1522,12 +1543,12 @@ def extract_embedded_links(content: bytes, source_type: JDSourceType) -> list[tu
 
 
 def _pdf_links(content: bytes) -> list[tuple[str, str]]:
-    import fitz
+    import pymupdf
 
     from src.services.ocr_service import PYMUPDF_LOCK
 
     out: list[tuple[str, str]] = []
-    with PYMUPDF_LOCK, fitz.open(stream=content, filetype="pdf") as doc:
+    with PYMUPDF_LOCK, pymupdf.open(stream=content, filetype="pdf") as doc:
         for page in doc:
             for link in page.get_links():
                 uri = str(link.get("uri") or "")
@@ -1754,14 +1775,23 @@ def _merge_attachments(
     attachment_blocks: list[str] = []
     combined_att_anon_lines: list[str] = []
 
-    for idx, item in enumerate(attachments, start=1):
+    normalized_items: list[tuple[str, bytes, str]] = []
+    for item in attachments:
         if isinstance(item, MatchedAttachment):
-            att_name, att_bytes, att_method = item.filename, item.content, item.match_method
+            normalized_items.append((item.filename, item.content, item.match_method))
         else:
             att_name, att_bytes = item
-            att_method = "folder"
+            normalized_items.append((att_name, att_bytes, "folder"))
 
-        raw_att = _extract_attachment_text_safe(att_name, att_bytes)
+    if len(normalized_items) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(normalized_items))) as pool:
+            raw_att_texts = list(
+                pool.map(lambda entry: _extract_attachment_text_safe(entry[0], entry[1]), normalized_items)
+            )
+    else:
+        raw_att_texts = [_extract_attachment_text_safe(att_name, att_bytes) for att_name, att_bytes, _ in normalized_items]
+
+    for idx, ((att_name, att_bytes, att_method), raw_att) in enumerate(zip(normalized_items, raw_att_texts, strict=True), start=1):
         # Kiểm tra chủ sở hữu trên văn bản GỐC (trước khi che PII) — xem src/services/certificate_verifier.py
         check = verify_certificate(
             raw_att,

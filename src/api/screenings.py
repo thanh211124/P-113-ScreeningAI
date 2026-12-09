@@ -141,7 +141,13 @@ from src.services.screening_worker_service import (
     wake_screening_worker,
 )
 from src.services.shortlist_service import rerank_campaign_screenings
-from src.services.storage_service import StorageError, StorageService, build_redacted_s3_key, get_storage_service
+from src.services.storage_service import (
+    StorageError,
+    StorageService,
+    build_redacted_s3_key,
+    cache_staged_file_bytes,
+    get_storage_service,
+)
 
 router = APIRouter(prefix="/campaigns", tags=["Batch CV Screening & Shortlist"])
 candidate_documents_router = APIRouter(tags=["Candidate Document Preview"])
@@ -755,11 +761,20 @@ def _serialize_extraction_batch(
     if done_count >= total and total > 0:
         progress_pct = 100
 
+    effective_status = batch.status
+    if effective_status in ("queued", "processing") and len(items) > 0 and queued_count == 0 and processing_count == 0:
+        if processed_count == 0 and duplicate_count == 0 and failed_count > 0:
+            effective_status = "failed"
+        elif failed_count > 0:
+            effective_status = "completed_with_errors"
+        else:
+            effective_status = "completed"
+
     return ExtractionBatchStatusResponse(
         batch_id=str(batch.id),
         job_id=str(batch.job_id),
         campaign_title=campaign_title,
-        status=batch.status,  # type: ignore[arg-type]
+        status=effective_status,  # type: ignore[arg-type]
         total_files=total,
         queued_count=queued_count,
         processing_count=processing_count,
@@ -874,7 +889,9 @@ async def upload_resumes_batch(
     existing_hashes: set[str] = {h for h in existing_hash_rows if h} | {h for h in queued_hash_rows if h}
 
     # 3. Chỉ upload file nhị phân lên R2/S3 song song (KHÔNG parse PDF / KHÔNG gọi LLM trong HTTP request)
-    semaphore = asyncio.Semaphore(get_settings().cv_parse_concurrency)
+    settings = get_settings()
+    should_cache_staged = settings.embedded_screening_worker and settings.app_env != "test"
+    semaphore = asyncio.Semaphore(settings.cv_parse_concurrency)
     batch_seen_hashes: set[str] = set()
     work_items: list[tuple[CandidateFileBundle, str, bool]] = []
     for bundle in bundles:
@@ -895,6 +912,8 @@ async def upload_resumes_batch(
             campaign_id=job.id,
             file_hash=att_hash,
         )
+        if should_cache_staged:
+            cache_staged_file_bytes(meta["s3_key"], att.content)
         return {
             "fileName": att.filename[-255:],
             "s3Key": meta["s3_key"],
@@ -924,6 +943,8 @@ async def upload_resumes_batch(
                     primary_upload_task,
                     *att_upload_tasks,
                 )
+                if should_cache_staged:
+                    cache_staged_file_bytes(upload_meta["s3_key"], content)
                 return {
                     "filename": filename,
                     "status": "queued",
