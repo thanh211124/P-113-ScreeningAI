@@ -14,7 +14,7 @@ import unicodedata
 from pathlib import Path
 from typing import Any
 
-import fitz
+import pymupdf
 
 from src.services.certificate_verifier import URL_RE, classify_url
 from src.services.cv_parser import (
@@ -152,12 +152,12 @@ def _collect_regex_matches(page_text: str) -> list[str]:
 
 def _is_external_link(link: dict[str, Any]) -> bool:
     """Link trỏ ra ngoài file (http/https/mailto/tel/...). Link nhảy trang nội bộ (LINK_GOTO) được giữ."""
-    return bool(str(link.get("uri") or "").strip()) or link.get("kind") == fitz.LINK_LAUNCH
+    return bool(str(link.get("uri") or "").strip()) or link.get("kind") == pymupdf.LINK_LAUNCH
 
 
-def _is_whole_word_match(page: fitz.Page, rect: fitz.Rect) -> bool:
+def _is_whole_word_match(page: pymupdf.Page, rect: pymupdf.Rect) -> bool:
     """Kiểm tra vùng khớp có ranh giới từ độc lập hay chỉ là chuỗi con của từ kỹ thuật."""
-    expanded = fitz.Rect(rect.x0 - 2.0, rect.y0, rect.x1 + 2.0, rect.y1)
+    expanded = pymupdf.Rect(rect.x0 - 2.0, rect.y0, rect.x1 + 2.0, rect.y1)
     snippet = unicodedata.normalize("NFC", page.get_text("text", clip=expanded)).strip()
     exact = unicodedata.normalize("NFC", page.get_text("text", clip=rect)).strip()
     if not exact or not snippet:
@@ -166,11 +166,11 @@ def _is_whole_word_match(page: fitz.Page, rect: fitz.Rect) -> bool:
     return bool(re.search(pattern, snippet, flags=re.I))
 
 
-def _find_avatar_rects(page: fitz.Page) -> list[fitz.Rect]:
+def _find_avatar_rects(page: pymupdf.Page) -> list[pymupdf.Rect]:
     """Tìm ảnh chân dung / avatar ở phần đầu trang 1 để che vĩnh viễn."""
     page_w = float(page.rect.width)
     page_h = float(page.rect.height)
-    avatar_rects: list[fitz.Rect] = []
+    avatar_rects: list[pymupdf.Rect] = []
     seen_xrefs: set[int] = set()
 
     for img in page.get_images(full=True):
@@ -199,7 +199,7 @@ def redact_pdf_pii(
     """Tạo bản sao PDF đã xóa vĩnh viễn toàn bộ PII & avatar trên RAM bằng PyMuPDF.
 
     - Kiểm soát dung lượng (`MAX_REDACTION_PDF_BYTES`) và số trang (`MAX_REDACTION_PAGES`) chống OOM.
-    - Dùng `page.add_redact_annot(...)` + `page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)`
+    - Dùng `page.add_redact_annot(...)` + `page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS)`
       để phá hủy hẳn text stream & pixel ảnh bên dưới (không thể bôi đen copy/paste).
     - Dùng `garbage=2, deflate=True` (tránh đỉnh RAM cao của `garbage=4` full-stream dedup)
       và giải phóng bộ nhớ cache C của MuPDF (`store_shrink(100)`) ngay sau khi đóng file.
@@ -222,7 +222,7 @@ def _redact_pdf_pii_locked(
     *,
     masked_code: str = "CAND",
 ) -> bytes:
-    doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     try:
         if doc.page_count > MAX_REDACTION_PAGES:
             raise ValueError(
@@ -273,7 +273,7 @@ def _redact_pdf_pii_locked(
                 uri = str(link.get("uri") or "")
                 link_rect = link.get("from")
                 if link_rect is not None and _PII_LINK_URI_RE.search(uri):
-                    page.add_redact_annot(fitz.Rect(link_rect), fill=_REDACT_FILL)
+                    page.add_redact_annot(pymupdf.Rect(link_rect), fill=_REDACT_FILL)
                 try:
                     page.delete_link(link)
                 except Exception:  # noqa: BLE001
@@ -285,7 +285,7 @@ def _redact_pdf_pii_locked(
                     page.add_redact_annot(avatar_rect, fill=_REDACT_FILL)
 
             # Permanently erase underlying text streams and redacted image pixels
-            page.apply_redactions(images=fitz.PDF_REDACT_IMAGE_PIXELS)
+            page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS)
 
         # Strip PDF metadata (prevents author/title name leakage)
         doc.set_metadata(
@@ -303,7 +303,7 @@ def _redact_pdf_pii_locked(
     finally:
         doc.close()
         try:
-            fitz.TOOLS.store_shrink(100)
+            pymupdf.TOOLS.store_shrink(100)
         except Exception:  # noqa: BLE001
             pass
 
@@ -322,7 +322,7 @@ def render_anonymized_text_to_pdf(
     from src.services.ocr_service import PYMUPDF_LOCK
 
     with PYMUPDF_LOCK:
-        doc = fitz.open()
+        doc = pymupdf.open()
         try:
             font_file = str(_FONT_PATH) if _FONT_PATH.is_file() else None
             font_name = "notosans" if font_file else "helv"
@@ -386,7 +386,7 @@ def render_anonymized_text_to_pdf(
         finally:
             doc.close()
             try:
-                fitz.TOOLS.store_shrink(100)
+                pymupdf.TOOLS.store_shrink(100)
             except Exception:  # noqa: BLE001
                 pass
 

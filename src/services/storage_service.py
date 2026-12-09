@@ -15,7 +15,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import threading
+import time
 import uuid
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -27,6 +30,56 @@ from botocore.exceptions import BotoCoreError, ClientError
 from src.config import Settings, get_settings
 
 logger = logging.getLogger(__name__)
+
+
+_STAGED_CACHE_MAX_BYTES = 64 * 1024 * 1024
+_STAGED_CACHE_MAX_ENTRY_BYTES = 16 * 1024 * 1024
+_STAGED_CACHE_TTL_SECONDS = 120.0
+_STAGED_CACHE_LOCK = threading.Lock()
+_STAGED_FILE_CACHE: OrderedDict[str, tuple[float, bytes]] = OrderedDict()
+_STAGED_CACHE_TOTAL_BYTES = 0
+
+
+def _purge_expired_staged_locked(now: float) -> None:
+    global _STAGED_CACHE_TOTAL_BYTES
+    expired_keys = [k for k, (exp, _) in _STAGED_FILE_CACHE.items() if exp <= now]
+    for k in expired_keys:
+        _, blob = _STAGED_FILE_CACHE.pop(k)
+        _STAGED_CACHE_TOTAL_BYTES = max(0, _STAGED_CACHE_TOTAL_BYTES - len(blob))
+
+
+def cache_staged_file_bytes(s3_key: str, data: bytes) -> None:
+    """Lưu tạm bytes vừa upload lên R2/S3 cho embedded worker đọc lại ngay (0ms), tự giải phóng sau 1 lần đọc."""
+    global _STAGED_CACHE_TOTAL_BYTES
+    if not s3_key or not data or len(data) > _STAGED_CACHE_MAX_ENTRY_BYTES:
+        return
+    now = time.monotonic()
+    with _STAGED_CACHE_LOCK:
+        _purge_expired_staged_locked(now)
+        if s3_key in _STAGED_FILE_CACHE:
+            _, prev = _STAGED_FILE_CACHE.pop(s3_key)
+            _STAGED_CACHE_TOTAL_BYTES = max(0, _STAGED_CACHE_TOTAL_BYTES - len(prev))
+        while _STAGED_FILE_CACHE and _STAGED_CACHE_TOTAL_BYTES + len(data) > _STAGED_CACHE_MAX_BYTES:
+            _, oldest = _STAGED_FILE_CACHE.popitem(last=False)
+            _STAGED_CACHE_TOTAL_BYTES = max(0, _STAGED_CACHE_TOTAL_BYTES - len(oldest))
+        _STAGED_FILE_CACHE[s3_key] = (now + _STAGED_CACHE_TTL_SECONDS, data)
+        _STAGED_CACHE_TOTAL_BYTES += len(data)
+
+
+def pop_staged_file_bytes(s3_key: str) -> bytes | None:
+    """Lấy và xóa ngay bytes khỏi bộ đệm RAM nếu còn hạn TTL; trả None nếu miss để fallback tải R2/S3."""
+    global _STAGED_CACHE_TOTAL_BYTES
+    if not s3_key:
+        return None
+    now = time.monotonic()
+    with _STAGED_CACHE_LOCK:
+        _purge_expired_staged_locked(now)
+        entry = _STAGED_FILE_CACHE.pop(s3_key, None)
+        if entry is None:
+            return None
+        expires_at, data = entry
+        _STAGED_CACHE_TOTAL_BYTES = max(0, _STAGED_CACHE_TOTAL_BYTES - len(data))
+        return data if expires_at > now else None
 
 
 class StorageError(RuntimeError):
@@ -106,6 +159,7 @@ class StorageService:
                 s3={"addressing_style": "path"},
                 request_checksum_calculation="when_required",
                 response_checksum_validation="when_required",
+                max_pool_connections=32,
                 retries={"max_attempts": 3, "mode": "standard"},
             )
             self._client = boto3.client(

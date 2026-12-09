@@ -24,6 +24,7 @@ export interface TrackedExtractionBatch {
   items: BatchUploadItemResult[]
   errorMessage?: string | null
   createdAt: number
+  hidden?: boolean
 }
 
 export interface EnqueueExtractionInput {
@@ -50,6 +51,43 @@ const ExtractionQueueContext = createContext<ExtractionQueueContextValue | null>
 const POLL_INTERVAL_MS = 1500
 const TERMINAL_STATES: ExtractionBatchState[] = ['completed', 'completed_with_errors', 'failed']
 
+function resolveEffectiveBatchStatus(
+  status: ExtractionBatchState,
+  totalFiles: number,
+  queuedCount: number,
+  processingCount: number,
+  processedCount: number,
+  duplicateCount: number,
+  failedCount: number,
+): ExtractionBatchState {
+  if (
+    (status === 'queued' || status === 'processing') &&
+    totalFiles > 0 &&
+    queuedCount === 0 &&
+    processingCount === 0 &&
+    processedCount + duplicateCount + failedCount >= totalFiles
+  ) {
+    if (processedCount === 0 && duplicateCount === 0 && failedCount > 0) return 'failed'
+    if (failedCount > 0) return 'completed_with_errors'
+    return 'completed'
+  }
+  return status
+}
+
+function isBatchActiveForPolling(batch: TrackedExtractionBatch): boolean {
+  if (batch.status === 'uploading') return true
+  if (TERMINAL_STATES.includes(batch.status)) return false
+  const doneCount = batch.processedCount + batch.duplicateCount + batch.failedCount
+  if (batch.totalFiles > 0 && batch.queuedCount === 0 && batch.processingCount === 0 && doneCount >= batch.totalFiles) {
+    return false
+  }
+  return true
+}
+
+function shouldKeepBatch(batch: TrackedExtractionBatch): boolean {
+  return !(batch.hidden && TERMINAL_STATES.includes(batch.status))
+}
+
 export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const [batches, setBatches] = useState<TrackedExtractionBatch[]>([])
@@ -63,11 +101,13 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
   }, [batches])
 
   const refreshCampaignViews = useCallback(
-    (campaignId: string) => {
-      // Chỉ gửi ĐÚNG 1 HTTP request refetch cho tab đang hiển thị;
-      // các tab khác & danh sách campaign chỉ đánh dấu stale (refetchType: 'none') để không nghẽn 6 kết nối trình duyệt.
+    (campaignId: string, includeCampaignDetail = false) => {
+      // Chỉ gửi HTTP request refetch cho view đang mở; danh sách tổng chỉ đánh dấu stale để không nghẽn kết nối trình duyệt.
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.screenings(campaignId), refetchType: 'active' })
-      void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.campaign(campaignId), refetchType: 'none' })
+      void queryClient.invalidateQueries({
+        queryKey: QUERY_KEYS.campaign(campaignId),
+        refetchType: includeCampaignDetail ? 'active' : 'none',
+      })
       void queryClient.invalidateQueries({ queryKey: QUERY_KEYS.campaigns, refetchType: 'none' })
     },
     [queryClient],
@@ -126,55 +166,68 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
         },
       })
         .then((res) => {
+          const normalizedStatus = resolveEffectiveBatchStatus(
+            res.status,
+            res.totalFiles,
+            res.queuedCount,
+            res.processingCount,
+            res.processedCount,
+            res.duplicateCount,
+            res.failedCount,
+          )
           setBatches((prev) =>
-            prev.map((b) =>
-              b.localId === localId
-                ? {
-                    ...b,
-                    batchId: res.batchId,
-                    status: res.status,
-                    uploadPercent: 100,
-                    progressPercent: res.progressPercent,
-                    totalFiles: res.totalFiles,
-                    queuedCount: res.queuedCount,
-                    processingCount: res.processingCount,
-                    processedCount: res.processedCount,
-                    duplicateCount: res.duplicateCount,
-                    failedCount: res.failedCount,
-                    autoShortlistedCount: res.autoShortlistedCount,
-                    items: res.results,
-                  }
-                : b,
-            ),
+            prev
+              .map((b) =>
+                b.localId === localId
+                  ? {
+                      ...b,
+                      batchId: res.batchId,
+                      status: normalizedStatus,
+                      uploadPercent: 100,
+                      progressPercent: TERMINAL_STATES.includes(normalizedStatus) ? 100 : res.progressPercent,
+                      totalFiles: res.totalFiles,
+                      queuedCount: res.queuedCount,
+                      processingCount: res.processingCount,
+                      processedCount: res.processedCount,
+                      duplicateCount: res.duplicateCount,
+                      failedCount: res.failedCount,
+                      autoShortlistedCount: res.autoShortlistedCount,
+                      items: res.results,
+                    }
+                  : b,
+              )
+              .filter(shouldKeepBatch),
           )
 
-          if (TERMINAL_STATES.includes(res.status)) {
+          if (TERMINAL_STATES.includes(normalizedStatus)) {
             notifiedDoneRef.current.add(res.batchId)
-            refreshCampaignViews(campaignId)
+            refreshCampaignViews(campaignId, true)
           }
         })
         .catch((err) => {
           const msg = getErrorMessage(err, 'Tải lên batch CV thất bại.')
           toast.error(msg)
           setBatches((prev) =>
-            prev.map((b) =>
-              b.localId === localId
-                ? {
-                    ...b,
-                    status: 'failed',
-                    progressPercent: 100,
-                    failedCount: b.totalFiles,
-                    queuedCount: 0,
-                    errorMessage: msg,
-                    items: b.items.map((it) => ({
-                      ...it,
+            prev
+              .map((b): TrackedExtractionBatch =>
+                b.localId === localId
+                  ? {
+                      ...b,
                       status: 'failed',
-                      stageLabel: 'Lỗi tải lên',
+                      progressPercent: 100,
+                      failedCount: b.totalFiles,
+                      queuedCount: 0,
                       errorMessage: msg,
-                    })),
-                  }
-                : b,
-            ),
+                      items: b.items.map((it) => ({
+                        ...it,
+                        status: 'failed',
+                        stageLabel: 'Lỗi tải lên',
+                        errorMessage: msg,
+                      })),
+                    }
+                  : b,
+              )
+              .filter(shouldKeepBatch),
           )
         })
     },
@@ -218,29 +271,52 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
         const validUpdates = updates.filter((u): u is NonNullable<typeof u> => u !== null)
         if (validUpdates.length === 0) return
 
+        const normalizedUpdates = validUpdates.map(({ localId, campaignId, fresh }) => {
+          const normalizedStatus = resolveEffectiveBatchStatus(
+            fresh.status,
+            fresh.totalFiles,
+            fresh.queuedCount,
+            fresh.processingCount,
+            fresh.processedCount,
+            fresh.duplicateCount,
+            fresh.failedCount,
+          )
+          return {
+            localId,
+            campaignId,
+            fresh: {
+              ...fresh,
+              status: normalizedStatus,
+              progressPercent: TERMINAL_STATES.includes(normalizedStatus) ? 100 : fresh.progressPercent,
+            },
+          }
+        })
+
         setBatches((prev) =>
-          prev.map((b) => {
-            const match = validUpdates.find((u) => u.localId === b.localId)
-            if (!match) return b
-            const { fresh } = match
-            return {
-              ...b,
-              campaignTitle: fresh.campaignTitle || b.campaignTitle,
-              status: fresh.status,
-              progressPercent: fresh.progressPercent,
-              totalFiles: fresh.totalFiles,
-              queuedCount: fresh.queuedCount,
-              processingCount: fresh.processingCount,
-              processedCount: fresh.processedCount,
-              duplicateCount: fresh.duplicateCount,
-              failedCount: fresh.failedCount,
-              autoShortlistedCount: fresh.autoShortlistedCount,
-              items: fresh.items,
-            }
-          }),
+          prev
+            .map((b) => {
+              const match = normalizedUpdates.find((u) => u.localId === b.localId)
+              if (!match) return b
+              const { fresh } = match
+              return {
+                ...b,
+                campaignTitle: fresh.campaignTitle || b.campaignTitle,
+                status: fresh.status,
+                progressPercent: fresh.progressPercent,
+                totalFiles: fresh.totalFiles,
+                queuedCount: fresh.queuedCount,
+                processingCount: fresh.processingCount,
+                processedCount: fresh.processedCount,
+                duplicateCount: fresh.duplicateCount,
+                failedCount: fresh.failedCount,
+                autoShortlistedCount: fresh.autoShortlistedCount,
+                items: fresh.items,
+              }
+            })
+            .filter(shouldKeepBatch),
         )
 
-        for (const { campaignId, fresh } of validUpdates) {
+        for (const { campaignId, fresh } of normalizedUpdates) {
           const prevProcessed = lastProcessedCountRef.current[fresh.batchId] ?? 0
           const hasNewProcessed = fresh.processedCount > prevProcessed
           const isNewlyTerminal =
@@ -252,7 +328,7 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
 
           // Chỉ gọi refresh đúng 1 lần duy nhất cho mỗi nhịp poll có thay đổi
           if (hasNewProcessed || isNewlyTerminal) {
-            refreshCampaignViews(campaignId)
+            refreshCampaignViews(campaignId, isNewlyTerminal || (prevProcessed === 0 && hasNewProcessed))
           }
 
           if (isNewlyTerminal) {
@@ -289,18 +365,27 @@ export function ExtractionQueueProvider({ children }: { children: ReactNode }) {
   }, [hasActiveRemoteBatch, refreshCampaignViews])
 
   const dismissBatch = useCallback((localId: string) => {
-    setBatches((prev) => prev.filter((b) => b.localId !== localId))
+    setBatches((prev) =>
+      prev.flatMap((b) => {
+        if (b.localId !== localId) return [b]
+        return isBatchActiveForPolling(b) ? [{ ...b, hidden: true }] : []
+      }),
+    )
   }, [])
 
   const dismissAll = useCallback(() => {
-    setBatches((prev) => prev.filter((b) => !TERMINAL_STATES.includes(b.status)))
+    setBatches((prev) =>
+      prev.flatMap((b) => (isBatchActiveForPolling(b) ? [{ ...b, hidden: true }] : [])),
+    )
   }, [])
+
+  const visibleBatches = batches.filter((b) => !b.hidden)
 
   return (
     <ExtractionQueueContext.Provider
       value={{
-        batches,
-        isOpen: batches.length > 0,
+        batches: visibleBatches,
+        isOpen: visibleBatches.length > 0,
         isMinimized,
         enqueueExtraction,
         setMinimized,

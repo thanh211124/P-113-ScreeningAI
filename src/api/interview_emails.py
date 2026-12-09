@@ -949,9 +949,9 @@ def _extract_docx_text(raw_bytes: bytes) -> str:
 
 
 def _extract_pdf_text(raw_bytes: bytes) -> str:
-    import fitz  # pymupdf
+    import pymupdf
 
-    with fitz.open(stream=raw_bytes, filetype="pdf") as doc:
+    with pymupdf.open(stream=raw_bytes, filetype="pdf") as doc:
         return "\n".join(page.get_text("text") for page in doc).strip()
 
 

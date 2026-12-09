@@ -17,7 +17,13 @@ import VerdictBadge from '@/features/screenings/components/verdict-badge'
 import { cn } from '@/lib/utils'
 
 function isBatchActive(batch: TrackedExtractionBatch): boolean {
-  return batch.status === 'uploading' || batch.status === 'queued' || batch.status === 'processing'
+  if (batch.status === 'uploading') return true
+  if (batch.status !== 'queued' && batch.status !== 'processing') return false
+  const doneCount = batch.processedCount + batch.duplicateCount + batch.failedCount
+  if (batch.totalFiles > 0 && batch.queuedCount === 0 && batch.processingCount === 0 && doneCount >= batch.totalFiles) {
+    return false
+  }
+  return true
 }
 
 export default function ExtractionProgressWidget() {
@@ -82,18 +88,17 @@ export default function ExtractionProgressWidget() {
           >
             {isMinimized ? <ChevronUp className="size-4" /> : <ChevronDown className="size-4" />}
           </Button>
-          {!hasActive && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="size-7 text-white/80 hover:bg-white/10 hover:text-white"
-              onClick={dismissAll}
-              title="Đóng"
-            >
-              <X className="size-4" />
-            </Button>
-          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="size-7 text-white/80 hover:bg-white/10 hover:text-white"
+            onClick={dismissAll}
+            title={hasActive ? 'Ẩn thanh tiến độ (trích xuất vẫn tiếp tục ở nền)' : 'Đóng'}
+            aria-label={hasActive ? 'Ẩn thanh tiến độ' : 'Đóng'}
+          >
+            <X className="size-4" />
+          </Button>
         </div>
       </div>
 
@@ -121,16 +126,14 @@ export default function ExtractionProgressWidget() {
                                 (batch.failedCount > 0 ? ` · ${batch.failedCount} lỗi` : '')}
                         </span>
                       </span>
-                      {!active && (
-                        <button
-                          type="button"
-                          onClick={() => dismissBatch(batch.localId)}
-                          className="shrink-0 text-muted-foreground hover:text-foreground"
-                          title="Ẩn lô này"
-                        >
-                          <X className="size-3.5" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => dismissBatch(batch.localId)}
+                        className="shrink-0 text-muted-foreground hover:text-foreground"
+                        title={active ? 'Ẩn lô này (vẫn tiếp tục chạy ở nền)' : 'Ẩn lô này'}
+                      >
+                        <X className="size-3.5" />
+                      </button>
                     </div>
 
                     {!active && batch.autoShortlistedCount > 0 && (

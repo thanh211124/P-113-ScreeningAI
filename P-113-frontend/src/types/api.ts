@@ -780,11 +780,6 @@ export interface ExtractionBatchStatusResponse {
   updatedAt: string
 }
 
-export interface ShortlistToggleInput {
-  isShortlisted?: boolean
-  reviewerNotes?: string
-}
-
 export interface AutoShortlistInput {
   topN?: number
   minScore?: number

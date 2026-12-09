@@ -17,6 +17,7 @@ from sqlalchemy import text
 from src.api.auth import router as auth_router
 from src.api.campaigns import register_campaign_error_handlers
 from src.api.campaigns import router as campaigns_router
+from src.config import get_settings
 from src.db.session import async_session_factory, engine
 
 pytestmark = pytest.mark.asyncio
@@ -69,7 +70,9 @@ async def _cleanup() -> None:
 
 
 @pytest_asyncio.fixture
-async def api():
+async def api(monkeypatch):
+    monkeypatch.setattr(get_settings(), "allow_public_registration", True)
+    monkeypatch.setattr(get_settings(), "app_env", "test")
     try:
         async with async_session_factory() as session:
             exists = await session.scalar(text("SELECT to_regclass('public.job_descriptions') IS NOT NULL"))

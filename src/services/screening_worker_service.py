@@ -13,11 +13,14 @@ import asyncio
 import getpass
 import hashlib
 import logging
+import os
 import re
 import socket
+import tempfile
 import time
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import and_, or_, select, update
@@ -39,7 +42,13 @@ from src.services.pdf_redactor import get_redaction_semaphore, redact_pdf_pii
 from src.services.pii_vault import protect_candidate, protect_resume, vault_mode
 from src.services.screening_service import evaluate_candidate
 from src.services.shortlist_service import rerank_campaign_screenings
-from src.services.storage_service import StorageError, StorageService, build_redacted_s3_key, get_storage_service
+from src.services.storage_service import (
+    StorageError,
+    StorageService,
+    build_redacted_s3_key,
+    get_storage_service,
+    pop_staged_file_bytes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +58,57 @@ LEASE_SECONDS = 180
 # Cô lập hàng đợi theo môi trường (`queued_prod` trên EC2 vs `queued_dev_<machine>` trên từng máy local):
 # Ngăn tuyệt đối máy laptop của đồng đội (chạy `APP_ENV=development` với code cũ / model khác / thiếu Tesseract)
 # hoặc server Render cũ (`queued`) tranh mất CV của nhau khi dùng chung Neon DB.
+# Lưu ý: nếu chạy API và Worker ở 2 container tách biệt trong Docker Compose local, hãy set chung
+# `WORKER_QUEUE_SCOPE` trong `.env`.
+_GENERIC_DEV_HOSTS = frozenset({"", "localhost", "localhost.localdomain", "127.0.0.1", "app", "backend", "web", "api"})
+_GENERIC_DEV_USERS = frozenset({"", "root", "app", "user", "ubuntu", "nobody", "daemon", "node", "python"})
+
+
+def _read_machine_id() -> str:
+    for path in (Path("/etc/machine-id"), Path("/var/lib/dbus/machine-id")):
+        try:
+            content = path.read_text(encoding="utf-8").strip()
+            if content:
+                return content
+        except OSError:
+            continue
+    return ""
+
+
+def _read_or_create_local_scope_salt() -> str:
+    """Tạo/đọc salt ngẫu nhiên gắn với filesystem tạm của máy/container hiện tại.
+
+    Đảm bảo 2 container dev dùng chung hostname/user mặc định (vd: `localhost:root`) không bị trùng
+    queue scope, trong khi các tiến trình trên cùng 1 máy/container vẫn đọc cùng 1 scope ổn định.
+    """
+    salt_path = Path(tempfile.gettempdir()) / "screeningai_dev_worker_scope_id"
+    try:
+        if salt_path.exists():
+            existing = salt_path.read_text(encoding="utf-8").strip()
+            if len(existing) >= 8:
+                return existing
+        generated = uuid.uuid4().hex
+        salt_path.write_text(generated, encoding="utf-8")
+        return generated
+    except OSError:
+        return f"{uuid.getnode()}:{os.getcwd()}"
+
+
 def _default_dev_machine_scope() -> str:
-    identity = f"{socket.gethostname()}:{getpass.getuser()}".lower().encode("utf-8", errors="ignore")
+    hostname = socket.gethostname().strip().lower()
+    try:
+        username = getpass.getuser().strip().lower()
+    except Exception:  # noqa: BLE001 — môi trường container không có entry /etc/passwd cho UID
+        username = str(os.getuid()) if hasattr(os, "getuid") else "unknown"
+
+    parts = [hostname, username, str(uuid.getnode())]
+    machine_id = _read_machine_id()
+    if machine_id:
+        parts.append(machine_id)
+    if hostname in _GENERIC_DEV_HOSTS or username in _GENERIC_DEV_USERS:
+        parts.append(_read_or_create_local_scope_salt())
+
+    identity = ":".join(parts).encode("utf-8", errors="ignore")
     digest = hashlib.sha256(identity).hexdigest()[:8]
     return f"dev_{digest}"
 
@@ -93,17 +151,23 @@ def wake_screening_worker() -> None:
 
 async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None:
     """Đồng bộ số lượng & trạng thái tổng của batch; khi tất cả item xong thì rerank & auto-propose."""
+    # autoflush=False trên async_session_factory -> phải flush thay đổi của item hiện tại trước khi SELECT cột status
+    await db.flush()
     batch = await db.get(CVExtractionBatch, batch_id, with_for_update=True)
     if batch is None:
         return
 
-    items = list(
-        (await db.scalars(select(CVExtractionItem).where(CVExtractionItem.batch_id == batch_id))).all()
-    )
-    processed_count = sum(1 for it in items if it.status == "processed")
-    duplicate_count = sum(1 for it in items if it.status == "duplicate")
-    failed_count = sum(1 for it in items if it.status == "failed")
-    pending_count = sum(1 for it in items if is_pending_status(it.status))
+    item_rows = (
+        await db.execute(
+            select(CVExtractionItem.status, CVExtractionItem.screening_id).where(
+                CVExtractionItem.batch_id == batch_id
+            )
+        )
+    ).all()
+    processed_count = sum(1 for st, _ in item_rows if st == "processed")
+    duplicate_count = sum(1 for st, _ in item_rows if st == "duplicate")
+    failed_count = sum(1 for st, _ in item_rows if st == "failed")
+    pending_count = sum(1 for st, _ in item_rows if is_pending_status(st))
 
     batch.processed_count = processed_count
     batch.duplicate_count = duplicate_count
@@ -125,7 +189,7 @@ async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None
         if batch.auto_shortlist and batch.uploaded_by_id:
             actor = await db.get(User, batch.uploaded_by_id)
             if actor is not None:
-                screening_ids = [it.screening_id for it in items if it.status == "processed" and it.screening_id]
+                screening_ids = [sid for st, sid in item_rows if st == "processed" and sid]
                 if screening_ids:
                     screenings = list(
                         (await db.scalars(select(Screening).where(Screening.id.in_(screening_ids)))).all()
@@ -159,76 +223,134 @@ async def _refresh_batch_progress(db: AsyncSession, batch_id: uuid.UUID) -> None
         batch.status = "completed"
 
 
+async def _claim_extraction_item_in_session(
+    db: AsyncSession,
+    *,
+    batch_id: uuid.UUID | None = None,
+) -> tuple[CVExtractionItem, CVExtractionBatch | None, str] | None:
+    """Expire lease quá hạn (và đồng bộ lại batch tương ứng), sau đó claim 1 item bằng FOR UPDATE SKIP LOCKED."""
+    now = utc_now()
+    queued_st, processing_st = resolve_queue_statuses()
+
+    # Đánh fail các item bị treo lease quá số lần thử tối đa bằng subquery FOR UPDATE SKIP LOCKED
+    # để không bao giờ gây lock contention giữa nhiều worker chạy đồng thời.
+    expired_ids_stmt = select(CVExtractionItem.id).where(
+        CVExtractionItem.status == processing_st,
+        CVExtractionItem.lease_until < now,
+        CVExtractionItem.attempts >= MAX_EXTRACTION_ATTEMPTS,
+    )
+    if batch_id is not None:
+        expired_ids_stmt = expired_ids_stmt.where(CVExtractionItem.batch_id == batch_id)
+    expired_ids_subq = expired_ids_stmt.with_for_update(skip_locked=True).scalar_subquery()
+    expired_res = await db.execute(
+        update(CVExtractionItem)
+        .where(CVExtractionItem.id.in_(expired_ids_subq))
+        .values(
+            status="failed",
+            stage_label="Quá thời gian xử lý",
+            error_code="EXTRACTION_LEASE_EXHAUSTED",
+            error_message="Tiến trình trích xuất quá thời gian chờ. Vui lòng tải lại file này.",
+            lease_token=None,
+            lease_until=None,
+        )
+        .returning(CVExtractionItem.batch_id)
+    )
+    for affected_batch_id in set(expired_res.scalars().all()):
+        await _refresh_batch_progress(db, affected_batch_id)
+
+    item_stmt = select(CVExtractionItem).where(
+        or_(
+            CVExtractionItem.status == queued_st,
+            and_(
+                CVExtractionItem.status == processing_st,
+                CVExtractionItem.lease_until < now,
+            ),
+        ),
+        CVExtractionItem.attempts < MAX_EXTRACTION_ATTEMPTS,
+    )
+    if batch_id is not None:
+        item_stmt = item_stmt.where(CVExtractionItem.batch_id == batch_id)
+
+    item = (
+        await db.scalars(
+            item_stmt.order_by(CVExtractionItem.created_at, CVExtractionItem.id)
+            .with_for_update(skip_locked=True)
+            .limit(1)
+        )
+    ).first()
+    if item is None:
+        return None
+
+    token = uuid.uuid4().hex
+    item.status = processing_st
+    item.stage_label = "Đang phân tích & chấm điểm CV..."
+    item.lease_token = token
+    item.lease_until = now + timedelta(seconds=LEASE_SECONDS)
+    item.attempts += 1
+
+    batch = await db.get(CVExtractionBatch, item.batch_id)
+    if batch is not None and batch.status == "queued":
+        batch.status = "processing"
+
+    return item, batch, token
+
+
 async def claim_next_extraction_item(
     session_factory,
     *,
     batch_id: uuid.UUID | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID, str] | None:
     """Claim 1 CVExtractionItem đang queued bằng FOR UPDATE SKIP LOCKED."""
-    now = utc_now()
-    queued_st, processing_st = resolve_queue_statuses()
     async with session_factory() as db:
-        # Đánh fail các item bị treo lease quá số lần thử tối đa bằng subquery FOR UPDATE SKIP LOCKED
-        # để không bao giờ gây lock contention giữa nhiều worker chạy đồng thời.
-        expired_ids_stmt = select(CVExtractionItem.id).where(
-            CVExtractionItem.status == processing_st,
-            CVExtractionItem.lease_until < now,
-            CVExtractionItem.attempts >= MAX_EXTRACTION_ATTEMPTS,
-        )
-        if batch_id is not None:
-            expired_ids_stmt = expired_ids_stmt.where(CVExtractionItem.batch_id == batch_id)
-        expired_ids_subq = expired_ids_stmt.with_for_update(skip_locked=True).scalar_subquery()
-        await db.execute(
-            update(CVExtractionItem)
-            .where(CVExtractionItem.id.in_(expired_ids_subq))
-            .values(
-                status="failed",
-                stage_label="Quá thời gian xử lý",
-                error_code="EXTRACTION_LEASE_EXHAUSTED",
-                error_message="Tiến trình trích xuất quá thời gian chờ. Vui lòng tải lại file này.",
-                lease_token=None,
-                lease_until=None,
-            )
-        )
-
-        item_stmt = select(CVExtractionItem).where(
-            or_(
-                CVExtractionItem.status == queued_st,
-                and_(
-                    CVExtractionItem.status == processing_st,
-                    CVExtractionItem.lease_until < now,
-                ),
-            ),
-            CVExtractionItem.attempts < MAX_EXTRACTION_ATTEMPTS,
-        )
-        if batch_id is not None:
-            item_stmt = item_stmt.where(CVExtractionItem.batch_id == batch_id)
-
-        item = (
-            await db.scalars(
-                item_stmt.order_by(CVExtractionItem.created_at, CVExtractionItem.id)
-                .with_for_update(skip_locked=True)
-                .limit(1)
-            )
-        ).first()
-        if item is None:
+        res = await _claim_extraction_item_in_session(db, batch_id=batch_id)
+        if res is None:
             await db.commit()
             return None
-
-        token = uuid.uuid4().hex
-        item.status = processing_st
-        item.stage_label = "Đang phân tích & chấm điểm CV..."
-        item.lease_token = token
-        item.lease_until = now + timedelta(seconds=LEASE_SECONDS)
-        item.attempts += 1
-
-        batch = await db.get(CVExtractionBatch, item.batch_id)
-        if batch is not None and batch.status == "queued":
-            batch.status = "processing"
-
+        item, _batch, token = res
         claimed = (item.id, item.batch_id, item.job_id, token)
         await db.commit()
         return claimed
+
+
+async def _claim_and_load_extraction_item(
+    session_factory,
+    *,
+    batch_id: uuid.UUID | None = None,
+) -> dict[str, Any] | None:
+    """Claim 1 CVExtractionItem bằng FOR UPDATE SKIP LOCKED và nạp luôn JD/Batch/Vocab trong cùng 1 session."""
+    async with session_factory() as db:
+        res = await _claim_extraction_item_in_session(db, batch_id=batch_id)
+        if res is None:
+            await db.commit()
+            return None
+        item, batch, token = res
+
+        job = await db.get(JobDescription, item.job_id)
+        vocab: list[Any] = []
+        if job is not None and batch is not None:
+            vocab, _ = await _load_skill_index(db)
+
+        payload: dict[str, Any] = {
+            "item_id": item.id,
+            "batch_id": item.batch_id,
+            "job_id": item.job_id,
+            "token": token,
+            "job": job,
+            "batch_missing": batch is None,
+            "filename": item.filename,
+            "s3_key": item.s3_key or "",
+            "file_hash": item.file_hash or "",
+            "file_size": item.file_size_bytes,
+            "mime_type": item.mime_type,
+            "attachments_meta": list(item.attachments_meta or []),
+            "uploaded_at": item.created_at,
+            "uploaded_by_id": batch.uploaded_by_id if batch is not None else None,
+            "batch_context": batch.batch_context if batch is not None else None,
+            "batch_context_mode": (batch.batch_context_mode or "prefer") if batch is not None else "prefer",
+            "vocab": vocab,
+        }
+        await db.commit()
+        return payload
 
 
 async def process_one_extraction_item(
@@ -238,40 +360,46 @@ async def process_one_extraction_item(
     batch_id: uuid.UUID | None = None,
 ) -> bool:
     """Xử lý trọn vẹn 1 CVExtractionItem ngoài luồng HTTP request. Trả về True nếu đã claim được 1 item."""
-    claimed = await claim_next_extraction_item(session_factory, batch_id=batch_id)
+    claimed = await _claim_and_load_extraction_item(session_factory, batch_id=batch_id)
     if claimed is None:
         return False
 
-    item_id, item_batch_id, job_id, token = claimed
+    item_id: uuid.UUID = claimed["item_id"]
+    item_batch_id: uuid.UUID = claimed["batch_id"]
+    job_id: uuid.UUID = claimed["job_id"]
+    token: str = claimed["token"]
+    use_staged_cache = storage is None
     storage_svc = storage or get_storage_service()
 
     try:
-        # 1. Đọc metadata item, JD & từ điển kỹ năng từ DB (đóng transaction trước khi gọi R2/LLM)
-        async with session_factory() as db:
-            item = await db.get(CVExtractionItem, item_id)
-            job = await db.get(JobDescription, job_id)
-            batch = await db.get(CVExtractionBatch, item_batch_id)
-            if item is None or job is None or batch is None:
-                return True
-            filename = item.filename
-            s3_key = item.s3_key or ""
-            file_hash = item.file_hash or ""
-            file_size = item.file_size_bytes
-            mime_type = item.mime_type
-            attachments_meta: list[dict[str, Any]] = list(item.attachments_meta or [])
-            uploaded_by_id = batch.uploaded_by_id
-            batch_context = batch.batch_context
-            batch_context_mode = batch.batch_context_mode or "prefer"
-            # Hạn chứng chỉ tính theo NGÀY UPLOAD (không theo lúc xem) để kết quả không tự đổi theo thời gian
-            uploaded_at = item.created_at
-            job_updated_tag = job.updated_at.isoformat() if getattr(job, "updated_at", None) else ""
-            vocab, _ = await _load_skill_index(db)
+        job = claimed["job"]
+        if job is None or claimed["batch_missing"]:
+            return True
+        filename: str = claimed["filename"]
+        s3_key: str = claimed["s3_key"]
+        file_hash: str = claimed["file_hash"]
+        file_size: int = claimed["file_size"]
+        mime_type: str = claimed["mime_type"]
+        attachments_meta: list[dict[str, Any]] = claimed["attachments_meta"]
+        uploaded_by_id = claimed["uploaded_by_id"]
+        batch_context = claimed["batch_context"]
+        batch_context_mode: str = claimed["batch_context_mode"]
+        uploaded_at = claimed["uploaded_at"]
+        job_updated_tag = job.updated_at.isoformat() if getattr(job, "updated_at", None) else ""
+        vocab = claimed["vocab"]
 
-        # 2. Tải song song file gốc & chứng chỉ đính kèm từ Object Storage (R2/S3) vào RAM
+        async def _load_bytes(key: str) -> bytes:
+            if use_staged_cache:
+                cached = pop_staged_file_bytes(key)
+                if cached is not None:
+                    return cached
+            return await storage_svc.download_file_bytes(key)
+
+        # 2. Tải song song file gốc & chứng chỉ đính kèm (ưu tiên RAM cache nếu embedded worker)
         valid_att_metas = [att for att in attachments_meta if str(att.get("s3Key") or "")]
         download_results = await asyncio.gather(
-            storage_svc.download_file_bytes(s3_key),
-            *(storage_svc.download_file_bytes(str(att["s3Key"])) for att in valid_att_metas),
+            _load_bytes(s3_key),
+            *(_load_bytes(str(att["s3Key"])) for att in valid_att_metas),
         )
         primary_bytes = download_results[0]
         matched_attachments: list[MatchedAttachment] = [
@@ -294,37 +422,8 @@ async def process_one_extraction_item(
             reference_date=uploaded_at,
         )
 
-        # 3b. Tạo bản sao PDF đã xóa vĩnh viễn PII (PyMuPDF) để xem trước trong Blind Mode
-        # LƯU Ý BẢO MẬT: Nếu là PDF dạng scan (ocr_used=True) hoặc file ảnh, `page.search_for()` không thể xóa chữ trên ảnh
-        # -> bắt buộc render bản PDF ẩn danh sạch từ `anonymized_text` để chống tuyệt đối rò rỉ PII trước Shortlist.
-        from src.services.pdf_redactor import render_anonymized_text_to_pdf
-
-        is_pdf_resume = mime_type.lower() == "application/pdf" or filename.lower().endswith(".pdf")
-        redacted_pdf_bytes: bytes | None = None
-        if is_pdf_resume and not parsed_cv.ocr_used:
-            try:
-                async with get_redaction_semaphore():
-                    redacted_pdf_bytes = await asyncio.to_thread(
-                        redact_pdf_pii,
-                        primary_bytes,
-                        parsed_cv.pii,
-                        masked_code=parsed_cv.masked_code,
-                    )
-            except Exception as redact_exc:  # noqa: BLE001 — fallback sang render PDF ẩn danh từ text
-                logger.warning("PDF PII redaction skipped for '%s': %s", filename, redact_exc)
-
-        if redacted_pdf_bytes is None:
-            try:
-                async with get_redaction_semaphore():
-                    redacted_pdf_bytes = await asyncio.to_thread(
-                        render_anonymized_text_to_pdf,
-                        parsed_cv.anonymized_text,
-                        masked_code=parsed_cv.masked_code,
-                    )
-            except Exception as render_exc:  # noqa: BLE001
-                logger.warning("Anonymized PDF fallback render failed for '%s': %s", filename, render_exc)
-
-        # 4. Truy xuất RAG JD chuẩn (cache theo job để không gọi embedding/pgvector lặp lại mỗi CV)
+        # 3b + 4: Chạy song song (A) Redact/render PDF ẩn danh + upload R2 và (B) RAG preload + LLM chấm điểm
+        # Vì evaluate_candidate chỉ cần `parsed_cv.anonymized_text`, toàn bộ thời gian PyMuPDF redact + upload R2 được giấu sau độ trễ LLM.
         from src.models.campaign_schemas import criteria_list
         from src.services.jd_rag_service import (
             build_structured_rag_query,
@@ -332,61 +431,36 @@ async def process_one_extraction_item(
             infer_role_family,
             retrieve_standard_jds,
         )
-
-        criteria = job.parsed_criteria or {}
-        rag_cache_key = (str(job_id), job_updated_tag)
-        rag_matches = None
-        if get_settings().app_env != "test":
-            cached_rag = _WORKER_RAG_CACHE.get(rag_cache_key)
-            if cached_rag is not None and time.monotonic() < cached_rag[0]:
-                rag_matches = list(cached_rag[1])
-
-        if rag_matches is None:
-            mandatory_skills = criteria_list(criteria, "mandatory_skills")
-            scoring_mode_raw = str(criteria.get("scoring_mode") or "experienced").lower()
-            domain_hint = str(criteria.get("domain") or job.department or "") or None
-            role_family = infer_role_family(
-                job.title,
-                mandatory_skills=mandatory_skills,
-                domain=domain_hint,
-                scoring_mode=scoring_mode_raw,
-            )
-            level_hint = infer_level(
-                job.title,
-                scoring_mode=scoring_mode_raw,
-                experience_years_min=float(job.experience_years_min or 0.0) or None,
-                explicit_level=str(criteria.get("level") or "") or None,
-            )
-            rag_query = build_structured_rag_query(
-                job.title,
-                role_family=role_family,
-                level=level_hint,
-                mandatory_skills=mandatory_skills,
-                domain=domain_hint,
-            )
-            try:
-                async with session_factory() as rag_db:
-                    rag_matches = await retrieve_standard_jds(
-                        rag_query,
-                        db=rag_db,
-                        role_family=role_family,
-                        level=level_hint,
-                        domain=domain_hint,
-                    )
-                if rag_matches is not None and get_settings().app_env != "test":
-                    if len(_WORKER_RAG_CACHE) >= 64:
-                        _WORKER_RAG_CACHE.clear()
-                    _WORKER_RAG_CACHE[rag_cache_key] = (
-                        time.monotonic() + _WORKER_RAG_TTL_SECONDS,
-                        list(rag_matches),
-                    )
-            except Exception as rag_exc:  # noqa: BLE001 — không chặn chấm điểm nếu RAG tạm lỗi
-                logger.warning("Preload Standard JD RAG failed for job %s: %s", job_id, rag_exc)
+        from src.services.pdf_redactor import render_anonymized_text_to_pdf
 
         candidate_id = uuid.uuid4()
-        uploaded_redacted_key: str | None = None
+        is_pdf_resume = mime_type.lower() == "application/pdf" or filename.lower().endswith(".pdf")
 
-        async def _upload_redacted_safe() -> str | None:
+        async def _redact_and_upload_safe() -> str | None:
+            redacted_pdf_bytes: bytes | None = None
+            if is_pdf_resume and not parsed_cv.ocr_used:
+                try:
+                    async with get_redaction_semaphore():
+                        redacted_pdf_bytes = await asyncio.to_thread(
+                            redact_pdf_pii,
+                            primary_bytes,
+                            parsed_cv.pii,
+                            masked_code=parsed_cv.masked_code,
+                        )
+                except Exception as redact_exc:  # noqa: BLE001 — fallback sang render PDF ẩn danh từ text
+                    logger.warning("PDF PII redaction skipped for '%s': %s", filename, redact_exc)
+
+            if redacted_pdf_bytes is None:
+                try:
+                    async with get_redaction_semaphore():
+                        redacted_pdf_bytes = await asyncio.to_thread(
+                            render_anonymized_text_to_pdf,
+                            parsed_cv.anonymized_text,
+                            masked_code=parsed_cv.masked_code,
+                        )
+                except Exception as render_exc:  # noqa: BLE001
+                    logger.warning("Anonymized PDF fallback render failed for '%s': %s", filename, render_exc)
+
             if not redacted_pdf_bytes:
                 return None
             redacted_key = build_redacted_s3_key(job_id, candidate_id)
@@ -397,16 +471,73 @@ async def process_one_extraction_item(
                 logger.warning("Failed to upload redacted PDF '%s': %s", redacted_key, upload_exc)
                 return None
 
-        evaluation, uploaded_redacted_key = await asyncio.gather(
-            evaluate_candidate(
+        redact_task = asyncio.create_task(_redact_and_upload_safe())
+        try:
+            criteria = job.parsed_criteria or {}
+            rag_cache_key = (str(job_id), job_updated_tag)
+            rag_matches = None
+            if get_settings().app_env != "test":
+                cached_rag = _WORKER_RAG_CACHE.get(rag_cache_key)
+                if cached_rag is not None and time.monotonic() < cached_rag[0]:
+                    rag_matches = list(cached_rag[1])
+
+            if rag_matches is None:
+                mandatory_skills = criteria_list(criteria, "mandatory_skills")
+                scoring_mode_raw = str(criteria.get("scoring_mode") or "experienced").lower()
+                domain_hint = str(criteria.get("domain") or job.department or "") or None
+                role_family = infer_role_family(
+                    job.title,
+                    mandatory_skills=mandatory_skills,
+                    domain=domain_hint,
+                    scoring_mode=scoring_mode_raw,
+                )
+                level_hint = infer_level(
+                    job.title,
+                    scoring_mode=scoring_mode_raw,
+                    experience_years_min=float(job.experience_years_min or 0.0) or None,
+                    explicit_level=str(criteria.get("level") or "") or None,
+                )
+                rag_query = build_structured_rag_query(
+                    job.title,
+                    role_family=role_family,
+                    level=level_hint,
+                    mandatory_skills=mandatory_skills,
+                    domain=domain_hint,
+                )
+                try:
+                    async with session_factory() as rag_db:
+                        rag_matches = await retrieve_standard_jds(
+                            rag_query,
+                            db=rag_db,
+                            role_family=role_family,
+                            level=level_hint,
+                            domain=domain_hint,
+                        )
+                    if rag_matches is not None and get_settings().app_env != "test":
+                        if len(_WORKER_RAG_CACHE) >= 64:
+                            _WORKER_RAG_CACHE.clear()
+                        _WORKER_RAG_CACHE[rag_cache_key] = (
+                            time.monotonic() + _WORKER_RAG_TTL_SECONDS,
+                            list(rag_matches),
+                        )
+                except Exception as rag_exc:  # noqa: BLE001 — không chặn chấm điểm nếu RAG tạm lỗi
+                    logger.warning("Preload Standard JD RAG failed for job %s: %s", job_id, rag_exc)
+
+            evaluation = await evaluate_candidate(
                 parsed_cv,
                 job,
                 preloaded_rag_matches=rag_matches,
                 batch_context=batch_context,
                 batch_context_mode=batch_context_mode,
-            ),
-            _upload_redacted_safe(),
-        )
+            )
+            uploaded_redacted_key = await redact_task
+        finally:
+            if not redact_task.done():
+                redact_task.cancel()
+                try:
+                    await redact_task
+                except BaseException:  # noqa: BLE001
+                    pass
 
         # 5. Lưu Candidate + Resume + ResumeAttachment + Screening vào PostgreSQL
         async with session_factory() as db:
@@ -454,20 +585,22 @@ async def process_one_extraction_item(
             db.add(resume)
             await db.flush()
 
+            attachment_rows: list[ResumeAttachment] = []
             for att in attachments_meta:
-                db.add(
-                    ResumeAttachment(
-                        resume_id=resume.id,
-                        original_filename=att["fileName"],
-                        storage_path=att["s3Key"],
-                        file_hash=att["fileHash"],
-                        file_size_bytes=att["fileSize"],
-                        mime_type=att["mimeType"],
-                        extracted_text=parsed_cv.attachment_texts.get(att["fileName"], ""),
-                        match_method=att["matchMethod"],
-                        match_confidence=att["matchConfidence"],
-                    )
+                att_row = ResumeAttachment(
+                    id=uuid.uuid4(),
+                    resume_id=resume.id,
+                    original_filename=att["fileName"],
+                    storage_path=att["s3Key"],
+                    file_hash=att["fileHash"],
+                    file_size_bytes=att["fileSize"],
+                    mime_type=att["mimeType"],
+                    extracted_text=parsed_cv.attachment_texts.get(att["fileName"], ""),
+                    match_method=att["matchMethod"],
+                    match_confidence=att["matchConfidence"],
                 )
+                db.add(att_row)
+                attachment_rows.append(att_row)
 
             other_resume_id = await db.scalar(
                 select(Resume.id).where(Resume.file_hash == file_hash, Resume.id != resume.id).limit(1)
@@ -528,11 +661,8 @@ async def process_one_extraction_item(
             db.add(screening)
             await db.flush()
 
-            await protect_candidate(db, candidate)
-            attachment_rows = list(
-                (await db.scalars(select(ResumeAttachment).where(ResumeAttachment.resume_id == resume.id))).all()
-            )
-            await protect_resume(db, resume, attachment_rows)
+            await protect_candidate(db, candidate, is_new=True)
+            await protect_resume(db, resume, attachment_rows, is_new=True)
 
             item.status = "processed"
             item.stage_label = "Hoàn tất"
@@ -652,7 +782,24 @@ async def run_screening_worker_loop(
 
                 if active_tasks:
                     idle_wait = max(1.0, float(interval))
-                    await asyncio.wait(active_tasks, timeout=interval, return_when=asyncio.FIRST_COMPLETED)
+                    if len(active_tasks) < max_workers:
+                        # Lắng nghe thêm wake_event để batch mới tới khi worker rảnh 1 phần được nhận ngay (0ms)
+                        wait_helpers: list[asyncio.Task[Any]] = [asyncio.create_task(wake_event.wait())]
+                        if stop_event is not None:
+                            wait_helpers.append(asyncio.create_task(stop_event.wait()))
+                        try:
+                            await asyncio.wait(
+                                [*active_tasks, *wait_helpers],
+                                timeout=interval,
+                                return_when=asyncio.FIRST_COMPLETED,
+                            )
+                        finally:
+                            for w in wait_helpers:
+                                if not w.done():
+                                    w.cancel()
+                            await asyncio.gather(*wait_helpers, return_exceptions=True)
+                    else:
+                        await asyncio.wait(active_tasks, timeout=interval, return_when=asyncio.FIRST_COMPLETED)
                 else:
                     waiters: list[asyncio.Task[Any]] = [asyncio.create_task(wake_event.wait())]
                     if stop_event is not None:

@@ -204,8 +204,8 @@ class TestFileExtraction:
         assert extract_text("\ufeffTiếng Việt".encode(), JDSourceType.TEXT) == "Tiếng Việt"
 
     def test_pdf_extraction(self):
-        fitz = pytest.importorskip("fitz")
-        doc = fitz.open()
+        pymupdf = pytest.importorskip("pymupdf")
+        doc = pymupdf.open()
         page = doc.new_page()
         page.insert_text((72, 72), "Backend Developer - Requirements: Python, SQL, 3 years experience")
         content = doc.tobytes()
@@ -214,8 +214,8 @@ class TestFileExtraction:
         assert "Python" in text
 
     def test_pdf_without_text_layer(self):
-        fitz = pytest.importorskip("fitz")
-        doc = fitz.open()
+        pymupdf = pytest.importorskip("pymupdf")
+        doc = pymupdf.open()
         doc.new_page()
         content = doc.tobytes()
         doc.close()

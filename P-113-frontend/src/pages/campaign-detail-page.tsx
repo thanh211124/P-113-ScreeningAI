@@ -1,4 +1,4 @@
-import { Link, useNavigate, useParams } from 'react-router'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { ArrowLeft, CalendarX, FileText, Lock, Trash2, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -27,7 +27,7 @@ import JDCriteriaView from '@/features/campaigns/components/jd-criteria-view'
 import ReplaceJDDialog from '@/features/campaigns/components/replace-jd-dialog'
 import ScoringModePicker from '@/features/campaigns/components/scoring-mode-picker'
 import SkillEditor from '@/features/campaigns/components/skill-editor'
-import CampaignScreeningTab from '@/features/screenings/components/campaign-screening-tab'
+import ShortlistReviewTab, { type PipelineStage } from '@/features/screenings/components/shortlist-review-tab'
 import {
   CAMPAIGN_STATUS_LABELS,
   JD_SOURCE_LABELS,
@@ -43,9 +43,34 @@ import type { CampaignStatus, ScoringMode } from '@/types/api'
 export default function CampaignDetailPage() {
   const { id = '' } = useParams<{ id: string }>()
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const { data: campaign, isLoading, isError, error, refetch } = useCampaign(id)
   const update = useUpdateCampaign(id)
   const remove = useDeleteCampaign()
+
+  const activeTab = searchParams.get('tab') === 'screenings' ? 'screenings' : 'overview'
+  const rawStage = searchParams.get('stage')
+  const validStages: PipelineStage[] = ['review', 'approval', 'shortlist', 'rejected']
+  const screeningStage: PipelineStage =
+    rawStage && validStages.includes(rawStage as PipelineStage) ? (rawStage as PipelineStage) : 'review'
+
+  function handleTabChange(nextTab: string) {
+    const next = new URLSearchParams(searchParams)
+    if (nextTab === 'screenings') {
+      next.set('tab', 'screenings')
+    } else {
+      next.delete('tab')
+      next.delete('stage')
+    }
+    setSearchParams(next, { replace: true })
+  }
+
+  function handleStageChange(nextStage: PipelineStage) {
+    const next = new URLSearchParams(searchParams)
+    next.set('tab', 'screenings')
+    next.set('stage', nextStage)
+    setSearchParams(next, { replace: true })
+  }
 
   if (isLoading) {
     return (
@@ -170,7 +195,7 @@ export default function CampaignDetailPage() {
         </Alert>
       )}
 
-      <Tabs defaultValue="overview" className="space-y-6">
+      <Tabs value={activeTab} onValueChange={handleTabChange} className="space-y-6">
         <TabsList>
           <TabsTrigger value="overview" className="gap-1.5">
             <FileText className="size-4" /> Tổng quan & JD
@@ -280,7 +305,13 @@ export default function CampaignDetailPage() {
         </TabsContent>
 
         <TabsContent value="screenings">
-          <CampaignScreeningTab campaign={campaign} />
+          <ShortlistReviewTab
+            key={campaign.id}
+            campaign={campaign}
+            stage={screeningStage}
+            onStageChange={handleStageChange}
+            showUploadAction
+          />
         </TabsContent>
       </Tabs>
     </div>

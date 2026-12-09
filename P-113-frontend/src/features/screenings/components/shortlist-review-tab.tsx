@@ -116,6 +116,7 @@ interface CampaignScreeningTabProps {
   stage?: PipelineStage
   initialStage?: PipelineStage
   onStageChange?: (stage: PipelineStage) => void
+  showUploadAction?: boolean
 }
 
 function triggerBlobDownload(blob: Blob, filename: string) {
@@ -151,6 +152,7 @@ export default function CampaignScreeningTab({
   stage: controlledStage,
   initialStage = 'review',
   onStageChange,
+  showUploadAction = false,
 }: CampaignScreeningTabProps) {
   const { user } = useAuth()
   const queryClient = useQueryClient()
@@ -983,6 +985,13 @@ export default function CampaignScreeningTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {showUploadAction && !archived && (
+              <BatchResumeUploadDialog
+                campaignId={campaign.id}
+                disabled={archived}
+                triggerLabel="Tải lên CV"
+              />
+            )}
             {/* Gợi ý đề xuất nhanh trên Tab 1 */}
             {stage === 'review' && !archived && reviewCount > 0 && (
               <Button

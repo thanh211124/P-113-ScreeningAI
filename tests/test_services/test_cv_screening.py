@@ -460,3 +460,167 @@ def test_two_column_education_dates_excluded_from_work_timeline():
     assert parsed.date_overlap_months == 0
     # 4 tháng (9-12/2024) + 5 tháng (1-5/2026) = 9 tháng = 0.75 năm
     assert parsed.total_experience_years == 0.75
+
+
+def test_group_flat_files_skips_pdf_extraction_when_all_explicit_cv_names(monkeypatch):
+    import src.services.cv_parser as cv_parser_mod
+
+    def _forbid_extract(*_args, **_kwargs):
+        raise AssertionError("Should not invoke PDF extraction on explicit all-CV flat filenames")
+
+    monkeypatch.setattr(cv_parser_mod, "_safe_extract_text_for_matching", _forbid_extract)
+    raw = [
+        ("CV_NguyenVanA.pdf", b"%PDF-1.4 dummy-a"),
+        ("Resume_TranThiB.docx", b"PK\x03\x04dummy-b"),
+    ]
+    bundles, unmatched = group_flat_files_into_bundles(raw)
+    assert unmatched == []
+    assert [b.primary_file[0] for b in bundles] == ["CV_NguyenVanA.pdf", "Resume_TranThiB.docx"]
+    assert all(b.attachments == [] for b in bundles)
+
+
+@pytest.mark.asyncio
+async def test_refresh_batch_progress_flushes_before_status_projection():
+    import uuid
+    from types import SimpleNamespace
+
+    from src.services.screening_worker_service import _refresh_batch_progress
+
+    batch_id = uuid.uuid4()
+    job_id = uuid.uuid4()
+    batch_obj = SimpleNamespace(
+        id=batch_id,
+        job_id=job_id,
+        status="processing",
+        auto_shortlist=False,
+        uploaded_by_id=None,
+        processed_count=0,
+        duplicate_count=0,
+        failed_count=0,
+        auto_shortlisted_count=0,
+    )
+    flushed = False
+
+    class FakeScalarList:
+        def all(self):
+            return []
+
+    class FakeResult:
+        def all(self):
+            assert flushed, "_refresh_batch_progress must flush item changes before projecting status column"
+            return [("processed", None), ("processed", None)]
+
+        def scalars(self):
+            return FakeScalarList()
+
+    class FakeDB:
+        async def flush(self):
+            nonlocal flushed
+            flushed = True
+
+        async def get(self, _model, _pk, **_kwargs):
+            return batch_obj
+
+        async def execute(self, _stmt):
+            return FakeResult()
+
+    await _refresh_batch_progress(FakeDB(), batch_id)
+    assert batch_obj.processed_count == 2
+    assert batch_obj.status == "completed"
+
+
+def test_serialize_extraction_batch_resolves_terminal_status_when_all_items_done():
+    import uuid
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from src.api.screenings import _serialize_extraction_batch
+
+    now = datetime.now(UTC)
+    batch = SimpleNamespace(
+        id=uuid.uuid4(),
+        job_id=uuid.uuid4(),
+        status="processing",
+        total_files=2,
+        auto_shortlisted_count=0,
+        batch_context=None,
+        batch_context_mode="prefer",
+        created_at=now,
+        updated_at=now,
+    )
+    items = [
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            filename="CV_1.pdf",
+            status="processed",
+            stage_label="Hoàn tất",
+            screening_id=uuid.uuid4(),
+            masked_code="CAND-1111",
+            overall_score=85.0,
+            verdict="strong_match",
+            knockout_passed=True,
+            is_shortlisted=False,
+            attachment_count=0,
+            error_code=None,
+            error_message=None,
+        ),
+        SimpleNamespace(
+            id=uuid.uuid4(),
+            filename="CV_2.pdf",
+            status="processed",
+            stage_label="Hoàn tất",
+            screening_id=uuid.uuid4(),
+            masked_code="CAND-2222",
+            overall_score=72.0,
+            verdict="potential_match",
+            knockout_passed=True,
+            is_shortlisted=False,
+            attachment_count=0,
+            error_code=None,
+            error_message=None,
+        ),
+    ]
+    res = _serialize_extraction_batch(batch, items, campaign_title="Backend")
+    assert res.status == "completed"
+    assert res.progress_percent == 100
+    assert res.processed_count == 2
+
+
+@pytest.mark.asyncio
+async def test_claim_extraction_item_refreshes_batch_when_lease_expired(monkeypatch):
+    import uuid
+
+    from src.services import screening_worker_service
+
+    expired_batch_id = uuid.uuid4()
+    refreshed_batches: list[uuid.UUID] = []
+
+    async def fake_refresh(_db, b_id):
+        refreshed_batches.append(b_id)
+
+    monkeypatch.setattr(screening_worker_service, "_refresh_batch_progress", fake_refresh)
+
+    class FakeScalarList:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+        def first(self):
+            return self._rows[0] if self._rows else None
+
+    class FakeExecResult:
+        def scalars(self):
+            return FakeScalarList([expired_batch_id])
+
+    class FakeDB:
+        async def execute(self, _stmt):
+            return FakeExecResult()
+
+        async def scalars(self, _stmt):
+            return FakeScalarList([])
+
+    res = await screening_worker_service._claim_extraction_item_in_session(FakeDB())
+    assert res is None
+    assert refreshed_batches == [expired_batch_id]
