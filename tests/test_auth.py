@@ -3,6 +3,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import text
 
+from src.config import get_settings
 from src.db.session import async_session_factory
 from src.main import app
 from src.security import (
@@ -54,8 +55,9 @@ def test_jwt_payload_structure_matches_java():
 
 
 @pytest.mark.asyncio
-async def test_full_auth_lifecycle():
+async def test_full_auth_lifecycle(monkeypatch):
     """Verify Register -> Login -> /me -> Refresh -> Logout lifecycle."""
+    monkeypatch.setattr(get_settings(), "allow_public_registration", True)
     test_email = "migrated.user@enterprise.com"
 
     # Cleanup test user if existing

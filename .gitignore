@@ -75,6 +75,7 @@ node_modules/
 .next/
 out/
 .nuxt/
+.vercel/
 Caddyfile*
 
 # Build
