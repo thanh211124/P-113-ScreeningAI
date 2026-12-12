@@ -383,8 +383,6 @@ function ScoreBar({
   )
 }
 
-export { analyzeEvidenceQuote, buildEvidenceExplanation, parseStructuredRationale }
-
 export default function XaiAnalysisPane({
   detail,
   blindMode = true,

@@ -16,14 +16,45 @@ import io
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
+
+from openai import OpenAI
 
 from src.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+_ORIGIN_SYNC_OPENAI = OpenAI
+_SHARED_SYNC_CLIENT_LOCK = threading.Lock()
+_SHARED_SYNC_OPENAI_CLIENTS: dict[tuple[str, str, float], Any] = {}
+
+
+@contextmanager
+def _borrow_sync_openai_client(
+    *,
+    api_key: str,
+    base_url: str | None = None,
+    timeout: float = 60.0,
+) -> Iterator[Any]:
+    """Tái sử dụng sync OpenAI client qua thread-safe pool; dùng `with OpenAI(...)` nếu bị monkeypatch trong test."""
+    kwargs: dict[str, Any] = {"api_key": api_key, "timeout": timeout, "max_retries": 0}
+    if base_url:
+        kwargs["base_url"] = base_url
+    if OpenAI is _ORIGIN_SYNC_OPENAI:
+        key = (api_key, base_url or "", float(timeout))
+        with _SHARED_SYNC_CLIENT_LOCK:
+            client = _SHARED_SYNC_OPENAI_CLIENTS.get(key)
+            if client is None:
+                client = OpenAI(**kwargs)
+                _SHARED_SYNC_OPENAI_CLIENTS[key] = client
+        yield client
+        return
+    with OpenAI(**kwargs) as client:
+        yield client
 
 _MAX_IMAGE_WIDTH = 1800
 _VISION_MAX_IMAGE_WIDTH = 1280
@@ -81,8 +112,8 @@ def _get_ocr_semaphore() -> threading.Semaphore:
         return _OCR_SEMAPHORE
 
 
-def _preprocess_image_bytes(img_bytes: bytes) -> tuple[Any, bytes]:
-    """Chuẩn hóa ảnh: trả về `(PIL grayscale cho Tesseract, JPEG nén gọn <=1600px cho Vision OCR)`."""
+def _preprocess_for_tesseract(img_bytes: bytes) -> Any:
+    """Chuẩn hóa ảnh grayscale + autocontrast cho Tesseract cục bộ (không tốn CPU nén JPEG)."""
     from PIL import Image, ImageOps
 
     with Image.open(io.BytesIO(img_bytes)) as raw_img:
@@ -91,11 +122,15 @@ def _preprocess_image_bytes(img_bytes: bytes) -> tuple[Any, bytes]:
             ratio = _MAX_IMAGE_WIDTH / float(img.width)
             new_h = max(1, int(img.height * ratio))
             img = img.resize((_MAX_IMAGE_WIDTH, new_h), Image.Resampling.LANCZOS)
+        return ImageOps.autocontrast(img.convert("L"))
 
-        # Bản grayscale + autocontrast cho Tesseract
-        gray = ImageOps.autocontrast(img.convert("L"))
 
-        # Bản JPEG RGB nén gọn (nhỏ hơn PNG 5-8 lần -> Vision nhanh & ít bị timeout/429 trong batch)
+def _preprocess_for_vision(img_bytes: bytes) -> bytes:
+    """Nén ảnh JPEG gọn <=1280px cho OpenAI Vision OCR (bỏ pass optimize=True chậm)."""
+    from PIL import Image, ImageOps
+
+    with Image.open(io.BytesIO(img_bytes)) as raw_img:
+        img = ImageOps.exif_transpose(raw_img)
         vision_img = img.convert("RGB")
         if vision_img.width > _VISION_MAX_IMAGE_WIDTH:
             v_ratio = _VISION_MAX_IMAGE_WIDTH / float(vision_img.width)
@@ -104,8 +139,29 @@ def _preprocess_image_bytes(img_bytes: bytes) -> tuple[Any, bytes]:
                 Image.Resampling.LANCZOS,
             )
         buf = io.BytesIO()
-        vision_img.save(buf, format="JPEG", quality=75, optimize=True)
-        return gray, buf.getvalue()
+        vision_img.save(buf, format="JPEG", quality=78)
+        return buf.getvalue()
+
+
+def _preprocess_image_bytes(img_bytes: bytes) -> tuple[Any, bytes]:
+    """Chuẩn hóa ảnh: trả về `(PIL grayscale cho Tesseract, JPEG nén gọn <=1280px cho Vision OCR)`."""
+    return _preprocess_for_tesseract(img_bytes), _preprocess_for_vision(img_bytes)
+
+
+def pixmap_to_jpeg_bytes(pix: Any, *, jpg_quality: int = 85) -> bytes:
+    """Chuyển MuPDF pixmap sang JPEG bytes nhanh hơn PNG 5-8 lần (hỗ trợ mọi colorspace)."""
+    import pymupdf
+
+    rgb_pix = pix
+    try:
+        if getattr(pix, "n", 3) not in (1, 3):
+            rgb_pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        return bytes(rgb_pix.tobytes("jpeg", jpg_quality=jpg_quality))
+    except Exception:  # noqa: BLE001 — fallback PNG nếu pixmap đặc biệt
+        return bytes(pix.tobytes("png"))
+    finally:
+        if rgb_pix is not pix:
+            rgb_pix = None
 
 
 def ocr_image_tesseract(img_bytes: bytes, *, lang: str | None = None) -> str:
@@ -116,7 +172,7 @@ def ocr_image_tesseract(img_bytes: bytes, *, lang: str | None = None) -> str:
         raise RuntimeError("pytesseract chưa được cài đặt.") from exc
 
     languages = lang or get_settings().ocr_languages or "vie+eng"
-    gray_img, _ = _preprocess_image_bytes(img_bytes)
+    gray_img = _preprocess_for_tesseract(img_bytes)
     try:
         text = pytesseract.image_to_string(
             gray_img,
@@ -194,11 +250,8 @@ def ocr_image_vision_llm(img_bytes: bytes) -> str:
     if not settings.openai_api_key or settings.openai_api_key.startswith("your-"):
         raise RuntimeError("OPENAI_API_KEY chưa được cấu hình cho Vision OCR.")
 
-    from openai import OpenAI
-
     try:
-        gray_img, payload_bytes = _preprocess_image_bytes(img_bytes)
-        gray_img.close()
+        payload_bytes = _preprocess_for_vision(img_bytes)
         mime = "image/jpeg"
     except ImportError:
         payload_bytes = img_bytes
@@ -206,9 +259,6 @@ def ocr_image_vision_llm(img_bytes: bytes) -> str:
 
     color_b64 = base64.b64encode(payload_bytes).decode("ascii")
     gray_b64: str | None = None
-    client_kwargs: dict[str, Any] = {"api_key": settings.openai_api_key, "timeout": 60.0, "max_retries": 0}
-    if settings.openai_base_url:
-        client_kwargs["base_url"] = settings.openai_base_url
 
     model = settings.model_classify or "gpt-4o-mini"
     normal_prompt = "Transcribe all visible text on this candidate resume/document verbatim (keep original Vietnamese/English wording):"
@@ -222,7 +272,11 @@ def ocr_image_vision_llm(img_bytes: bytes) -> str:
     saw_refusal = False
     max_attempts = 4
 
-    with OpenAI(**client_kwargs) as client:
+    with _borrow_sync_openai_client(
+        api_key=settings.openai_api_key,
+        base_url=settings.openai_base_url or None,
+        timeout=60.0,
+    ) as client:
         for attempt in range(max_attempts):
             use_gray = saw_refusal
             current_b64 = color_b64
@@ -406,7 +460,7 @@ def extract_pdf_text_with_ocr(
     Tách riêng pha PyMuPDF (trong `PYMUPDF_LOCK`, ~30ms) khỏi pha OCR (ngoài lock) để tránh lỗi
     corruption/trắng trang khi nhiều worker chạy `asyncio.to_thread` song song trong 1 batch.
     """
-    import fitz
+    import pymupdf
 
     settings = get_settings()
     min_page_chars = settings.ocr_min_page_chars
@@ -421,7 +475,7 @@ def extract_pdf_text_with_ocr(
     total_pages = 0
 
     with PYMUPDF_LOCK:
-        with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
             total_pages = doc.page_count
             for page in doc:
                 native_text = (page.get_text("text", sort=True) or "").strip()
@@ -440,19 +494,43 @@ def extract_pdf_text_with_ocr(
 
                 pix = page.get_pixmap(dpi=dpi, alpha=False)
                 try:
-                    page_png = pix.tobytes("png")
+                    page_img_bytes = pixmap_to_jpeg_bytes(pix)
                 finally:
                     pix = None
-                page_slots.append((native_text, page_png))
+                page_slots.append((native_text, page_img_bytes))
                 queued_ocr_pages += 1
 
         try:
-            fitz.TOOLS.store_shrink(100)
+            pymupdf.TOOLS.store_shrink(100)
         except Exception:  # noqa: BLE001
             pass
 
-    # Pha 2 (NGOÀI PYMUPDF_LOCK): chạy Tesseract / Vision OCR (song song nếu có >= 2 trang scan)
-    scan_indices = [idx for idx, (_, png) in enumerate(page_slots) if png is not None]
+    return run_ocr_on_page_slots(
+        page_slots,
+        total_pages=total_pages,
+        warnings=warnings,
+        engine=engine,
+        min_page_chars=min_page_chars,
+        tesseract_fn=tesseract_fn,
+        vision_fn=vision_fn,
+    )
+
+
+def run_ocr_on_page_slots(
+    page_slots: list[tuple[str, bytes | None]],
+    *,
+    total_pages: int,
+    warnings: list[str] | None = None,
+    engine: str | None = None,
+    min_page_chars: int | None = None,
+    tesseract_fn: ImageOcrFn | None = None,
+    vision_fn: ImageOcrFn | None = None,
+) -> OCRResult:
+    """Pha 2 (NGOÀI PYMUPDF_LOCK): chạy Tesseract / Vision OCR song song trên các trang scan đã render."""
+    settings = get_settings()
+    threshold = min_page_chars if min_page_chars is not None else settings.ocr_min_page_chars
+    out_warnings = list(warnings or [])
+    scan_indices = [idx for idx, (_, img_bytes) in enumerate(page_slots) if img_bytes is not None]
     ocr_results: dict[int, tuple[str, str | None, list[str]]] = {}
     if len(scan_indices) > 1:
         max_workers = min(3, max(1, int(settings.ocr_concurrency)), len(scan_indices))
@@ -462,7 +540,7 @@ def extract_pdf_text_with_ocr(
                     _run_ocr_on_image_bytes,
                     page_slots[idx][1],  # type: ignore[arg-type]
                     engine=engine,
-                    min_chars=min_page_chars,
+                    min_chars=threshold,
                     tesseract_fn=tesseract_fn,
                     vision_fn=vision_fn,
                 )
@@ -475,7 +553,7 @@ def extract_pdf_text_with_ocr(
         ocr_results[idx0] = _run_ocr_on_image_bytes(
             page_slots[idx0][1],  # type: ignore[arg-type]
             engine=engine,
-            min_chars=min_page_chars,
+            min_chars=threshold,
             tesseract_fn=tesseract_fn,
             vision_fn=vision_fn,
         )
@@ -484,14 +562,14 @@ def extract_pdf_text_with_ocr(
     engines_used: set[str] = set()
     ocr_pages = 0
 
-    for idx, (native_text, page_png) in enumerate(page_slots):
-        if page_png is None:
+    for idx, (native_text, page_img) in enumerate(page_slots):
+        if page_img is None:
             if native_text:
                 page_texts.append(native_text)
             continue
 
         ocr_text, used_engine, page_warnings = ocr_results[idx]
-        warnings.extend(page_warnings)
+        out_warnings.extend(page_warnings)
         if used_engine:
             ocr_pages += 1
             engines_used.add(used_engine)
@@ -511,5 +589,5 @@ def extract_pdf_text_with_ocr(
         engine=final_engine,
         ocr_pages=ocr_pages,
         total_pages=total_pages,
-        warnings=list(dict.fromkeys(warnings)),
+        warnings=list(dict.fromkeys(out_warnings)),
     )

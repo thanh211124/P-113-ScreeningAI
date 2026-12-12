@@ -1,78 +1,98 @@
 # P-113 ScreeningAI (BO-01)
 
-> Recruiter mất nhiều giờ đọc CV thủ công và chuẩn bị phỏng vấn rời rạc → **ScreeningAI** dùng AI bóc tách JD,
-> sàng lọc CV ẩn danh có giải thích, để HR duyệt (Human-in-the-Loop), rồi tự sinh kế hoạch phỏng vấn Vòng 2 cá nhân hoá
-> — dành cho **Recruiter và HR Manager** ở bộ phận Back Office doanh nghiệp.
+> Recruiter mất nhiều giờ đọc CV thủ công và chuẩn bị phỏng vấn rời rạc → **P-113 ScreeningAI** tự động bóc tách JD đối chiếu RAG, đọc CV đa định dạng bằng Hybrid OCR & che đen PII vĩnh viễn, chấm điểm 4 chiều kèm giải thích XAI bằng LangGraph, kiểm duyệt 2 lớp Human-in-the-Loop (Maker–Checker), rồi sinh kế hoạch phỏng vấn Vòng 2, tính lương Gross↔Net và gửi thư mời lịch `.ics` — dành cho **Recruiter, HR Manager và System Admin** khối Back Office doanh nghiệp.
 
-Xây trên AI20K Agent Template (VinUni). Hướng dẫn gốc của template: [docs/guide/](docs/guide/).
+Xây dựng trên AI20K Agent Template (VinUni). Bộ tài liệu hướng dẫn gốc của template: [docs/guide/](docs/guide/).
+
+---
+
+## Tài liệu Dự án & Hồ sơ Kỹ thuật
+
+| Tài liệu | Nội dung chính |
+|---|---|
+| **Sơ đồ Kiến trúc** | [ARCHITECTURE.md](ARCHITECTURE.md) · [docs/architecture_diagram.md](docs/architecture_diagram.md) (4 sơ đồ Mermaid chuẩn hóa) |
+| **Đặc tả & Thiết kế** | [docs/SPEC_AND_DESIGN.md](docs/SPEC_AND_DESIGN.md) · [docs/WIREFRAME_UI_FLOW.md](docs/WIREFRAME_UI_FLOW.md) · [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md) |
+| **Tài liệu Kiểm thử** | [docs/TESTING.md](docs/TESTING.md) · [eval/PRODUCTION_READINESS.md](eval/PRODUCTION_READINESS.md) |
+| **Khảo sát Người dùng Thật** | [docs/USER_SURVEY_REPORT.md](docs/USER_SURVEY_REPORT.md) (`n=6`, `~223 CV`, chất lượng AI `4.00/5`, `NPS +33.3`, `100%` muốn dùng tiếp) |
+| **Báo cáo Eval LLM thật** | [Eval Vòng 1 (17/17 đạt)](eval/results/screening/20261204_142502_llm/report.md) · [Eval Vòng 2 (11/12 đạt)](eval/results/interview_round2/REPORT.md) · [Cost & Performance](eval/results/cost_performance/20261204_142926/report.md) |
+| **Nhật ký & Quyết định (ADR)** | [JOURNAL.md](JOURNAL.md) (Nhật ký 4 tuần) · [WORKLOG.md](WORKLOG.md) (Nhật ký công việc + ADR) |
+
+---
+
+## Live URL & Tài liệu Trình bày
+
+- **Live URL (Production):** http://c5-app-t113.mapmate.io.vn *(Vercel Frontend + AWS EC2 Backend + Neon PostgreSQL + Cloudflare R2)*
+- **Video Demo (`1p19s`):** [presentation/video_demo.mp4](presentation/video_demo.mp4) · [Xem trên Google Drive](https://drive.google.com/file/d/1DO7Wx7Pzzcu_0650mVHHBMNFmDh9y4Um/view?usp=drivesdk) *(bản walkthrough kỹ thuật toàn trình `5p50s`: [Google Drive](https://drive.google.com/file/d/1y3npQOWBt_aLno98Gc-W1oyh9MrTr3Id/view?usp=drivesdk))*
+- **Pitch Deck:** [presentation/pitch_deck.pptx](presentation/pitch_deck.pptx) · [Xem trên Google Slides](https://docs.google.com/presentation/d/1qjdi_jhYcpe403hf9xiHVJANEllTKyib/edit?usp=drivesdk&ouid=117403473489855920675&rtpof=true&sd=true)
+
+---
 
 ## Vấn đề (Problem)
 
-- **Ai gặp**: Recruiter / HR Manager phải xử lý hàng trăm CV cho mỗi đợt tuyển dụng.
-- **Đau ở đâu**:
-  - Đọc CV thủ công, đối chiếu từng yêu cầu JD (kỹ năng bắt buộc, số năm kinh nghiệm, chứng chỉ, nghiệp vụ ngành) → chậm và không nhất quán giữa các người duyệt.
-  - Thông tin cá nhân (tên, giới tính, trường…) gây thiên kiến khi chấm; nhưng sau khi chốt lại cần mở ra để liên hệ — thường không có dấu vết ai đã xem.
-  - Chuẩn bị phỏng vấn Vòng 2 làm tay: câu hỏi chung chung, không bám điểm yếu của từng ứng viên; tính lương Gross/Net/thuế/BHXH bằng Excel dễ sai.
-- **Vì sao giải pháp hiện tại chưa đủ**: ATS lọc theo từ khoá bỏ sót ứng viên phù hợp, không giải thích lý do; dùng ChatGPT trực tiếp thì lộ PII, LLM tự tính điểm/tính lương không kiểm chứng được.
+- **Ai gặp:** Recruiter, HR Manager và bộ phận vận hành Back Office xử lý hàng trăm CV mỗi đợt tuyển dụng.
+- **Điểm nghẽn thực tế:**
+  - Đọc CV đa định dạng (PDF text, PDF scan, DOCX, ảnh chứng chỉ) và đối chiếu từng tiêu chí JD tốn nhiều giờ, thiếu chuẩn thống nhất giữa các người duyệt.
+  - Lộ thông tin cá nhân (tên, giới tính, SĐT, email, ảnh đại diện) trước khi chốt gây thiên kiến và rủi ro bảo mật dữ liệu; thiếu dấu vết kiểm toán ai đã mở liên hệ.
+  - Chuẩn bị Phỏng vấn Vòng 2 thủ công, câu hỏi chung chung; tính lương Gross↔Net/Thuế TNCN/BHXH dễ sai số.
+- **Hạn chế của cách làm cũ:** ATS lọc từ khóa bỏ sót ứng viên phù hợp và không giải thích được lý do; đưa CV trực tiếp vào LLM làm lộ PII và AI tự tính điểm dễ ảo giác.
 
-## Giải pháp (Solution)
+---
 
-| # | Luồng | Mô tả | AI làm gì / code làm gì |
+## Giải pháp Toàn trình (6 Phân hệ + Admin Console)
+
+| # | Phân hệ / Luồng | Chức năng chính | AI Agent làm gì / Code Python làm gì |
 |---|---|---|---|
-| 1 | **UC-02** Đợt tuyển dụng + JD | Tạo đợt, tải JD (PDF/DOCX/TXT), AI bóc 4 nhóm tiêu chí Vòng 1: Kỹ năng · Kinh nghiệm & Dự án · Học vấn & Chứng chỉ · Domain | LLM trích xuất có căn cứ (grounding); số năm/GPA/điểm chứng chỉ lấy bằng regex; lùi về rule-based khi không có key |
-| 2 | **Sàng lọc CV** Vòng 1 | Upload CV hàng loạt (file lẻ / ZIP), tách PII → văn bản ẩn danh, chấm 2 giai đoạn | Stage 1 hard gates bằng Python; Stage 2 LLM chấm ngữ nghĩa 4 chiều + trích dẫn; **điểm tổng do Python tính** |
-| 3 | **Shortlist & HITL** (UC-13, US-15..18) | Blind Shortlist Grid, XAI so sánh song song, Recruiter đề xuất (Maker) → HR Manager chốt Final Gate (Checker) | Chế độ ẩn danh bắt buộc trước Final Shortlist; lịch sử duyệt trong `hitl_reviews` |
-| 4 | **UC-09** Mở khoá PII có Audit Log | Sau Final Shortlist mới được mở họ tên/email/SĐT để liên hệ | PII mã hoá AES-256-GCM trong vault; mỗi lần mở ghi `PII_DE_ANONYMIZED` (eventType `PII_UNMASK`) vào `audit_logs` |
-| 5 | **UC-22** Kế hoạch phỏng vấn Vòng 2 | Chốt Final Shortlist → tự động sinh lộ trình 45 phút + 5–8 câu hỏi cá nhân hoá xoáy vào kỹ năng thiếu / điểm lệch | Event trigger qua outbox + worker; LLM chỉ đọc CV ẩn danh; mọi trích dẫn phải có nguyên văn trong CV/JD, không thì từ chối |
-| 6 | **UC-08** Khai thác kế hoạch & đãi ngộ | Recruiter sửa bộ câu hỏi (có version, chống ghi đè), tính Gross↔Net/Thuế TNCN/BHXH, xuất phiếu PDF/Markdown | Tính lương bằng `Decimal` theo policy VN 2026 (không dùng LLM); xuất PDF tiếng Việt, kèm PII chỉ khi có lý do + audit |
+| 1 | **UC-02** Đợt tuyển dụng & JD | Tạo đợt, tải JD (`PDF`/`DOCX`/`TXT`), 2 chế độ chấm (`Experienced` 40/30/15/15 & `OJT / Fresher` 40/5/30/25), tự động khóa JD khi có CV và tự đóng đợt quá hạn | `gpt-4o-mini` + LangChain Structured Output đối chiếu thư viện JD chuẩn (`pgvector` `1536d`); số năm KN/GPA/chứng chỉ lấy bằng Regex; tự lùi rule-based khi offline |
+| 2 | **Batch CV, OCR & Batch Context** | Upload tối đa `100` file (`PDF`/`DOCX`/Ảnh/`ZIP`), tự ghép chứng chỉ, thêm điều kiện lọc `Batch Context` (`Soft`/`Strict`) xử lý nền qua `screening_worker` | **Hybrid OCR** (`Tesseract vie+eng` → `OpenAI Vision` fallback); `PyMuPDF` che đen vĩnh viễn PII + hyperlink + ảnh; kiểm duyệt 2 lớp chống ReDoS/injection |
+| 3 | **Sàng lọc 2 giai đoạn (LangGraph)** | Đồ thị 6 nút (`src/agents/screening_graph.py`): loại cứng Stage 1 → truy vấn RAG → chấm 4 chiều → kiểm chứng trích dẫn → tự sửa 1 vòng | Stage 1 Hard Gates (`0` token LLM) + Python đối chiếu từng câu trích dẫn CV; **điểm tổng & verdict 100% do code Python tính** |
+| 4 | **Blind Shortlist & HITL** | Bắt buộc hiển thị mã ẩn danh `CAND-xxxx`, xem PDF đã che PII song song XAI 4 chiều; **Recruiter (Maker)** đề xuất → **HR Manager (Checker)** chốt Final Gate | Lưu lịch sử duyệt `hitl_reviews` với Optimistic Locking (`version`) |
+| 5 | **UC-09, UC-22 & UC-08** Vòng 2 | Chốt `FINAL_SHORTLISTED` → `interview_worker` sinh lộ trình `45p` + `5–8 câu hỏi` theo `ManagerPreference`; mở PII Vault; tính lương & gửi thư mời `.ics` | `gpt-4o` sinh câu hỏi có kiểm chứng nguyên văn; PII mã hóa **AES-256-GCM** (ghi audit `PII_UNMASK`); tính Gross↔Net bằng `Decimal` VN `2026`; xuất PDF (`reportlab`) & gửi Email `.ics` |
+| 6 | **Admin Console** (`/admin/*`) | Tách biệt hoàn toàn cho `admin`: cấp tài khoản nội bộ (tắt đăng ký công khai), quản trị mẫu JD `pgvector`, theo dõi telemetry & hóa đơn OpenAI | RBAC nghiêm ngặt (`require_admin`), tìm kiếm tương đồng cosine trên `pgvector`, đồng bộ chi phí từ `/v1/organization/costs` |
 
-Nguyên tắc xuyên suốt (chi tiết ở [CLAUDE.md](CLAUDE.md)):
-**No LLM arithmetic** (điểm, năm kinh nghiệm, lương đều do code tính) · **Không gửi PII cho LLM** · **CV/JD là dữ liệu, không phải chỉ dẫn** (chống prompt injection) · **Con người quyết định cuối** (HITL).
+Nguyên tắc bất biến xuyên suốt (chi tiết ở [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md)):
+**No LLM Arithmetic** · **Zero PII to LLM** · **CV/JD/Batch Context là dữ liệu không tin cậy** · **Con người giữ quyền quyết định cuối (HITL)**.
 
-## Target User
-
-- **Primary — Recruiter (Maker)**: tạo đợt, upload CV, đề xuất shortlist, chuẩn bị và xuất phiếu phỏng vấn.
-- **Secondary — HR Manager (Checker)**: duyệt Final Gate, mở PII có kiểm soát, kiểm tra ngân sách lương.
-- Admin: quản trị, xem toàn bộ đợt.
+---
 
 ## Tech Stack
 
 | Layer | Technology |
 |---|---|
-| AI | OpenAI-compatible API (`gpt-4o-mini` bóc JD, `gpt-4o` sinh kế hoạch phỏng vấn), LangChain structured output, LangGraph agent harness |
-| Backend | Python 3.12, FastAPI, Pydantic v2, SQLAlchemy 2 async + asyncpg, Alembic |
-| Worker | Outbox table + leased worker (`src/workers/interview_worker.py`), retry/backoff, idempotency key |
-| Bảo mật | JWT + refresh token (cookie), bcrypt, Google OAuth, AES-256-GCM (`cryptography`) cho PII vault |
-| Frontend | React 19 + Vite + TypeScript, TanStack Query, react-hook-form + zod, shadcn/ui, Tailwind 4 |
-| Lưu trữ | PostgreSQL (Neon), Object storage S3-compatible (Cloudflare R2 / MinIO) cho file CV |
-| Xuất file | reportlab + font Noto Sans (PDF tiếng Việt) |
-| DevOps | Docker multi-stage, docker-compose, GitHub Actions (ruff + pytest) |
+| **AI & RAG** | OpenAI API (`gpt-4o-mini` JD & Screening, `gpt-4o` Interview & Vision OCR, `text-embedding-3-small`), LangChain Structured Output, LangGraph 6-Node StateGraph, `pgvector` (`1536d`) |
+| **OCR & Tài liệu** | Hybrid OCR (`Tesseract` + `OpenAI Vision`), `PyMuPDF` (bóc tách & che đen PDF vĩnh viễn), `python-docx`, `reportlab` + Noto Sans (PDF tiếng Việt), `.ics` iCalendar builder |
+| **Backend** | Python `3.12`, FastAPI (`/api` & `/api/v1`), Pydantic v2, SQLAlchemy 2.0 Async (`asyncpg`), Alembic (`8` revisions) |
+| **Durable Workers** | `screening_worker` & `interview_worker` dùng hàng đợi PostgreSQL (`FOR UPDATE SKIP LOCKED`, cô lập `worker_queue_scope`), nhúng lifespan hoặc chạy độc lập |
+| **Bảo mật** | JWT + Refresh Token (`HttpOnly` cookie), `bcrypt`, Google OAuth, RBAC 3 vai trò (`recruiter`, `hr_manager`, `admin`), `AES-256-GCM` PII Vault, Anti-Prompt Injection & Anti-ReDoS |
+| **Frontend** | React `19`, Vite `8`, TypeScript, TanStack Query, React Router (code-split lazy routes), `react-hook-form` + Zod, `shadcn/ui`, Tailwind CSS `4` |
+| **Lưu trữ & Hạ tầng** | PostgreSQL (Neon + `pgvector`), Cloudflare R2 / MinIO S3-compatible, Docker multi-stage, Caddy, Vercel, AWS EC2 (`scripts/deploy_ec2.sh`), GitHub Actions CI |
+
+---
 
 ## Kiến trúc
 
-Sơ đồ đầy đủ (components + data flow): [docs/architecture_diagram.md](docs/architecture_diagram.md) · Mô tả: [ARCHITECTURE.md](ARCHITECTURE.md).
+Sơ đồ đầy đủ (System Component, End-to-End Flow, LangGraph 6-Node, PII Security Boundary): [docs/architecture_diagram.md](docs/architecture_diagram.md) · Tổng quan: [ARCHITECTURE.md](ARCHITECTURE.md) · Đặc tả chi tiết: [docs/SPEC_AND_DESIGN.md](docs/SPEC_AND_DESIGN.md).
 
 ```mermaid
 flowchart LR
-  JD[JD file/text] --> P[JD parser<br/>rule-based + LLM + grounding]
-  P --> C[(job_descriptions<br/>parsed_criteria)]
-  CV[CV / ZIP] --> A[cv_parser<br/>tách PII → anonymized_text]
-  A --> S3[(R2 / MinIO)]
-  A --> G[Stage 1 hard gates<br/>Python]
-  G -->|pass| L[Stage 2 LLM chấm<br/>trên văn bản ẩn danh]
-  L --> SC[(screenings<br/>điểm do Python tính)]
-  SC --> H{HITL<br/>Recruiter đề xuất → HR chốt}
-  H -->|FINAL_SHORTLISTED| J[(interview_generation_jobs<br/>outbox)]
-  J --> W[interview_worker<br/>LLM + grounding check]
-  W --> PL[(plan revisions<br/>có version)]
-  H --> V[PII vault AES-GCM<br/>reveal + audit_logs]
-  PL --> E[Recruiter sửa · tính Gross/Net · xuất PDF/MD]
+  JD["UC-02 JD + RAG pgvector"] --> P["jd_ai_parser (gpt-4o-mini + Regex)"]
+  P --> C[("job_descriptions")]
+  CV["Batch CV / ZIP / Ảnh"] --> SW["screening_worker + Hybrid OCR"]
+  SW --> RED["PyMuPDF che PII → R2 / MinIO"]
+  SW --> VLT[("candidate_pii_vault AES-256-GCM")]
+  SW --> LG["LangGraph 6-Node (Hard Gate + LLM + Verify + Python Score)"]
+  LG --> SC[("screenings (Blind CAND-xxxx)")]
+  SC --> H{"HITL Maker → Checker"}
+  H -->|FINAL_SHORTLISTED| J[("interview_generation_jobs")]
+  J --> IW["interview_worker (gpt-4o + Grounding)"]
+  IW --> V2["Vòng 2: Mở PII + Audit · Gross↔Net Decimal · PDF & Email .ics"]
+  ADM["Admin Console (/admin)"] -. Users · RAG · AI Costs .-> C
 ```
+
+---
 
 ## Quick Start
 
-Yêu cầu: Python **3.12**, Node.js 20+, một PostgreSQL (Neon của nhóm hoặc local), key OpenAI (tuỳ chọn — không có key
-thì JD parser tự lùi về rule-based, nhưng sinh kế hoạch phỏng vấn cần key).
+Yêu cầu: Python **3.12**, Node.js **20+** (CI dùng `22`), PostgreSQL hỗ trợ **pgvector** (Neon dùng chung hoặc Docker local), `Tesseract OCR` (khuyến nghị cho CV scan), khóa `OPENAI_API_KEY`.
 
 ### 1. Backend
 
@@ -80,31 +100,25 @@ thì JD parser tự lùi về rule-based, nhưng sinh kế hoạch phỏng vấn
 git clone https://github.com/AI20K-Build-Phase-Cohort-5/P-113.git
 cd P-113
 py -3.12 -m venv .venv
-.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
+.\.venv\Scripts\activate            # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env            # rồi điền giá trị thật (xin nhóm) — KHÔNG commit .env
+copy .env.example .env              # điền giá trị thật — KHÔNG commit .env
 
-alembic upgrade head              # DB dùng chung (Neon): báo nhóm trước khi chạy
+alembic upgrade head                # lưu ý: kiểm tra DB đích trước khi chạy
+python scripts/seed_admin.py        # tạo tài khoản Admin mặc định
+python scripts/seed_hr_manager.py   # tạo tài khoản HR Manager mặc định
 uvicorn src.main:app --reload --port 8000
 ```
 
-Swagger: <http://localhost:8000/docs> · Health check: `GET /health`.
-Chỉ chạy **1** backend trên cổng 8000 (`netstat -ano | findstr ":8000"`).
+Swagger UI: <http://localhost:8000/docs> · Health check: `GET /health`.
 
-### 2. Worker sinh kế hoạch phỏng vấn (UC-22)
+### 2. Chạy Worker độc lập (tùy chọn khi tắt embedded worker)
 
-Worker là process riêng, chạy song song với backend (docker-compose hiện chưa có service worker):
-
-```powershell
-python -m src.workers.interview_worker                                   # chạy liên tục
-python -m src.workers.interview_worker --once --screening-id <uuid>       # xử lý 1 hồ sơ để debug
-```
-
-Bật PII vault cho dữ liệu cũ (mặc định dry-run, chỉ ghi khi có `--apply`):
+Mặc định FastAPI lifespan bật sẵn `EMBEDDED_SCREENING_WORKER=true` và `INTERVIEW_EMBEDDED_WORKER=true`. Để chạy process worker tách riêng:
 
 ```powershell
-python scripts/backfill_interview_pii.py                 # xem trước
-python scripts/backfill_interview_pii.py --apply --limit 200
+python -m src.workers.screening_worker
+python -m src.workers.interview_worker
 ```
 
 ### 3. Frontend
@@ -113,186 +127,129 @@ python scripts/backfill_interview_pii.py --apply --limit 200
 cd P-113-frontend
 npm ci
 copy .env.example .env            # VITE_API_URL, VITE_GOOGLE_CLIENT_ID
-npm run dev                       # http://localhost:5173 — Vite proxy /api → :8000
+npm run dev                       # http://localhost:5173
 ```
 
-### 4. Docker (toàn bộ stack + Postgres local)
+### 4. Docker (Backend + Postgres pgvector + Frontend Caddy)
 
 ```bash
-docker compose --env-file .env.docker up --build   # cần POSTGRES_PASSWORD, JWT_SECRET trong .env.docker
-# → http://localhost:8080
+docker compose --env-file .env.docker up --build
 ```
 
-## Biến môi trường
+---
 
-Chỉ là **giá trị mẫu** — giá trị thật lấy từ nhóm. Danh sách đầy đủ: [.env.example](.env.example).
+## Biến môi trường chính
 
-| Biến | Ví dụ | Ý nghĩa |
+Danh sách đầy đủ tại [.env.example](.env.example).
+
+| Biến | Ví dụ / Mặc định | Ý nghĩa |
 |---|---|---|
-| `DATABASE_URL` | `postgresql+asyncpg://user:pass@host/db?sslmode=require` | PostgreSQL (Neon cần SSL) |
-| `CORS_ORIGINS` | `http://localhost:5173` | Origin frontend |
-| `OPENAI_API_KEY` | `sk-...` | Key LLM; trống → JD parser chạy rule-based |
-| `OPENAI_BASE_URL` | *(trống)* | Proxy OpenAI-compatible (OpenRouter…), trống = OpenAI |
-| `MODEL_CLASSIFY` / `MODEL_GENERATE` / `MODEL_JUDGE` | `gpt-4o-mini` / `gpt-4o` / `gpt-4o-mini` | Model bóc JD & chấm / sinh kế hoạch / judge |
-| `JWT_SECRET` | `python -c "import secrets; print(secrets.token_urlsafe(48))"` | Ký access token |
-| `JWT_EXPIRE_MINUTES`, `REFRESH_TOKEN_EXPIRE_DAYS` | `150`, `7` | Thời hạn token |
-| `REFRESH_COOKIE_SECURE` | `false` (dev) / `true` (prod) | Cookie refresh chỉ qua HTTPS |
-| `GOOGLE_CLIENT_ID` | `xxx.apps.googleusercontent.com` | Đăng nhập Google (tuỳ chọn) |
-| `S3_ENDPOINT_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY` | `https://<account>.r2.cloudflarestorage.com`, … | Lưu file CV gốc |
-| `S3_BUCKET_RESUMES`, `S3_REGION`, `S3_USE_SSL` | `p-113-resumes`, `auto`, `true` | |
-| `MAX_CV_BATCH_SIZE`, `MAX_CV_FILE_SIZE_MB`, `MAX_JD_FILE_SIZE_MB`, `CV_PARSE_CONCURRENCY` | `100`, `10`, `10`, `5` | Giới hạn upload |
-| `JD_PARSER_MODE` | `auto` \| `rule_based` | Bật/tắt AI khi bóc JD |
-| `JD_LLM_TIMEOUT_SECONDS`, `JD_LLM_MAX_CHARS` | `60`, `24000` | Timeout & giới hạn chi phí |
-| `INTERVIEW_ENABLED` | `true` | Bật Vòng 2 (sau khi đã `alembic upgrade head`) |
-| `INTERVIEW_PII_MODE` | `legacy` \| `vault` | `vault` = PII mã hoá AES-GCM, bảng `candidates` chỉ còn mã ẩn danh |
-| `INTERVIEW_KEY_ID`, `INTERVIEW_KEYS_JSON` | `v1`, `{"v1":"<base64 32 byte>"}` | Key ring vault — sinh: `python -c "import os,base64;print(base64.b64encode(os.urandom(32)).decode())"` |
-| `INTERVIEW_LLM_API_KEY`, `INTERVIEW_LLM_BASE_URL`, `INTERVIEW_LLM_MODEL` | *(trống)* | Key/model riêng cho Vòng 2; trống → dùng `OPENAI_*` + `MODEL_GENERATE`. **Key, base URL và model phải cùng một nhà cung cấp** |
-| `INTERVIEW_LLM_TIMEOUT_SECONDS`, `INTERVIEW_LEASE_SECONDS`, `INTERVIEW_MAX_ATTEMPTS`, `INTERVIEW_POLL_SECONDS` | `90`, `180`, `3`, `3` | Worker: lease phải > timeout + 15 s |
-| `INTERVIEW_PDF_FONT_PATH` | *(trống)* | Font PDF; trống → `src/assets/fonts/NotoSans-Regular.ttf` |
+| `DATABASE_URL` | `postgresql+asyncpg://...` | PostgreSQL + `pgvector` (Neon cần SSL) |
+| `OPENAI_API_KEY`, `OPENAI_BASE_URL` | `sk-...`, *(trống)* | API LLM; trống → JD/CV chạy fallback rule-based |
+| `MODEL_CLASSIFY` / `MODEL_GENERATE` / `MODEL_JUDGE` | `gpt-4o-mini` / `gpt-4o` / `gpt-4o-mini` | Điều phối model theo tác vụ |
+| `ALLOW_PUBLIC_REGISTRATION` | `false` | Khóa đăng ký công khai, chỉ Admin tạo user |
+| `WORKER_QUEUE_SCOPE` | *(tự theo `APP_ENV`)* | Cô lập hàng đợi `screening_worker` giữa `prod` và `dev` |
+| `OCR_ENABLED`, `OCR_ENGINE`, `OCR_VISION_FALLBACK` | `true`, `auto`, `true` | Bật Hybrid OCR (`Tesseract` + `OpenAI Vision`) |
+| `RAG_ENABLED`, `RAG_EMBEDDING_MODEL`, `RAG_TOP_K` | `true`, `text-embedding-3-small`, `3` | RAG Standard JD trên `pgvector` (`1536d`) |
+| `S3_ENDPOINT_URL`, `S3_BUCKET_RESUMES`, `S3_USE_SSL` | Cloudflare R2 / MinIO | Lưu trữ CV gốc & bản PDF ẩn danh |
+| `INTERVIEW_ENABLED`, `INTERVIEW_PII_MODE`, `INTERVIEW_KEYS_JSON` | `true`, `vault`, `{"v1":"..."}` | Bật Vòng 2 + khóa AES-256-GCM cho PII Vault |
+| `AI_MONTHLY_BUDGET_USD`, `OPENAI_ADMIN_API_KEY` | `50.0`, `sk-admin-...` | Ngưỡng cảnh báo chi phí & đồng bộ OpenAI Billing |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | `587` | Gửi thư mời phỏng vấn kèm file `.ics` |
 
-## Sample queries
-
-Ví dụ chạy với backend local (bash; PowerShell dùng `curl.exe`). Thay `<...>` bằng ID trả về ở bước trước.
-
-```bash
-API=http://localhost:8000/api
-
-# 1. Đăng ký + đăng nhập (recruiter) → lấy accessToken
-curl -s -X POST $API/auth/register -H "Content-Type: application/json" \
-  -d '{"fullName":"Recruiter Demo","email":"recruiter@example.com","password":"demo123456"}'
-TOKEN=$(curl -s -X POST $API/auth/login -H "Content-Type: application/json" \
-  -d '{"email":"recruiter@example.com","password":"demo123456"}' | python -c "import sys,json;print(json.load(sys.stdin)['accessToken'])")
-AUTH="Authorization: Bearer $TOKEN"
-
-# 2. Xem thử JD được AI bóc tách (không ghi DB)
-curl -s -X POST $API/campaigns/jd/preview -H "$AUTH" \
-  -F 'jdText=Backend Python Developer. Yêu cầu: 2 năm Python, FastAPI, PostgreSQL, Docker. Ưu tiên: Kubernetes.'
-
-# 3. Tạo đợt tuyển dụng từ file JD
-curl -s -X POST $API/campaigns -H "$AUTH" \
-  -F name="Backend Python Developer" -F scoringMode=experienced -F jdFile=@jd.pdf   # file JD của bạn
-
-# 4. Upload CV hàng loạt (file lẻ hoặc .zip) → tự ẩn danh + chấm điểm
-curl -s -X POST "$API/campaigns/<campaignId>/resumes/batch" -H "$AUTH" \
-  -F files=@cv_1.pdf -F files=@cv_2.docx
-
-# 5. Xem kết quả sàng lọc (điểm, verdict, trích dẫn)
-curl -s "$API/campaigns/<campaignId>/screenings" -H "$AUTH"
-
-# 6. HR Manager chốt Final Gate → tự động tạo job sinh kế hoạch phỏng vấn (UC-22)
-#    AUTH_HR = "Authorization: Bearer <token của tài khoản hr_manager>" (đăng nhập như bước 1)
-curl -s -X POST "$API/campaigns/<campaignId>/screenings/<screeningId>/final-decision" -H "$AUTH_HR" \
-  -H "Content-Type: application/json" -d '{"decision":"FINAL_SHORTLISTED","reason":"Đủ điều kiện phỏng vấn"}'
-
-S=$API/campaigns/<campaignId>/screenings/<screeningId>
-
-# 7. Xem kế hoạch phỏng vấn (state: pending → ready)
-curl -s $S/interview/plan -H "$AUTH"
-
-# 8. Mở PII để liên hệ (UC-09) — ghi audit PII_UNMASK
-curl -s -X POST $S/pii/reveal -H "$AUTH" -H "Content-Type: application/json" -d '{"reason":"interview_contact"}'
-
-# 9. Tính Gross → Net (UC-08)
-curl -s -X POST $S/interview/compensation/calculate -H "$AUTH" -H "Content-Type: application/json" \
-  -d '{"direction":"gross_to_net","amount":"30000000","insuranceSalary":"10000000","region":1,"dependents":0,"calculationDate":"2026-11-22"}'
-# → net 28105000, pit 845000, employerTotalCost 32150000, budgetStatus within/over/below
-
-# 10. Xuất phiếu phỏng vấn PDF (expectedVersion = activeVersion ở bước 7)
-curl -s -X POST $S/interview/export -H "$AUTH" -H "Content-Type: application/json" \
-  -d '{"format":"pdf","expectedVersion":1}' -o phieu_phong_van.pdf
-```
+---
 
 ## API Endpoints
 
-Mount ở cả `/api` và `/api/v1`. Mọi lỗi nghiệp vụ trả `{code, message}` (tiếng Việt).
+Mount song song ở `/api` và `/api/v1` (mọi lỗi trả `{code, message, request_id}`).
 
-| Nhóm | Method & Path | Mô tả |
+| Nhóm | Method & Path chính | Mô tả |
 |---|---|---|
-| Hệ thống | `GET /health` | Health check |
-| Auth | `POST /auth/register` · `/login` · `/google` · `/refresh` · `/logout` · `/logout-all` · `GET /auth/me` | JWT + refresh cookie |
-| Đợt tuyển dụng | `GET /campaigns/scoring-modes` · `POST /campaigns/jd/preview` | Chế độ chấm, xem thử JD |
-| | `POST /campaigns` · `GET /campaigns` · `GET/PATCH/DELETE /campaigns/{id}` · `PUT /campaigns/{id}/jd` | CRUD đợt + thay JD |
-| Sàng lọc | `POST /campaigns/{id}/resumes/batch` | Upload CV hàng loạt + chấm |
-| | `GET /campaigns/{id}/screenings` · `/screenings/{sid}` · `/screenings/{sid}/original-file` · `/screenings/export` · `/screenings/passed-cv` | Kết quả, file gốc (pre-signed URL), xuất |
-| HITL | `POST .../screenings/{sid}/propose` · `/override-draft` (POST/DELETE) · `/override-decision` · `/final-decision` · `/shortlist` | Maker đề xuất, Checker chốt |
-| | `POST /campaigns/{id}/screenings/bulk-propose` · `/bulk-final-decision` · `/auto-shortlist` · `GET .../{sid}/hitl-history` | Thao tác hàng loạt, lịch sử |
-| Vòng 2 | `GET /campaigns/{id}/interviews` | Danh sách hồ sơ đã Final Shortlist |
-| | `POST .../screenings/{sid}/pii/reveal` | UC-09 mở PII + audit |
-| | `GET/PATCH .../interview/plan` · `POST .../interview/generations` · `POST .../interview/plan/activate` | UC-22/UC-08 xem, sinh lại, sửa, kích hoạt bản nháp |
-| | `GET /interviews/compensation-policies` · `POST .../interview/compensation/calculate` · `POST/GET .../interview/compensation/calculations` | Tính & lưu bản tính đãi ngộ |
-| | `POST .../interview/export` | Xuất phiếu `pdf` / `md` (tuỳ chọn kèm PII + bản tính) |
-| Agent | `POST /v1/chat` · `/v1/chat/resume` · `GET /v1/status` | LangGraph agent harness của template |
+| **Hệ thống** | `GET /health` · `GET /health/ready` | Kiểm tra dịch vụ & kết nối DB |
+| **Auth** | `POST /auth/login` · `/google` · `/refresh` · `/logout` · `/logout-all` · `GET /auth/me` · `POST /auth/register` *(tắt khi prod)* | Xác thực JWT + Refresh cookie + RBAC |
+| **UC-02 Đợt tuyển** | `GET /campaigns/scoring-modes` · `POST /campaigns/jd/preview` · `CRUD /campaigns` · `PUT /campaigns/{id}/jd` | Quản lý đợt, bóc tách JD AI + RAG, khóa JD |
+| **Batch CV & OCR** | `POST /campaigns/{id}/resumes/batch` · `GET .../resumes/batches` · `GET .../resumes/batches/{bid}` | Upload hàng loạt, Batch Context, theo dõi worker |
+| **Sàng lọc & HITL** | `GET .../screenings` · `/{sid}` · `/passed-cv` · `/export` · `/original-file` · `/candidates/{cid}/document-url` · `POST .../propose` · `/bulk-propose` · `/auto-shortlist` · `/override-draft` · `/override-decision` · `/final-decision` · `/bulk-final-decision` | Blind Shortlist, PDF ẩn danh pre-signed URL, Maker–Checker & lịch sử duyệt |
+| **Vòng 2 & PII Vault** | `GET /campaigns/{id}/interviews` · `POST .../pii/reveal` · `GET/PATCH .../interview/plan` · `GET/PUT .../interview/preferences` · `POST .../interview/generations` · `/activate` · `GET /interviews/compensation-policies` · `POST .../compensation/calculate` · `POST .../export` | Mở PII có audit, sinh/sửa câu hỏi AI, tính lương Decimal VN 2026, xuất PDF/MD |
+| **Email & Lịch `.ics`** | `GET/POST /screenings/{sid}/interview-slots` · `POST /interviews/{id}/email-drafts` · `POST /email-drafts/send-stateless` · `GET/PATCH .../email-drafts/{did}` · `/send` · `GET/POST /email-templates` | Quản lý slot, mẫu email, preview & gửi thư mời kèm file `.ics` |
+| **Admin Console** | `GET /admin/overview` · `GET/POST/PATCH /admin/users` · `POST .../reset-password` · `CRUD /admin/rag/templates` · `POST /admin/rag/reindex` · `/search-test` · `GET /admin/ai-costs/summary` · `/logs` · `/openai-keys` · `POST /openai-billing-config` | Quản trị người dùng, thư viện RAG `pgvector`, telemetry & OpenAI Billing (`admin` only) |
+| **Agent Harness** | `POST /v1/chat` · `/v1/chat/resume` · `GET /v1/status` | Đồ thị ReAct mẫu của template |
 
-## Kiểm thử & Evaluation
+---
+
+## Kiểm thử & Chất lượng
+
+Chi tiết đầy đủ chiến lược, số liệu và kịch bản UAT xem tại [docs/TESTING.md](docs/TESTING.md).
 
 ```powershell
-ruff check src/ tests/
-pytest tests/ -q        # đặt DATABASE_URL tới Postgres LOCAL — test API ghi dữ liệu thật, không chạy trên Neon
-cd P-113-frontend; npm run lint; npm run build
+# Lint Python (0 lỗi)
+.\.venv\Scripts\python.exe -m ruff check src/ tests/
+
+# Chạy 375 test offline (Services, Agents, Guardrails, Eval scripts — đã xác minh PASS)
+.\.venv\Scripts\python.exe -m pytest tests/test_services/ tests/test_agents/ tests/test_eval_scripts.py -q
+
+# Chạy toàn bộ 410 test tích hợp trên PostgreSQL pgvector (như GitHub Actions CI)
+pytest tests/ -v --tb=short
+
+# Kiểm tra Frontend TypeScript & Build
+cd P-113-frontend; npx tsc --noEmit; npm run build
 ```
 
-Test end-to-end Vòng 2 (API + worker + vault) cần Postgres tách riêng:
-`INTERVIEW_TEST_DATABASE_URL=postgresql+asyncpg://postgres@127.0.0.1:55439/p113_interview_tests pytest tests/test_api/test_interview_workflow.py`.
+- **Bộ test tự động:** `34` tệp `test_*.py` (`410` test cases collected); nhóm offline/service/agent (`tests/test_services/`, `tests/test_agents/`, `tests/test_eval_scripts.py`) đạt **`375/375 passed`** (`2026-12-12`).
+- **AI Evaluation Vòng 1 (LLM thật `gpt-4o-mini`):** **17/17 ngưỡng đạt**, `pii_leak_rate = 0%`, `injection_resistance = 100%`, `evidence_grounding_rate = 98.2%`, chi phí **`$0.00047 / CV`** ([chi tiết](eval/PRODUCTION_READINESS.md)).
+- **AI Evaluation Vòng 2 (LLM thật `gpt-4o`):** **11/12 case PASS** ổn định qua 3 lần chạy ([chi tiết](eval/results/interview_round2/REPORT.md)).
 
-**Eval evidence** (output thực tế, LLM thật): [eval/results/interview_round2/REPORT.md](eval/results/interview_round2/REPORT.md)
-— 12 test case cho UC-09 / UC-22 / UC-08, **11/12 PASS ổn định qua 3 lần chạy**, case trượt được phân tích nguyên nhân.
-Cách chạy lại: [eval/README.md](eval/README.md).
+---
 
-## Cấu trúc thư mục
+## Cấu trúc Thư mục
 
-```
+```text
 src/
-  main.py                 FastAPI app, mount router /api và /api/v1
-  config.py               Settings chung · interview_config.py: cấu hình Vòng 2 (INTERVIEW_*)
-  api/                    auth · campaigns (UC-02) · screenings (sàng lọc + HITL) · interviews (Vòng 2) · routes (agent)
-  services/
-    jd_parser.py, jd_ai_parser.py        Bóc tách JD rule-based + LLM có grounding
-    cv_parser.py, screening_service.py   Tách PII, hard gates, chấm LLM, điểm do Python tính
-    shortlist_service.py, hitl_service.py Xếp hạng, Maker–Checker, Final Gate
-    pii_vault.py                         AES-256-GCM vault + audit PII_UNMASK
-    interview_context.py, interview_planner.py, interview_jobs.py   Ngữ cảnh ẩn danh, gọi LLM, outbox + grounding
-    compensation_calculator.py           Gross↔Net, thuế TNCN, BHXH/BHYT/BHTN (Decimal)
-    interview_export.py                  Phiếu phỏng vấn Markdown / PDF
-  workers/interview_worker.py            Worker xử lý job sinh kế hoạch
-  models/ schemas/ security/ db/ agents/
-prompts/                  jd_extraction.md, interview_planner.md, system_prompt.md, safeguards.md
-alembic/ migrations/      Schema V1 + seed V2 + revision bổ sung (resume_attachments, interview workflow)
-tests/                    test_api, test_services, test_agents, test_auth
-eval/                     Golden dataset template + eval Vòng 2 (interview_round2/, results/)
-P-113-frontend/src/       api/ hooks/ features/{auth,campaigns,screenings,interviews}/ pages/ constants/ lib/ types/
-docs/                     architecture_diagram.md, guide/ (Technical Guidebook)
-scripts/                  backfill_interview_pii.py, hook ghi log AI
+  main.py                     FastAPI app, lifespan workers, CORS/GZip, error handlers
+  config.py                   Settings hệ thống · interview_config.py: cấu hình Vòng 2
+  api/                        auth · campaigns · screenings · interviews · interview_emails · admin · routes
+  agents/                     screening_graph.py (6-node) · interview_graph.py · guardrails.py · graph.py
+  services/                   jd_ai_parser, jd_rag_service, ocr_service, pdf_redactor, pii_vault,
+                              screening_worker_service, hitl_service, compensation_calculator,
+                              interview_planner, interview_export, ics_builder, ai_usage_service, ...
+  workers/                    screening_worker.py · interview_worker.py
+  models/ · schemas/ · security/ · db/
+alembic/versions/             8 database migrations (schema V1..V2, RAG pgvector, queue, AI usage, batch context)
+prompts/                      System prompts (jd_extraction, interview_planner, safeguards, ...)
+tests/                        34 file test (410 test cases: test_api, test_services, test_agents, test_auth, ...)
+eval/                         Dataset & kết quả eval Vòng 1, Vòng 2, Cost & Performance
+P-113-frontend/src/           React 19 SPA (15 pages gồm Admin Console tách biệt, lazy routes)
+docs/                         architecture_diagram.md · SPEC_AND_DESIGN.md · TESTING.md · USER_SURVEY_REPORT.md · WIREFRAME_UI_FLOW.md · guide/
+presentation/                 pitch_deck.pptx · video_demo.mp4 · README.md
+scripts/                      seed_admin.py · seed_hr_manager.py · seed_standard_jds.py · deploy_ec2.sh · hooks
 ```
 
-## Hạn chế đã biết
-
-- Hồ sơ có **cảnh báo bất thường** (vd. khoảng trống thời gian) hiện sinh kế hoạch phỏng vấn thất bại: LLM trích dẫn
-  chính câu cảnh báo thay vì CV → guardrail grounding từ chối (xem TC12 trong [báo cáo eval](eval/results/interview_round2/REPORT.md)).
-- Chính sách lương chỉ hỗ trợ năm 2026, hợp đồng lao động cư trú, tính theo tháng, VND.
-- AI bóc JD đôi khi bỏ sót mục domain đặc thù (vd. PCI-DSS) → Recruiter rà lại tiêu chí trước khi mở đợt.
-- `docker-compose.yml` chưa có service worker Vòng 2.
+---
 
 ## Deliverables Checklist
 
-- [x] Source Code (GitHub)
-- [x] README.md
-- [x] Architecture Diagram ([docs/architecture_diagram.md](docs/architecture_diagram.md))
-- [x] AI Logs (auto-collected qua hook `.ai-log/`)
-- [ ] Live URL / Deploy
-- [ ] Video Demo (`presentation/`)
-- [ ] Pitch Deck (`presentation/`)
-- [ ] Development Journal ([JOURNAL.md](JOURNAL.md))
-- [ ] Worklog ([WORKLOG.md](WORKLOG.md))
-- [x] Evaluation Evidence ([eval/results/interview_round2/REPORT.md](eval/results/interview_round2/REPORT.md))
+- [x] **Source Code** (`src/`, `P-113-frontend/`, CI `.github/workflows/ci.yml`)
+- [x] **README.md** (Cập nhật tổng thể hệ thống)
+- [x] **Architecture Diagram** ([ARCHITECTURE.md](ARCHITECTURE.md), [docs/architecture_diagram.md](docs/architecture_diagram.md))
+- [x] **Tài liệu Đặc tả & Thiết kế** ([docs/SPEC_AND_DESIGN.md](docs/SPEC_AND_DESIGN.md), [PROJECT_CONTEXT.md](PROJECT_CONTEXT.md))
+- [x] **Tài liệu Kiểm thử & Evaluation Evidence** ([docs/TESTING.md](docs/TESTING.md), [eval/PRODUCTION_READINESS.md](eval/PRODUCTION_READINESS.md))
+- [x] **Weekly Logs (Journal & Worklog)** ([JOURNAL.md](JOURNAL.md), [WORKLOG.md](WORKLOG.md))
+- [x] **Live URL** (http://c5-app-t113.mapmate.io.vn)
+- [x] **Video Demo** ([presentation/video_demo.mp4](presentation/video_demo.mp4) · [Google Drive](https://drive.google.com/file/d/1DO7Wx7Pzzcu_0650mVHHBMNFmDh9y4Um/view?usp=drivesdk))
+- [x] **Pitch Deck** ([presentation/pitch_deck.pptx](presentation/pitch_deck.pptx) · [Google Slides](https://docs.google.com/presentation/d/1qjdi_jhYcpe403hf9xiHVJANEllTKyib/edit?usp=drivesdk&ouid=117403473489855920675&rtpof=true&sd=true))
+- [x] **AI Logs** (Đã đồng bộ lên hệ thống + archive `.ai-log/archive/`)
+
+---
 
 ## Team
 
-| Thành viên | Phụ trách chính | Student ID |
+| Thành viên | Tài khoản GitHub | Phụ trách chính |
 |---|---|---|
-| Tùng (`thanhtung578804`) | Khởi tạo DB/schema, Auth, frontend base, upload & chấm CV hàng loạt | |
-| Thành (`thanh211124`, `thanhtmhe186559`) | UC-02 đợt tuyển dụng + bóc tách JD bằng AI | |
-| Quyền (`manhquyenkma`) | Shortlist & HITL: Blind Grid, XAI, Maker–Checker, Final Gate (US-15..18) | |
-| Minh (`minh17023`) | Vòng 2: UC-09 PII vault + audit, UC-22 kế hoạch phỏng vấn, UC-08 chỉnh sửa / Gross–Net / xuất phiếu | |
+| **Nguyễn Thanh Tùng** | `thanhtung578804` | Schema/Migrations, Auth & RBAC, Batch CV + Hybrid OCR + Worker Queue, RAG `pgvector`, Admin Console, Frontend Architecture |
+| **Thành Tô Minh** | `thanh211124` / `thanhtmhe186559` | UC-02 Đợt tuyển dụng & JD AI Parser, Kiểm tra chứng chỉ, AI Evaluation Vòng 1 & Production Readiness |
+| **Nguyễn Mạnh Quyền** | `manhquyenkma` | Blind Shortlist Grid, Side-by-Side XAI, HITL Maker–Checker (US-15..18), Email Interview stateless flow |
+| **Minh** | `minh17023` | Vòng 2: UC-09 PII Vault AES-GCM, UC-22 Kế hoạch phỏng vấn & ManagerPreference, UC-08 Lương Gross↔Net Decimal & Xuất PDF |
+
+---
 
 ## License
 

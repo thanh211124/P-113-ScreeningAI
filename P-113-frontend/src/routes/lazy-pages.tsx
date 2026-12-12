@@ -7,7 +7,15 @@ const AdminUsersLazy = lazy(() => import('@/pages/admin/admin-users-page'))
 const AdminRagLazy = lazy(() => import('@/pages/admin/admin-rag-page'))
 const AdminAICostsLazy = lazy(() => import('@/pages/admin/admin-ai-costs-page'))
 
-function AdminSuspense({ children }: { children: ReactNode }) {
+const DashboardPageLazy = lazy(() => import('@/pages/dashboard-page'))
+const SettingsPageLazy = lazy(() => import('@/pages/settings-page'))
+const CampaignsPageLazy = lazy(() => import('@/pages/campaigns-page'))
+const CampaignCreatePageLazy = lazy(() => import('@/pages/campaign-create-page'))
+const CampaignDetailPageLazy = lazy(() => import('@/pages/campaign-detail-page'))
+const ScreeningHubPageLazy = lazy(() => import('@/pages/screening-hub-page'))
+const InterviewsPageLazy = lazy(() => import('@/pages/interviews-page'))
+
+function PageSuspense({ children }: { children: ReactNode }) {
   return (
     <Suspense
       fallback={
@@ -30,40 +38,96 @@ function AdminSuspense({ children }: { children: ReactNode }) {
 
 export function AdminLayout() {
   return (
-    <AdminSuspense>
+    <PageSuspense>
       <AdminLayoutLazy />
-    </AdminSuspense>
+    </PageSuspense>
   )
 }
 
 export function AdminOverviewPage() {
   return (
-    <AdminSuspense>
+    <PageSuspense>
       <AdminOverviewLazy />
-    </AdminSuspense>
+    </PageSuspense>
   )
 }
 
 export function AdminUsersPage() {
   return (
-    <AdminSuspense>
+    <PageSuspense>
       <AdminUsersLazy />
-    </AdminSuspense>
+    </PageSuspense>
   )
 }
 
 export function AdminRagPage() {
   return (
-    <AdminSuspense>
+    <PageSuspense>
       <AdminRagLazy />
-    </AdminSuspense>
+    </PageSuspense>
   )
 }
 
 export function AdminAICostsPage() {
   return (
-    <AdminSuspense>
+    <PageSuspense>
       <AdminAICostsLazy />
-    </AdminSuspense>
+    </PageSuspense>
+  )
+}
+
+export function DashboardPage() {
+  return (
+    <PageSuspense>
+      <DashboardPageLazy />
+    </PageSuspense>
+  )
+}
+
+export function SettingsPage() {
+  return (
+    <PageSuspense>
+      <SettingsPageLazy />
+    </PageSuspense>
+  )
+}
+
+export function CampaignsPage() {
+  return (
+    <PageSuspense>
+      <CampaignsPageLazy />
+    </PageSuspense>
+  )
+}
+
+export function CampaignCreatePage() {
+  return (
+    <PageSuspense>
+      <CampaignCreatePageLazy />
+    </PageSuspense>
+  )
+}
+
+export function CampaignDetailPage() {
+  return (
+    <PageSuspense>
+      <CampaignDetailPageLazy />
+    </PageSuspense>
+  )
+}
+
+export function ScreeningHubPage() {
+  return (
+    <PageSuspense>
+      <ScreeningHubPageLazy />
+    </PageSuspense>
+  )
+}
+
+export function InterviewsPage() {
+  return (
+    <PageSuspense>
+      <InterviewsPageLazy />
+    </PageSuspense>
   )
 }

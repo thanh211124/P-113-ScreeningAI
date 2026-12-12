@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import fitz
+import pymupdf
 import pytest
 
 from src.main import app
@@ -11,13 +11,13 @@ from src.services.pdf_redactor import redact_pdf_pii
 
 
 def _make_sample_cv_pdf() -> bytes:
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
 
     # Avatar image in top-right header area (60x70 px RGB pixmap)
-    pix = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 60, 70), 0)
+    pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 70), 0)
     pix.clear_with(120)
-    page.insert_image(fitz.Rect(460, 30, 540, 120), pixmap=pix)
+    page.insert_image(pymupdf.Rect(460, 30, 540, 120), pixmap=pix)
 
     page.insert_text((40, 50), "NGUYEN VAN BINH", fontsize=16)
     page.insert_text((40, 75), "Email: binh.nguyen@example.com", fontsize=11)
@@ -29,8 +29,8 @@ def _make_sample_cv_pdf() -> bytes:
 
     page.insert_link(
         {
-            "kind": fitz.LINK_URI,
-            "from": fitz.Rect(40, 65, 260, 82),
+            "kind": pymupdf.LINK_URI,
+            "from": pymupdf.Rect(40, 65, 260, 82),
             "uri": "mailto:binh.nguyen@example.com",
         }
     )
@@ -54,7 +54,7 @@ def test_redact_pdf_pii_permanently_erases_pii_streams_links_and_metadata():
     redacted_bytes = redact_pdf_pii(raw_pdf, pii, masked_code="CAND-TEST1")
     assert len(redacted_bytes) > 0
 
-    redacted_doc = fitz.open(stream=redacted_bytes, filetype="pdf")
+    redacted_doc = pymupdf.open(stream=redacted_bytes, filetype="pdf")
     try:
         text = redacted_doc[0].get_text("text")
         assert "NGUYEN VAN BINH" not in text
@@ -84,7 +84,7 @@ def test_redact_pdf_pii_permanently_erases_pii_streams_links_and_metadata():
 
 def test_redact_pdf_removes_certificate_and_personal_links():
     """Bản ẩn danh Vòng 1: không còn link ra ngoài nào bấm được; URL chứng chỉ/portfolio in ra chữ bị phủ đen."""
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page(width=595, height=842)
     page.insert_text((40, 50), "NGUYEN VAN BINH", fontsize=16)
     page.insert_text((40, 220), "CERTIFICATIONS", fontsize=13)
@@ -94,13 +94,13 @@ def test_redact_pdf_removes_certificate_and_personal_links():
     page.insert_text((40, 305), "Hoc them tren coursera.org - Python, FastAPI", fontsize=11)
     page.insert_text((40, 325), "Profile: nguyen-van-binh", fontsize=11)  # phần đuôi URL bị xuống dòng
     # Chữ "Xem chung chi" gắn link ẩn tới Credly (URL chứa họ tên)
-    page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(40, 233, 300, 249),
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(40, 233, 300, 249),
                       "uri": "https://www.credly.com/users/nguyen-van-binh/badges/abc"})
-    page.insert_link({"kind": fitz.LINK_URI, "from": fitz.Rect(40, 293, 300, 309), "uri": "https://www.coursera.org"})
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(40, 293, 300, 309), "uri": "https://www.coursera.org"})
     raw_pdf = doc.tobytes()
     doc.close()
 
-    redacted = fitz.open(stream=redact_pdf_pii(raw_pdf, CandidatePII(full_name="Nguyễn Văn Bình")), filetype="pdf")
+    redacted = pymupdf.open(stream=redact_pdf_pii(raw_pdf, CandidatePII(full_name="Nguyễn Văn Bình")), filetype="pdf")
     try:
         page = redacted[0]
         assert [lk for lk in page.get_links() if lk.get("uri")] == []
@@ -134,7 +134,7 @@ def test_redact_pdf_pii_rejects_oversized_or_too_many_pages():
         redact_pdf_pii(b"x" * (MAX_REDACTION_PDF_BYTES + 1), pii)
 
     # 2. Too many pages guard
-    doc = fitz.open()
+    doc = pymupdf.open()
     for _ in range(MAX_REDACTION_PAGES + 1):
         doc.new_page()
     too_many_pages_bytes = doc.tobytes()
@@ -274,7 +274,7 @@ def test_render_anonymized_text_to_pdf_handles_empty_short_and_multipage_bounds(
 
     for text in ("", "Short single line", "\n".join(f"Line {i}" for i in range(1, 2000))):
         pdf_bytes = render_anonymized_text_to_pdf(text, masked_code="CAND-BOUND")
-        doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
         try:
             assert 1 <= doc.page_count <= MAX_REDACTION_PAGES
             assert "CAND-BOUND" in doc[0].get_text("text")

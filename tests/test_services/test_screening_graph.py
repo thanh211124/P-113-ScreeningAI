@@ -254,3 +254,25 @@ async def test_screening_graph_caps_critical_pillars_when_all_quotes_pruned():
     # Overall score phải được tính lại theo điểm đã cap: 0.4*75 + 0.3*75 + 0.15*80 + 0.15*85 = 77.25
     assert res.overall_score == pytest.approx(77.25)
     assert len(res.score_breakdown["xai_warnings"]) >= 3
+
+
+def test_route_after_verify_skips_repair_when_at_least_three_verified_quotes():
+    from src.agents.screening_graph import route_after_verify
+
+    state_enough = {
+        "verified_quotes": ["q1", "q2", "q3"],
+        "unverified_quotes": ["slightly-off-quote"],
+        "repair_attempts": 0,
+        "max_repairs": 1,
+        "evaluation_engine": "hybrid_llm",
+    }
+    assert route_after_verify(state_enough) == "compute_weighted_verdict"
+
+    state_insufficient = {
+        "verified_quotes": ["q1", "q2"],
+        "unverified_quotes": ["bad-quote"],
+        "repair_attempts": 0,
+        "max_repairs": 1,
+        "evaluation_engine": "hybrid_llm",
+    }
+    assert route_after_verify(state_insufficient) == "self_repair_evidence"

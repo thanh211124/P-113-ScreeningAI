@@ -66,11 +66,17 @@ def decrypt_payload(entity: str, envelope: dict[str, Any]) -> dict[str, Any]:
         raise InterviewError(503, "PII_VAULT_UNAVAILABLE", "Không giải mã được dữ liệu riêng tư.") from exc
 
 
-async def protect_candidate(db: AsyncSession, candidate: Candidate, pii: dict[str, Any] | None = None) -> None:
+async def protect_candidate(
+    db: AsyncSession,
+    candidate: Candidate,
+    pii: dict[str, Any] | None = None,
+    *,
+    is_new: bool = False,
+) -> None:
     if not vault_mode():
         return
     payload = pii or {field: getattr(candidate, field, None) for field in (*CONTACT_FIELDS, "gender", "date_of_birth")}
-    row = await db.get(CandidatePIIVault, candidate.id)
+    row = None if is_new else await db.get(CandidatePIIVault, candidate.id)
     if row is None:
         db.add(CandidatePIIVault(candidate_id=candidate.id, envelope=encrypt_payload(f"candidate:{candidate.id}", payload)))
     elif pii is not None:
@@ -83,14 +89,20 @@ async def protect_candidate(db: AsyncSession, candidate: Candidate, pii: dict[st
         setattr(candidate, field, None)
 
 
-async def protect_resume(db: AsyncSession, resume: Resume, attachments: list | None = None) -> None:
+async def protect_resume(
+    db: AsyncSession,
+    resume: Resume,
+    attachments: list | None = None,
+    *,
+    is_new: bool = False,
+) -> None:
     if not vault_mode():
         return
     records = attachments or []
     payload = {"rawText": resume.ocr_raw_text, "filename": resume.original_filename, "storagePath": resume.storage_path,
                "attachments": [{"id": str(a.id), "filename": a.original_filename, "storagePath": a.storage_path,
                                 "text": a.extracted_text} for a in records]}
-    row = await db.get(ResumePrivatePayload, resume.id)
+    row = None if is_new else await db.get(ResumePrivatePayload, resume.id)
     if row is None:
         db.add(ResumePrivatePayload(resume_id=resume.id, envelope=encrypt_payload(f"resume:{resume.id}", payload)))
     else:

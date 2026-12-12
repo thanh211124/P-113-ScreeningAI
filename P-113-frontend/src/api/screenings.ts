@@ -20,7 +20,6 @@ import type {
   ScreeningDetail,
   ScreeningList,
   ScreeningListParams,
-  ShortlistToggleInput,
 } from '@/types/api'
 
 const MULTIPART = { headers: { 'Content-Type': 'multipart/form-data' } }
@@ -132,16 +131,6 @@ export async function getScreeningHitlHistory(
   screeningId: string,
 ): Promise<HITLReviewItem[]> {
   const res = await api.get<HITLReviewItem[]>(`/campaigns/${campaignId}/screenings/${screeningId}/hitl-history`)
-  return res.data
-}
-
-/** POST /api/campaigns/{campaignId}/screenings/{screeningId}/shortlist */
-export async function toggleShortlist(
-  campaignId: string,
-  screeningId: string,
-  input: ShortlistToggleInput = {},
-): Promise<ScreeningDetail> {
-  const res = await api.post<ScreeningDetail>(`/campaigns/${campaignId}/screenings/${screeningId}/shortlist`, input)
   return res.data
 }
 

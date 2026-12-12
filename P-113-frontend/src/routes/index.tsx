@@ -10,16 +10,16 @@ import {
   AdminOverviewPage,
   AdminRagPage,
   AdminUsersPage,
+  CampaignCreatePage,
+  CampaignDetailPage,
+  CampaignsPage,
+  DashboardPage,
+  InterviewsPage,
+  ScreeningHubPage,
+  SettingsPage,
 } from '@/routes/lazy-pages'
-import CampaignCreatePage from '@/pages/campaign-create-page'
-import CampaignDetailPage from '@/pages/campaign-detail-page'
-import CampaignsPage from '@/pages/campaigns-page'
-import DashboardPage from '@/pages/dashboard-page'
-import InterviewsPage from '@/pages/interviews-page'
 import LoginPage from '@/pages/login-page'
 import NotFoundPage from '@/pages/not-found-page'
-import ScreeningHubPage from '@/pages/screening-hub-page'
-import SettingsPage from '@/pages/settings-page'
 import { ROUTES } from '@/constants/routes'
 
 export const router = createBrowserRouter([

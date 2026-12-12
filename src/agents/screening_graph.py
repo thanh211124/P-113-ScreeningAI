@@ -143,13 +143,20 @@ def route_after_gate(state: ScreeningGraphState) -> str:
 
 
 def route_after_verify(state: ScreeningGraphState) -> str:
+    verified = state.get("verified_quotes") or []
     unverified = state.get("unverified_quotes") or []
     attempts = int(state.get("repair_attempts", 0))
     max_repairs = int(state.get("max_repairs", 1))
     engine = str(state.get("evaluation_engine") or "")
+    # Đã có >= 3 trích dẫn nguyên văn hợp lệ cho XAI highlight -> bỏ qua lượt repair LLM dư thừa
+    if len(verified) >= 3:
+        return "compute_weighted_verdict"
     if unverified and attempts < max_repairs and engine == "hybrid_llm":
         return "self_repair_evidence"
     return "compute_weighted_verdict"
+
+
+_DEFAULT_SCREENING_GRAPH: Any | None = None
 
 
 def build_screening_graph(
@@ -160,6 +167,10 @@ def build_screening_graph(
     rag_retriever: RAGRetrieverFn | None = None,
 ):
     """Compile LangGraph StateGraph cho quy trình sàng lọc CV Hybrid + RAG."""
+    global _DEFAULT_SCREENING_GRAPH
+    is_default = db is None and llm_evaluator is None and evidence_repairer is None and rag_retriever is None
+    if is_default and _DEFAULT_SCREENING_GRAPH is not None:
+        return _DEFAULT_SCREENING_GRAPH
     from src.services.screening_service import (
         POTENTIAL_MATCH_THRESHOLD,
         STRONG_MATCH_THRESHOLD,
@@ -745,7 +756,10 @@ def build_screening_graph(
     graph.add_edge("self_repair_evidence", "verify_evidence")
     graph.add_edge("compute_weighted_verdict", END)
 
-    return graph.compile()
+    compiled = graph.compile()
+    if is_default:
+        _DEFAULT_SCREENING_GRAPH = compiled
+    return compiled
 
 
 async def run_screening_graph(

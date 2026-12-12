@@ -58,9 +58,18 @@ DOCKER.md
 docs/
 !docs/
 docs/*
+!docs/architecture_diagram.md
+!docs/SPEC_AND_DESIGN.md
+!docs/TESTING.md
+!docs/USER_SURVEY_REPORT.md
+!docs/WIREFRAME_UI_FLOW.md
+!docs/images/
+docs/images/*
+!docs/images/*.png
 !docs/specs/
 docs/specs/*
 !docs/specs/us19-21/
+docs/specs/
 ARCHITECTURE.md
 DEPLOY_AWS.md
 
@@ -75,6 +84,7 @@ node_modules/
 .next/
 out/
 .nuxt/
+.vercel/
 Caddyfile*
 
 # Build

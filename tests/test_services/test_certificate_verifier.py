@@ -311,15 +311,15 @@ def test_classify_url_exact_domain_and_hints():
 
 
 def test_pdf_embedded_link_is_extracted_and_stored_privately():
-    import fitz
+    import pymupdf
 
-    doc = fitz.open()
+    doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((40, 60), "Ho va ten: Nguyen Van An", fontsize=11)
     page.insert_text((40, 80), "Kinh nghiem lam viec: 01/2021 - 12/2024 Backend Engineer Python", fontsize=11)
     page.insert_text((40, 100), "AWS Certified Developer - Xem chung chi", fontsize=11)
-    rect = fitz.Rect(38, 88, 300, 104)
-    page.insert_link({"kind": fitz.LINK_URI, "from": rect, "uri": "https://www.credly.com/badges/xyz-789"})
+    rect = pymupdf.Rect(38, 88, 300, 104)
+    page.insert_link({"kind": pymupdf.LINK_URI, "from": rect, "uri": "https://www.credly.com/badges/xyz-789"})
     pdf_bytes = doc.tobytes()
     doc.close()
 

@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from pydantic.alias_generators import to_camel
+
+from src.services.interview_time_validator import resolve_tz
 
 
 class CamelModel(BaseModel):
@@ -45,8 +46,8 @@ class InterviewSlotCreate(CamelModel):
     def _validate_timezone(cls, value: str) -> str:
         cleaned = value.strip()
         try:
-            ZoneInfo(cleaned)
-        except (ZoneInfoNotFoundError, ValueError) as exc:
+            resolve_tz(cleaned)
+        except Exception as exc:
             raise ValueError(f"Múi giờ không hợp lệ: {value}") from exc
         return cleaned
 

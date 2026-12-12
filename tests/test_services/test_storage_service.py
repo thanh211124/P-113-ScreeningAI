@@ -172,3 +172,21 @@ async def test_cloudflare_r2_config_and_bucket_creation():
     created = await service.ensure_bucket_exists()
     assert created is True
     mock_client.create_bucket.assert_called_once_with(Bucket="p-113-resumes")
+
+
+def test_staged_file_cache_pop_on_read_and_eviction(monkeypatch):
+    from src.services import storage_service
+
+    monkeypatch.setattr(storage_service, "_STAGED_CACHE_MAX_BYTES", 10)
+    monkeypatch.setattr(storage_service, "_STAGED_CACHE_MAX_ENTRY_BYTES", 8)
+    with storage_service._STAGED_CACHE_LOCK:
+        storage_service._STAGED_FILE_CACHE.clear()
+        storage_service._STAGED_CACHE_TOTAL_BYTES = 0
+
+    storage_service.cache_staged_file_bytes("k1", b"123456")
+    storage_service.cache_staged_file_bytes("k2", b"abcdef")
+    # k1 evicted because 6 + 6 > 10
+    assert storage_service.pop_staged_file_bytes("k1") is None
+    assert storage_service.pop_staged_file_bytes("k2") == b"abcdef"
+    # Pop-on-read removes k2 immediately
+    assert storage_service.pop_staged_file_bytes("k2") is None

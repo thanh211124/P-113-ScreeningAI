@@ -1,6 +1,10 @@
+export type QuestionDifficulty = 'easy' | 'medium' | 'hard'
+export type PlanDifficultyMode = 'progressive' | 'easy' | 'medium' | 'hard'
+
 export interface InterviewQuestion {
   id?: string | null
-  category: 'technical_depth' | 'missing_skill' | 'timeline_verification' | 'document_clarification' | 'project_probe' | 'compensation_expectation'
+  category: 'technical_depth' | 'missing_skill' | 'timeline_verification' | 'document_clarification' | 'project_probe' | 'compensation_expectation' | 'open_ended'
+  difficulty?: QuestionDifficulty | null
   questionText: string
   rationale: string
   targetSkillOrGap: string
@@ -8,6 +12,25 @@ export interface InterviewQuestion {
   citationSource: 'cv' | 'jd' | 'none'
   evaluationRubric: { poor: string; acceptable: string; excellent: string }
   orderIndex: number
+}
+
+export interface InterviewGroundingSources {
+  cvText: string
+  jdText: string
+  cvQuotes: string[]
+  jdQuotes: string[]
+}
+
+export interface InterviewScreeningSummary {
+  jobTitle: string
+  department: string
+  scoringMode: string
+  overallScore: number | null
+  rank: number | null
+  matchedSkills: string[]
+  missingSkills: string[]
+  priorityGaps: string[]
+  warnings: string[]
 }
 
 export interface InterviewContent {
@@ -33,6 +56,8 @@ export interface InterviewEnvelope {
   activePlan: InterviewRevision | null
   draft: InterviewRevision | null
   job: { id: string; state: string; attempts: number; errorCode: string | null } | null
+  groundingSources?: InterviewGroundingSources | null
+  screeningSummary?: InterviewScreeningSummary | null
 }
 
 export interface ManagerPreference {
@@ -47,7 +72,9 @@ export interface InterviewCandidate {
   screeningId: string
   maskedCode: string
   rank: number | null
+  overallScore?: number | null
   activeVersion: number
+  planStatus?: string
 }
 
 export interface InterviewContact {

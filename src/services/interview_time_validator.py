@@ -3,13 +3,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlparse
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
+
+_FIXED_OFFSET_TZ_FALLBACKS: dict[str, timezone] = {
+    "UTC": UTC,
+    "Etc/UTC": UTC,
+    "Asia/Ho_Chi_Minh": timezone(timedelta(hours=7), "Asia/Ho_Chi_Minh"),
+    "Asia/Saigon": timezone(timedelta(hours=7), "Asia/Saigon"),
+    "Asia/Bangkok": timezone(timedelta(hours=7), "Asia/Bangkok"),
+    "Asia/Singapore": timezone(timedelta(hours=8), "Asia/Singapore"),
+    "Asia/Tokyo": timezone(timedelta(hours=9), "Asia/Tokyo"),
+}
+
+
+def resolve_tz(tz_name: str) -> tzinfo:
+    """Giải mã múi giờ IANA, fallback an toàn cho các múi giờ cố định khi Windows thiếu gói tzdata."""
+    if not tz_name or not isinstance(tz_name, str):
+        raise ValueError(f"Múi giờ không hợp lệ: {tz_name!r}")
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        fallback = _FIXED_OFFSET_TZ_FALLBACKS.get(tz_name)
+        if fallback is not None:
+            return fallback
+        raise
 
 SeverityLevel = Literal["ERROR", "WARNING", "INFO"]
 
@@ -172,7 +195,7 @@ def _gmt_label(dt_local: datetime) -> str:
 
 def format_interview_date(dt: datetime, tz_name: str = "Asia/Ho_Chi_Minh") -> str:
     ensure_tz_aware(dt, "dt")
-    local = dt.astimezone(ZoneInfo(tz_name))
+    local = dt.astimezone(resolve_tz(tz_name))
     weekday = WEEKDAY_VI[local.weekday()]
     return f"{weekday}, {local:%d/%m/%Y}"
 
@@ -185,7 +208,7 @@ def format_interview_time_range(
     """Định dạng chuẩn: 'Thứ Tư, 02/12/2026, 14:00-15:00 (GMT+7)'."""
     ensure_tz_aware(start, "start")
     ensure_tz_aware(end, "end")
-    tz = ZoneInfo(tz_name)
+    tz = resolve_tz(tz_name)
     s_local = start.astimezone(tz)
     e_local = end.astimezone(tz)
     weekday = WEEKDAY_VI[s_local.weekday()]
@@ -197,7 +220,7 @@ def format_interview_time_range(
 
 def format_datetime_short(dt: datetime, tz_name: str = "Asia/Ho_Chi_Minh") -> str:
     ensure_tz_aware(dt, "dt")
-    local = dt.astimezone(ZoneInfo(tz_name))
+    local = dt.astimezone(resolve_tz(tz_name))
     return f"{WEEKDAY_VI[local.weekday()]}, {local:%d/%m/%Y} {local:%H:%M} ({_gmt_label(local)})"
 
 
@@ -222,7 +245,7 @@ def compute_response_deadline(
     cfg = cfg or ScheduleConfig()
     ensure_tz_aware(send_time, "send_time")
     ensure_tz_aware(interview_start, "interview_start")
-    tz = ZoneInfo(cfg.timezone)
+    tz = resolve_tz(cfg.timezone)
 
     raw_utc = min(send_time + timedelta(hours=48), interview_start - timedelta(hours=24))
     raw_local = raw_utc.astimezone(tz)
@@ -276,7 +299,7 @@ def validate_interview_time(
     ensure_tz_aware(end, "end")
     ensure_tz_aware(now, "now")
 
-    tz = ZoneInfo(cfg.timezone)
+    tz = resolve_tz(cfg.timezone)
     s_local = start.astimezone(tz)
     e_local = end.astimezone(tz)
     now_local = now.astimezone(tz)
@@ -477,7 +500,7 @@ def validate_interview_time(
     for label, other_tz_name in (("Ứng viên", candidate_timezone), ("Người phỏng vấn", interviewer_timezone)):
         if other_tz_name and other_tz_name != cfg.timezone:
             try:
-                other_tz = ZoneInfo(other_tz_name)
+                other_tz = resolve_tz(other_tz_name)
                 s_other = start.astimezone(other_tz)
                 e_other = end.astimezone(other_tz)
                 issues.append(
