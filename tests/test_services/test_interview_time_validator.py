@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -13,10 +12,11 @@ from src.services.interview_time_validator import (
     compute_response_deadline,
     format_interview_time_range,
     load_schedule_config,
+    resolve_tz,
     validate_interview_time,
 )
 
-VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+VN_TZ = resolve_tz("Asia/Ho_Chi_Minh")
 NOW = datetime(2026, 11, 30, 10, 0, tzinfo=VN_TZ)  # Thứ Hai 30/11/2026 10:00 GMT+7
 
 BASE_CFG = ScheduleConfig(
@@ -31,8 +31,8 @@ def _dt(y: int, m: int, d: int, hh: int, mm: int, tz=VN_TZ) -> datetime:
 
 
 def test_tzdata_asia_ho_chi_minh_available():
-    """Kiểm tra khởi động image luôn tải được múi giờ Asia/Ho_Chi_Minh (mục 17)."""
-    tz = ZoneInfo("Asia/Ho_Chi_Minh")
+    """Kiểm tra khởi động luôn tải được múi giờ Asia/Ho_Chi_Minh (mục 17)."""
+    tz = resolve_tz("Asia/Ho_Chi_Minh")
     sample = datetime(2026, 12, 2, 14, 0, tzinfo=tz)
     assert sample.utcoffset() == timedelta(hours=7)
 

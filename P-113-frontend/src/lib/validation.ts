@@ -10,22 +10,67 @@ export const managerPreferenceSchema = z.object({
 
 // US-21: schemas owned by the interview feature, shared through the existing form boundary.
 export const interviewPlanSchema = z.object({
-  durationMinutes: z.coerce.number().min(15).max(180),
-  agenda: z.array(z.object({ title: z.string().min(1), durationMinutes: z.coerce.number().min(1).max(180) })).min(1),
-  notes: z.string().max(5000),
+  durationMinutes: z.coerce
+    .number({ invalid_type_error: 'Thời lượng phải là số hợp lệ.' })
+    .min(15, 'Thời lượng tối thiểu 15 phút.')
+    .max(180, 'Thời lượng tối đa 180 phút.'),
+  agenda: z.array(z.object({
+    title: z.string().trim().min(1, 'Nhập tên phần lịch trình.').max(200, 'Tên phần tối đa 200 ký tự.'),
+    durationMinutes: z.coerce
+      .number({ invalid_type_error: 'Số phút phải là số hợp lệ.' })
+      .min(1, 'Mỗi phần tối thiểu 1 phút.')
+      .max(180, 'Mỗi phần tối đa 180 phút.'),
+  })).min(1, 'Cần ít nhất 1 phần trong lịch trình.').max(12, 'Tối đa 12 phần trong lịch trình.'),
+  notes: z.string().max(5000, 'Ghi chú tối đa 5000 ký tự.'),
   questions: z.array(z.object({
     id: z.string().nullable().optional(),
-    category: z.enum(['technical_depth', 'missing_skill', 'timeline_verification', 'document_clarification', 'project_probe', 'compensation_expectation']),
-    questionText: z.string().min(10).max(3000), rationale: z.string().min(5).max(2000),
-    targetSkillOrGap: z.string().min(1).max(100), contextCitation: z.string().nullable(),
+    category: z.enum(['technical_depth', 'missing_skill', 'timeline_verification', 'document_clarification', 'project_probe', 'compensation_expectation', 'open_ended']),
+    difficulty: z.enum(['easy', 'medium', 'hard']).nullable().optional(),
+    questionText: z.string().trim().min(10, 'Câu hỏi cần ít nhất 10 ký tự.').max(3000, 'Câu hỏi tối đa 3000 ký tự.'),
+    rationale: z.string().trim().min(5, 'Lý do hỏi cần ít nhất 5 ký tự.').max(2000, 'Lý do hỏi tối đa 2000 ký tự.'),
+    targetSkillOrGap: z.string().trim().min(1, 'Vui lòng nhập trọng tâm câu hỏi.').max(100, 'Trọng tâm tối đa 100 ký tự.'),
+    contextCitation: z.string().max(3000, 'Trích dẫn tối đa 3000 ký tự.').nullable(),
     citationSource: z.enum(['cv', 'jd', 'none']),
-    evaluationRubric: z.object({ poor: z.string().min(3), acceptable: z.string().min(3), excellent: z.string().min(3) }),
+    evaluationRubric: z.object({
+      poor: z.string().trim().min(3, 'Mức Chưa đạt cần ít nhất 3 ký tự.').max(2000, 'Tối đa 2000 ký tự.'),
+      acceptable: z.string().trim().min(3, 'Mức Đạt cần ít nhất 3 ký tự.').max(2000, 'Tối đa 2000 ký tự.'),
+      excellent: z.string().trim().min(3, 'Mức Tốt cần ít nhất 3 ký tự.').max(2000, 'Tối đa 2000 ký tự.'),
+    }),
     orderIndex: z.number().int().min(0).max(7),
   })).min(5, 'Cần ít nhất 5 câu hỏi.').max(8, 'Tối đa 8 câu hỏi.'),
 }).superRefine((data, context) => {
   if (data.agenda.reduce((sum, block) => sum + block.durationMinutes, 0) !== data.durationMinutes) {
-    context.addIssue({ code: z.ZodIssueCode.custom, path: ['agenda'], message: 'Tổng thời lượng agenda phải bằng thời lượng phỏng vấn.' })
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['agenda'], message: 'Tổng thời lượng lịch trình phải bằng thời lượng buổi phỏng vấn.' })
   }
+  const seen = new Map<string, number>()
+  data.questions.forEach((question, index) => {
+    const normalizedQuestion = question.questionText.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
+    if (seen.has(normalizedQuestion)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['questions', index, 'questionText'],
+        message: `Nội dung trùng với câu ${seen.get(normalizedQuestion)! + 1}.`,
+      })
+    } else {
+      seen.set(normalizedQuestion, index)
+    }
+    const citation = (question.contextCitation ?? '').trim()
+    if (question.citationSource === 'none') {
+      if (citation) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['questions', index, 'contextCitation'],
+          message: 'Đã chọn "Không cần trích dẫn" thì để trống ô trích dẫn, hoặc đổi nguồn sang CV/JD.',
+        })
+      }
+    } else if (!citation) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['questions', index, 'contextCitation'],
+        message: `Đã chọn nguồn ${question.citationSource.toUpperCase()} thì hãy chọn/nhập trích dẫn, hoặc đổi sang "Không cần trích dẫn".`,
+      })
+    }
+  })
 })
 
 export const interviewCompensationSchema = z.object({

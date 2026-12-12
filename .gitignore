@@ -69,6 +69,8 @@ docs/images/*
 !docs/specs/
 docs/specs/*
 !docs/specs/us19-21/
+docs/specs/
+ARCHITECTURE.md
 DEPLOY_AWS.md
 
 # Helper scripts

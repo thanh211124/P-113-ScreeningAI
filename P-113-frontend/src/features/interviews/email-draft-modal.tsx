@@ -12,6 +12,7 @@ import {
   Send,
   ShieldCheck,
   Star,
+  Unlock,
   X,
   XCircle,
 } from 'lucide-react'
@@ -64,6 +65,7 @@ interface EmailDraftModalProps {
   candidateName?: string
   candidateEmail?: string
   positionTitle?: string
+  onRevealContact?: () => Promise<{ fullName: string; email: string }>
   onSent?: () => void
 }
 
@@ -178,6 +180,15 @@ function loadFavoriteIds(): string[] {
   }
 }
 
+function maskEmailForStorage(raw: string): string {
+  const trimmed = raw.trim()
+  const at = trimmed.indexOf('@')
+  if (at <= 0) return 'Lấy từ kho PII sau khi cập nhật'
+  const local = trimmed.slice(0, at)
+  const domain = trimmed.slice(at)
+  return `${local.slice(0, Math.min(2, local.length))}***${domain}`
+}
+
 export default function EmailDraftModal({
   open,
   onOpenChange,
@@ -186,11 +197,16 @@ export default function EmailDraftModal({
   candidateName,
   candidateEmail,
   positionTitle,
+  onRevealContact,
   onSent,
 }: EmailDraftModalProps) {
   const { user } = useAuth()
   const canApproveTeamTemplates = isHRManager(user?.role) || isAdmin(user?.role)
   const [tplRefreshKey, setTplRefreshKey] = useState(0)
+  const [revealedInModal, setRevealedInModal] = useState<{ fullName: string; email: string } | null>(null)
+  const [revealingContact, setRevealingContact] = useState(false)
+  const effectiveCandidateName = revealedInModal?.fullName || candidateName
+  const effectiveCandidateEmail = revealedInModal?.email || candidateEmail
 
   const locationInputRef = useRef<HTMLInputElement | null>(null)
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -412,14 +428,19 @@ export default function EmailDraftModal({
       .map((s) => s.trim())
       .filter(Boolean)
 
+    const sanitizeForStorage = (text: string) =>
+      effectiveCandidateName && effectiveCandidateName !== maskedCode
+        ? text.split(effectiveCandidateName).join(maskedCode)
+        : text
+
     const rec: LocalInterviewDraftRecord = {
       id: draft?.id || `local-draft-${screeningId}`,
       screeningId,
       status: statusOverride ?? draft?.status ?? 'draft',
       version: (draft?.version ?? 0) + 1,
       sourceTemplateId: draft?.sourceTemplateId ?? null,
-      subject: subjectVal,
-      bodyText: bodyVal,
+      subject: sanitizeForStorage(subjectVal),
+      bodyText: sanitizeForStorage(bodyVal),
       ccEmails: ccList,
       overrideReason: overrideReason.trim(),
       selectedRounds: ordered,
@@ -431,8 +452,8 @@ export default function EmailDraftModal({
       interviewers: interviewers.map((s) => s.trim()).filter(Boolean),
       startUtc,
       endUtc,
-      candidateName: displayCandidateName,
-      maskedToEmail: displayToEmail,
+      candidateName: maskedCode,
+      maskedToEmail: effectiveCandidateEmail ? maskEmailForStorage(effectiveCandidateEmail) : 'Lấy từ kho PII sau khi cập nhật',
       formattedTimeRange: timeRange,
       sentAt: draft?.sentAt ?? null,
       lastSendError: draft?.lastSendError ?? null,
@@ -519,10 +540,10 @@ export default function EmailDraftModal({
         mode: current.slot.mode,
         locationOrLink: current.slot.locationOrLink,
         interviewerNames: current.slot.interviewerNames,
-        subject: current.renderedSubject,
-        bodyText: current.renderedBodyText,
+        subject: hydrateWithContact(current.renderedSubject),
+        bodyText: hydrateWithContact(current.renderedBodyText),
         ccEmails: current.ccEmails,
-        toEmail: candidateEmail || current.maskedToEmail,
+        toEmail: effectiveCandidateEmail || current.maskedToEmail,
         positionTitle: displayPosition,
         testToSelf: true,
       })
@@ -533,7 +554,17 @@ export default function EmailDraftModal({
 
   const sendMutation = useMutation({
     mutationFn: async () => {
+      let recipientEmail = effectiveCandidateEmail
+      let recipientName = effectiveCandidateName
+      if (!recipientEmail && onRevealContact) {
+        const contact = await onRevealContact()
+        setRevealedInModal(contact)
+        recipientEmail = contact.email
+        recipientName = contact.fullName
+      }
       const current = draft ?? persistLocalDraft('draft')
+      const injectName = (text: string) =>
+        recipientName && recipientName !== maskedCode ? text.split(maskedCode).join(recipientName) : text
       return sendStatelessEmailDraft({
         screeningId,
         roundName: (current.slot.roundName as RoundKey) || 'round1',
@@ -543,10 +574,10 @@ export default function EmailDraftModal({
         mode: current.slot.mode,
         locationOrLink: current.slot.locationOrLink,
         interviewerNames: current.slot.interviewerNames,
-        subject: current.renderedSubject,
-        bodyText: current.renderedBodyText,
+        subject: injectName(current.renderedSubject),
+        bodyText: injectName(current.renderedBodyText),
         ccEmails: current.ccEmails,
-        toEmail: candidateEmail || current.maskedToEmail,
+        toEmail: recipientEmail || current.maskedToEmail,
         positionTitle: displayPosition,
         testToSelf: false,
       })
@@ -582,10 +613,10 @@ export default function EmailDraftModal({
         mode: current.slot.mode,
         locationOrLink: current.slot.locationOrLink,
         interviewerNames: current.slot.interviewerNames,
-        subject: current.renderedSubject,
-        bodyText: current.renderedBodyText,
+        subject: hydrateWithContact(current.renderedSubject),
+        bodyText: hydrateWithContact(current.renderedBodyText),
         ccEmails: current.ccEmails,
-        toEmail: candidateEmail || current.maskedToEmail,
+        toEmail: effectiveCandidateEmail || current.maskedToEmail,
         positionTitle: displayPosition,
         overrideCandidateEmail: fixEmailValue.trim(),
         testToSelf: false,
@@ -778,9 +809,37 @@ export default function EmailDraftModal({
 
   const orderedSelected = ROUND_ORDER.filter((r) => selectedRounds.includes(r))
   const dateInfo = formatDateVi(slotDate)
-  const displayCandidateName = draft?.candidateName || candidateName || maskedCode
-  const displayToEmail = draft?.maskedToEmail || candidateEmail || 'Lấy từ kho PII sau khi cập nhật'
+  const displayCandidateName = effectiveCandidateName || maskedCode
+  const displayToEmail = effectiveCandidateEmail || draft?.maskedToEmail || 'Chưa mở thông tin liên hệ'
   const displayPosition = positionTitle || 'vị trí ứng tuyển'
+
+  function hydrateWithContact(text: string): string {
+    let resolved = text
+    if (effectiveCandidateName && effectiveCandidateName !== maskedCode) {
+      resolved = resolved.split(maskedCode).join(effectiveCandidateName)
+    }
+    if (positionTitle && positionTitle !== 'vị trí ứng tuyển') {
+      resolved = resolved.split('vị trí ứng tuyển').join(positionTitle)
+    }
+    return resolved
+  }
+
+  async function handleRevealInModal() {
+    if (!onRevealContact || revealingContact) return
+    setRevealingContact(true)
+    try {
+      const contact = await onRevealContact()
+      setRevealedInModal(contact)
+      if (bodyInput.includes(maskedCode) && contact.fullName) {
+        setBodyInput((prev) => prev.split(maskedCode).join(contact.fullName))
+      }
+      toast.success('Đã mở và điền tên, email ứng viên.')
+    } catch (err) {
+      toast.error(getErrorMessage(err, 'Không mở được thông tin liên hệ ứng viên.'))
+    } finally {
+      setRevealingContact(false)
+    }
+  }
 
   // Templates & favorites (purely local built-ins + uploaded localStorage templates, zero DB)
   const localTpls = tplRefreshKey >= 0 ? getLocalUploadedTemplates() : []
@@ -923,6 +982,25 @@ export default function EmailDraftModal({
               </div>
             </div>
           </DialogHeader>
+
+          {!effectiveCandidateEmail && onRevealContact && !isReadOnly && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b bg-amber-500/10 px-6 py-2 text-xs">
+              <span className="text-amber-800 dark:text-amber-300">
+                Đang hiển thị mã ẩn danh <strong>{maskedCode}</strong>. Mở thông tin liên hệ để tự động điền tên thật và email nhận thư (có ghi nhận bảo mật PII).
+              </span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs"
+                disabled={revealingContact}
+                onClick={() => { void handleRevealInModal() }}
+              >
+                <Unlock className="mr-1.5 size-3.5" />
+                {revealingContact ? 'Đang mở…' : 'Mở tên & email ứng viên'}
+              </Button>
+            </div>
+          )}
 
           {/* Template Strip Bar (Screen 3) */}
           <div className="flex shrink-0 flex-wrap items-center gap-2.5 border-b bg-[#FBFCFB] px-6 py-2.5 dark:bg-muted/10">
@@ -1672,7 +1750,7 @@ export default function EmailDraftModal({
                       )}
                     >
                       <pre className="whitespace-pre-wrap break-words font-sans text-sm leading-relaxed text-foreground">
-                        {draft.renderedBodyText}
+                        {hydrateWithContact(draft.renderedBodyText)}
                       </pre>
                     </div>
                   ) : manualBodyEdited ? (

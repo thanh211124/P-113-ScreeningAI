@@ -26,9 +26,22 @@ class EvaluationRubric(WireModel):
     excellent: str = Field(min_length=3, max_length=2000)
 
 
+QuestionDifficulty = Literal["easy", "medium", "hard"]
+PlanDifficultyMode = Literal["progressive", "easy", "medium", "hard"]
+
+
 class InterviewQuestionIn(WireModel):
     id: UUID | None = None
-    category: Literal["technical_depth", "missing_skill", "timeline_verification", "document_clarification", "project_probe", "compensation_expectation"]
+    category: Literal[
+        "technical_depth",
+        "missing_skill",
+        "timeline_verification",
+        "document_clarification",
+        "project_probe",
+        "compensation_expectation",
+        "open_ended",
+    ]
+    difficulty: QuestionDifficulty | None = None
     question_text: str = Field(min_length=10, max_length=3000)
     rationale: str = Field(min_length=5, max_length=2000)
     target_skill_or_gap: str = Field(min_length=1, max_length=100)
@@ -80,6 +93,7 @@ class ManagerPreferenceInput(WireModel):
 
 class GenerateRequest(WireModel):
     mode: Literal["initial", "retry", "regenerate"] = "initial"
+    difficulty: PlanDifficultyMode = "progressive"
     expected_version: int = Field(default=0, ge=0)
     request_key: UUID
 

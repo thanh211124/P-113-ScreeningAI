@@ -70,7 +70,11 @@ def build_interview_graph(
     repair_plan_fn: RepairPlanFn,
 ):
     """Compile LangGraph StateGraph cho quy trình lập kế hoạch phỏng vấn Vòng 2."""
-    from src.services.interview_planner import _question_length_issues, _snap_citations_to_source
+    from src.services.interview_planner import (
+        HARD_MAX_GENERATED_QUESTION_WORDS,
+        _question_length_issues,
+        _snap_citations_to_source,
+    )
 
     async def generate_initial_plan_node(state: InterviewGraphState) -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -129,7 +133,7 @@ def build_interview_graph(
         remaining = state.get("issues") or []
         if remaining:
             logger.warning("Interview plan still invalid after self-repair: %s", " | ".join(remaining))
-        if _question_length_issues(content):
+        if _question_length_issues(content, max_words=HARD_MAX_GENERATED_QUESTION_WORDS):
             raise InterviewError(422, "INTERVIEW_PLAN_INVALID", "Câu hỏi được sinh quá dài; vui lòng tạo lại.")
         validate_grounding(content, state["context"])
         return {

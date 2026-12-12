@@ -6,7 +6,6 @@ import uuid
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -23,9 +22,9 @@ from src.services.interview_email_service import (
     send_interview_draft,
 )
 from src.services.interview_errors import InterviewError
-from src.services.interview_time_validator import ScheduleConfig
+from src.services.interview_time_validator import ScheduleConfig, resolve_tz
 
-VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh")
+VN_TZ = resolve_tz("Asia/Ho_Chi_Minh")
 NOW = datetime(2026, 11, 30, 10, 0, tzinfo=VN_TZ)
 CFG = ScheduleConfig(timezone="Asia/Ho_Chi_Minh")
 
