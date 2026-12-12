@@ -1,6 +1,6 @@
 import { useState, type ComponentProps } from 'react'
 import { Link } from 'react-router'
-import { Eye, EyeOff, Lock, Mail, ShieldAlert, Sparkles } from 'lucide-react'
+import { Eye, EyeOff, Lock, Mail, ShieldAlert } from 'lucide-react'
 import { GoogleLogin } from '@react-oauth/google'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -53,13 +53,6 @@ export function LoginForm({
   const [passwordValue, setPasswordValue] = useState('')
   const hasGoogleClientId = Boolean(import.meta.env.VITE_GOOGLE_CLIENT_ID)
 
-  function handleQuickFill(email: string, pass: string) {
-    setEmailValue(email)
-    setPasswordValue(pass)
-    onFieldChange?.('email')
-    onFieldChange?.('password')
-  }
-
   return (
     <Card
       {...props}
@@ -75,43 +68,6 @@ export function LoginForm({
       </CardHeader>
 
       <CardContent className="space-y-5">
-        {/* Quick Demo Fill Bar */}
-        <div className="rounded-xl border border-purple-200/70 bg-purple-50/50 p-3 dark:border-purple-500/20 dark:bg-purple-500/10">
-          <p className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#9a55ff] dark:text-[#da8cff]">
-            <Sparkles className="size-3.5" />
-            Điền nhanh tài khoản trải nghiệm
-          </p>
-          <div className="grid grid-cols-3 gap-1.5">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 border-slate-200 bg-white text-[11px] font-semibold hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700 dark:border-slate-700 dark:bg-slate-900"
-              onClick={() => handleQuickFill('recruiter@company.local', 'Recruiter@123')}
-            >
-              Recruiter
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 border-slate-200 bg-white text-[11px] font-semibold hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 dark:border-slate-700 dark:bg-slate-900"
-              onClick={() => handleQuickFill('hr.manager@company.local', 'Admin@123')}
-            >
-              HR Manager
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-8 border-slate-200 bg-white text-[11px] font-semibold hover:border-purple-300 hover:bg-purple-50 hover:text-[#9a55ff] dark:border-slate-700 dark:bg-slate-900"
-              onClick={() => handleQuickFill('admin@company.local', 'Admin@123')}
-            >
-              Admin
-            </Button>
-          </div>
-        </div>
-
         <form onSubmit={onSubmitForm}>
           {error && (
             <Alert variant="destructive" className="mb-4 rounded-xl">
