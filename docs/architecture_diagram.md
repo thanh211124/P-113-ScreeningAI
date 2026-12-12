@@ -1,68 +1,128 @@
-# Architecture diagram — BO-01 AI Screening Agent
+# Architecture Diagram — P-113 ScreeningAI (BO-01)
 
-> **Phạm vi:** Sơ đồ thành phần và luồng dữ liệu cho hệ thống sàng lọc CV theo JD. **Hiện trạng** phản ánh mã nguồn trong `src/`, `P-113-frontend/` và Docker Compose. **Thiết kế đích** phản ánh [Project Brief](01_Project_Brief_BO01.md) và [PRD v1](02_PRD_v1_BO01.md); các khối đích chưa mặc nhiên là tính năng đã triển khai.
+> **Trạng thái tài liệu:** Đồng bộ hoàn toàn với mã nguồn hiện tại trong `src/`, `P-113-frontend/`, `alembic/versions/` và `.github/workflows/ci.yml`.
+> Tài liệu chi tiết cấu trúc dữ liệu, RBAC và API xem thêm tại [SPEC_AND_DESIGN.md](SPEC_AND_DESIGN.md).
 
-[Mở hai sơ đồ để chỉnh sửa trong draw.io](diagrams/architecture-diagrams.drawio). File gồm hai trang **Hiện trạng** và **Kiến trúc đích**; các hình dưới đây dùng để xem nhanh trong Markdown.
+---
 
-## 1. Hiện trạng trong repository
+## 1. Sơ đồ Kiến trúc Tổng thể (System Component Architecture)
 
-![Sơ đồ kiến trúc hiện trạng BO-01](diagrams/architecture-current.svg)
+```mermaid
+flowchart TB
+    subgraph Client["Frontend SPA (Vercel / Browser)"]
+        UI["React 19 + Vite 8 + TypeScript<br/>TanStack Query · shadcn/ui · Tailwind 4"]
+        Workspace["4 Luồng Nghiệp vụ Chính<br/>Dashboard · Campaigns · Screening/HITL · Interviews"]
+        AdminUI["Admin Console Tách Biệt<br/>Users RBAC · RAG pgvector · AI Costs"]
+        UI --> Workspace
+        UI --> AdminUI
+    end
 
-| Thành phần | Trạng thái và trách nhiệm |
-| --- | --- |
-| Frontend | React/Vite, React Router và Axios client; hiện có giao diện xác thực, dashboard, settings. Access token được giữ trong `localStorage`. Chưa có màn hình upload/chấm CV. |
-| Caddy | Phục vụ SPA và chuyển `/api/*` đến backend trong cấu hình Docker Compose hiện có. |
-| FastAPI Auth | Đăng ký, đăng nhập, Google login, refresh/logout và `/me`; dùng JWT access token, refresh token lưu dạng hash trong PostgreSQL và cookie HttpOnly. |
-| FastAPI Chat | `/api/v1/chat`, `/api/v1/chat/resume`, `/api/v1/status`; frontend hiện chưa có màn hình chat kết nối các route này. Các route chat hiện không dùng dependency xác thực/phân quyền. |
-| LangGraph | Vòng ReAct có guardrail, giới hạn số vòng, tool registry và `interrupt()` cho tool rủi ro. `MemorySaver` chỉ giữ checkpoint trong bộ nhớ tiến trình. |
-| LLM và tools | `reason` dùng model classify, `finalize` dùng model generate. Knowledge lookup, MCP transport và gửi email hiện là mô phỏng; `calculate` là tool tính biểu thức mẫu. |
-| PostgreSQL | Auth routes dùng `users`, `refresh_tokens`. Các model/bảng cho JD, CV, screening, HITL, interview và audit đã được khai báo, nhưng chưa có API/nghiệp vụ xử lý tương ứng. |
+    subgraph API["Backend API Gateway (AWS EC2 / Docker · FastAPI)"]
+        GW["FastAPI App (/api & /api/v1)<br/>GZip · CORS · X-Request-ID · JWT + Refresh Cookie"]
+        Routers["Routers:<br/>auth · campaigns · screenings · interviews<br/>interview_emails · admin · v1/chat"]
+        Guard["Security & Guardrails Layer<br/>RBAC (Recruiter/HR/Admin) · Anti-Injection<br/>PyMuPDF Redactor · PII Vault (AES-256-GCM)"]
+        GW --> Routers --> Guard
+    end
 
-**Luồng hiện có:** Trình duyệt gọi `/api/auth/*` để xác thực; FastAPI đọc/ghi PostgreSQL và trả access token cùng refresh cookie. API chat có thể được gọi từ API client với `message` và `session_id`, chạy graph, gọi LLM/tool khi cần rồi trả `response`, `analysis`, `session_id`. Khi tool `send_email` mô phỏng được chọn, graph tạm dừng; client gọi `/api/v1/chat/resume` với cùng `session_id` và `approve` hoặc `reject`. Đây **không phải** cổng phê duyệt shortlist hai cấp của BO-01.
+    subgraph Workers["Durable Background Workers (Lifespan / Standalone)"]
+        SW["screening_worker<br/>FOR UPDATE SKIP LOCKED<br/>Hybrid OCR · PyMuPDF · LangGraph Screening"]
+        IW["interview_worker<br/>Outbox Lease & Retry<br/>Kế hoạch 45p + 5–8 câu hỏi · Grounding"]
+    end
 
-## 2. Kiến trúc đích BO-01 (theo PRD, cần triển khai)
+    subgraph Data["Lưu trữ & Hạ tầng AI"]
+        PG[("PostgreSQL (Neon)<br/>+ pgvector (1536d)<br/>Users · Campaigns · Screenings<br/>PII Vault · Audit Logs · AI Usage")]
+        R2[("Object Storage<br/>Cloudflare R2 / MinIO<br/>CV gốc & PDF đã che PII")]
+        OAI["OpenAI API<br/>gpt-4o-mini (JD & Screening)<br/>gpt-4o (Interview & Vision OCR)<br/>text-embedding-3-small · Billing API"]
+        SMTP["SMTP / .ics Builder<br/>Thư mời phỏng vấn cá nhân hóa"]
+    end
 
-![Sơ đồ kiến trúc đích BO-01 theo PRD](diagrams/architecture-target.svg)
+    UI <-->|HTTPS JSON / Multipart / PDF| GW
+    Guard <--> PG
+    Guard <--> R2
+    Guard <--> OAI
+    Guard --> SMTP
+    SW <--> PG
+    SW <--> R2
+    SW <--> OAI
+    IW <--> PG
+    IW <--> OAI
+```
 
-### Trách nhiệm các thành phần đích
+---
 
-| Thành phần | Dữ liệu vào → ra | Ranh giới quan trọng |
-| --- | --- | --- |
-| JD parser/config | JD PDF/DOCX hoặc văn bản → tiêu chí, kỹ năng, trọng số đã khóa | HR Manager quản lý cấu hình trọng số. |
-| Document ingestion | CV/chứng từ → văn bản, metadata, hash, liên kết hồ sơ | Xử lý theo lô, phát hiện trùng và tái dùng kết quả theo hash; file gốc lưu object storage, PostgreSQL giữ tham chiếu và trạng thái. |
-| PII redactor | Văn bản gốc → văn bản ẩn danh + dữ liệu định danh tách riêng | Không chuyển PII sang bước AI chấm điểm; việc mở khóa phải được phân quyền và ghi audit. |
-| AI extraction + matching | CV đã ẩn danh, JD, taxonomy, preference → JSON có bằng chứng và độ khớp | `evidence_quote` và số trang phải được code đối chiếu với văn bản CV nguồn. Chứng từ chỉ vào bước đối soát có quyền hạn. |
-| Deterministic engine | Dữ liệu đã xác minh + trọng số → điểm và cờ cảnh báo | Tính kinh nghiệm, GPA, hạn chứng chỉ và tổng điểm bằng code, không để LLM làm số học. |
-| Review/shortlist | Ranking ẩn danh + giải thích → đề xuất của Recruiter, quyết định hoặc trả lại của HR Manager | AI không tự chốt tuyển/loại hoặc gửi email; lưu lý do override và audit bất biến. |
-| Interview/compensation | Shortlist đã được duyệt → kế hoạch, câu hỏi, phép tính đãi ngộ/ngân sách | Chỉ chạy sau cổng phê duyệt cuối; dữ liệu lương không tham gia điểm sàng lọc vòng 1. |
+## 2. Luồng Nghiệp vụ Đầu-Cuối (6 Giai đoạn)
 
-### Luồng dữ liệu một đợt sàng lọc
+```mermaid
+flowchart LR
+    S1["1. UC-02 Tạo Đợt & JD AI<br/>Experienced / OJT Mode<br/>pgvector Standard JD RAG"] --> S2
+    S2["2. Batch Upload & Hybrid OCR<br/>PDF/DOCX/Ảnh/ZIP (tối đa 100)<br/>Batch Context (Soft/Strict)<br/>PyMuPDF che PII → R2"] --> S3
+    S3["3. LangGraph Sàng lọc<br/>Hard Gates (Python)<br/>+ Semantic 4 Chiều<br/>+ Tự sửa trích dẫn"] --> S4
+    S4["4. Blind Shortlist & HITL<br/>Mã ẩn danh CAND-xxxx<br/>PDF che PII song song XAI<br/>Maker đề xuất → Checker chốt"] --> S5
+    S5["5. Vòng 2 & PII Vault<br/>interview_worker sinh câu hỏi<br/>Mở PII (AES-GCM + Audit)<br/>Gross↔Net Decimal · Email .ics"]
+    Admin["6. Admin Console<br/>Cấp User nội bộ<br/>Quản trị RAG pgvector<br/>Theo dõi chi phí OpenAI"] -. Quản trị & Giám sát .-> S1
+    Admin -. Đồng bộ Token & Billing .-> S3
+```
 
-1. HR Manager tạo/chốt trọng số và tiêu chí cho JD; hệ thống lưu cấu hình cùng phiên bản sử dụng để chấm.
-2. Recruiter tải CV và chứng từ. Ingestion ghép file, tính hash chống trùng/cache, trích xuất văn bản trực tiếp hoặc OCR, giữ file gốc trong object storage.
-3. PII được tách khỏi nội dung chấm điểm. Chỉ bản CV đã ẩn danh đi đến AI extraction; dữ liệu định danh nằm ở kho mã hóa có phân quyền. Văn bản nguồn chỉ dùng nội bộ để kiểm chứng bằng chứng và đối soát chứng từ.
-4. AI trả trường có `evidence_quote` và `page_number`. Code kiểm tra trích dẫn với CV nguồn và đối soát với chứng từ; thông tin không có bằng chứng hợp lệ bị loại hoặc gắn cờ.
-5. Semantic matching so kỹ năng với JD/taxonomy và manager preference. Deterministic engine tính điểm từng trụ cột, điểm tổng và cờ ngoại lệ; lưu kết quả trong PostgreSQL. Lương không tham gia điểm vòng 1.
-6. UI hiện bảng xếp hạng ẩn danh và giải thích. Recruiter đề xuất shortlist/loại/override; HR Manager duyệt, bác bỏ hoặc trả về chờ sơ duyệt. Mọi thay đổi điểm, quyết định và mở khóa PII được ghi audit bất biến.
-7. Chỉ hồ sơ `FINAL_SHORTLISTED` mới vào bước lập kế hoạch, sinh câu hỏi và tính đãi ngộ/ngân sách vòng phỏng vấn. Liên hệ ứng viên cần lệnh phê duyệt riêng theo chính sách sản phẩm.
+---
 
-**Mức độ triển khai:** Repository hiện có model SQLAlchemy và migration cho nhiều thực thể BO-01, cùng các setting cho storage/batch. Chưa thấy API upload JD/CV, OCR, redaction, pgvector query, engine chấm điểm, giao diện ranking hoặc workflow phê duyệt shortlist. Vì vậy sơ đồ mục 2 là thiết kế, không phải luồng đang vận hành.
+## 3. Đồ thị Sàng lọc LangGraph 6 Nút (`src/agents/screening_graph.py`)
 
-## 3. Các điểm cần đồng bộ giữa PRD và code
+```mermaid
+flowchart TD
+    IN(["CV ẩn danh + JD đã khóa + Batch Context"]) --> N1
 
-| Chủ đề | PRD / kiến trúc đích | Repository hiện tại |
-| --- | --- | --- |
-| Frontend | PRD ghi Next.js App Router. | Ứng dụng thực tế là React + Vite + React Router; sơ đồ hiện trạng dùng stack này. Cần chốt lại PRD hoặc quyết định đổi frontend. |
-| PII | `candidates` chỉ có mã ẩn danh; PII mã hóa trong `candidate_pii_vault` riêng. | `candidates` hiện có `full_name`, `email`, `phone`, ngày sinh, giới tính, địa chỉ; migration chưa có vault. Chưa thể xem là đã đáp ứng blind screening/bảo vệ PII. |
-| Công thức điểm | 3 trụ cột kỹ năng, kinh nghiệm, học vấn; trọng số theo 2 chế độ tuyển dụng, không xét lương ở vòng 1. | `job_descriptions.weights` mặc định có 4 trọng số, gồm `domain_weight`; `screenings.flags` có `salary_expectation_exceeded`. Chưa có engine tính điểm BO-01. |
-| Trạng thái duyệt | `PENDING_REVIEW` → đề xuất của Recruiter → `FINAL_SHORTLISTED` / `FINAL_REJECTED`, có thể trả lại chờ sơ duyệt. | Enum `screening_stage` chỉ có `new`, `screened`, `shortlisted`, `rejected`, `interview_scheduled`, `hired`; bảng `hitl_reviews` đã có nhưng chưa có API/workflow hai cấp. HITL trong graph chỉ duyệt tool demo. |
-| Vector/RAG | Embedding và pgvector trên PostgreSQL để tra JD mẫu, taxonomy, manager preference. | Migration V1 chưa tạo extension/cột vector; `search_knowledge` và MCP lookup là mock. `chroma_persist_dir` mới là setting, chưa chứng minh có vector store chạy thật. |
-| File và audit | Chứng từ đi cùng CV; object storage; audit log chỉ ghi thêm. | Có `resumes.storage_path`, bảng `audit_logs` và setting storage, nhưng chưa có upload/storage service hay cơ chế DB bảo đảm audit bất biến. |
-| Triển khai | PRD nêu Vercel/Render/Neon như hướng triển khai. | Docker Compose hiện dùng Caddy + FastAPI + PostgreSQL container; `DATABASE_URL` có thể trỏ Neon. Sơ đồ hiện trạng mô tả Compose, không khẳng định đã deploy công khai. |
+    N1["1. hard_knockout_gate<br/>(Python Deterministic)<br/>Kiểm tra năm KN · Trần lương · Thiếu sạch mandatory skills"]
+    N1 -->|FAIL| N2["2. short_circuit_reject<br/>(0 token LLM)<br/>Ghi lý do loại cứng"]
+    N2 --> OUT(["END → screenings"])
 
-Các chênh lệch trên là việc cần thống nhất trước khi coi sơ đồ đích là kiến trúc đã hoàn thành; tài liệu này không thay đổi yêu cầu sản phẩm hoặc mã nguồn.
+    N1 -->|PASS| N3["3. retrieve_jd_benchmark<br/>(pgvector Standard JD RAG)<br/>Truy xuất top-k rubric & seniority"]
+    N3 --> N4["4. semantic_score<br/>(gpt-4o-mini Structured Output)<br/>Chấm 4 trụ cột + trích dẫn CV + quét Injection"]
+    N4 --> N5["5. verify_evidence<br/>(Python Grounding Check)<br/>Đối chiếu từng trích dẫn nguyên văn với CV"]
 
-## Nguồn đối chiếu
+    N5 -->|Còn trích dẫn chưa khớp & repair < max| N6["6. self_repair_evidence<br/>(Tối đa 1 lượt tự sửa)"]
+    N6 --> N5
 
-- Hiện trạng: `src/main.py`, `src/api/auth.py`, `src/api/routes.py`, `src/agents/graph.py`, `src/agents/tools/`, `src/models/`, `migrations/V1__init_schema.sql`, `P-113-frontend/src/routes/index.tsx`, `P-113-frontend/src/api/client.ts`, `docker-compose.yml`.
-- Thiết kế đích: [Project Brief](01_Project_Brief_BO01.md), [PRD v1](02_PRD_v1_BO01.md).
+    N5 -->|Đã xác minh hoặc hết lượt| N7["compute_weighted_verdict<br/>(100% Python Arithmetic — No LLM Arithmetic)<br/>Tính overall_score · verdict · confidence_score"]
+    N7 --> OUT
+```
+
+---
+
+## 4. Ranh giới Bảo mật & Zero PII to LLM (`cv_parser`, `pdf_redactor`, `pii_vault`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant R as Recruiter (Maker)
+    participant API as FastAPI + PyMuPDF Redactor
+    participant R2 as R2 / MinIO Storage
+    participant Vault as candidate_pii_vault (AES-256-GCM)
+    participant AI as Screening / Interview LLM
+    participant HR as HR Manager (Checker)
+
+    R->>API: Upload Batch CV (PDF/DOCX/Ảnh/ZIP)
+    API->>R2: Lưu file gốc (chỉ trả URL khi đã Final Gate hoặc theo quyền)
+    API->>API: Hybrid OCR (Tesseract → Vision fallback) & Tách PII
+    API->>Vault: Mã hóa Họ tên, Email, SĐT, Link bằng AES-256-GCM
+    API->>R2: Lưu bản PDF đã che đen vĩnh viễn PII & ảnh đại diện
+    API->>AI: Chỉ gửi anonymized_text (ZERO PII) + mã CAND-xxxx
+    AI-->>API: Điểm 4 chiều + Trích dẫn nguyên văn
+    R->>API: Đề xuất Shortlist (Blind Mode)
+    HR->>API: Chốt FINAL_SHORTLISTED (Final Gate)
+    HR->>API: Yêu cầu mở thông tin liên hệ (chọn lý do)
+    API->>Vault: Giải mã PII & ghi PII_UNMASK vào audit_logs
+    API-->>HR: Trả thông tin liên hệ + kích hoạt gửi Email .ics
+```
+
+---
+
+## 5. Mô tả Thành phần Mã nguồn Hiện hành
+
+| Nhóm | Đường dẫn chính | Trách nhiệm |
+|---|---|---|
+| **API Routes** | `src/api/auth.py`, `campaigns.py`, `screenings.py`, `interviews.py`, `interview_emails.py`, `admin.py`, `routes.py` | Mount song song `/api` và `/api/v1`, chuẩn hóa lỗi `{code, message, request_id}` |
+| **AI Graphs & Guardrails** | `src/agents/screening_graph.py`, `interview_graph.py`, `guardrails.py` | Sàng lọc 6-node, sinh kế hoạch phỏng vấn có kiểm chứng trích dẫn, chặn Prompt Injection & ReDoS |
+| **Core Services** | `src/services/jd_ai_parser.py`, `jd_rag_service.py`, `ocr_service.py`, `pdf_redactor.py`, `pii_vault.py`, `hitl_service.py`, `compensation_calculator.py`, `ics_builder.py`, `ai_usage_service.py`, `openai_billing_service.py` | Xử lý JD RAG, Hybrid OCR, che đen PDF, mã hóa AES-GCM, tính lương Decimal VN 2026, xuất `.ics` / PDF, đồng bộ chi phí |
+| **Workers** | `src/workers/screening_worker.py`, `src/workers/interview_worker.py` | Chạy nhúng trong FastAPI lifespan hoặc độc lập, cô lập hàng đợi theo `worker_queue_scope` (`prod`/`dev`) |
+| **Database & Storage** | `src/models/*.py`, `alembic/versions/*.py`, `src/services/storage_service.py` | PostgreSQL Neon + `pgvector` (8 Alembic migrations), Cloudflare R2 / MinIO cho file gốc & PDF ẩn danh |
+| **Frontend** | `P-113-frontend/src/pages/**`, `features/**`, `api/**` | 15 trang chia 2 không gian Recruiter/HR và Admin Console, lazy-load route, hỗ trợ Dark Mode & Blind Mode |
